@@ -462,3 +462,62 @@ def test_dsh_install_replaces_dangling_junction_and_sync_upgrades_only_installed
     assert sync_res["updated"]["dsh"]["ok"] is True
     assert "antigravity" not in sync_res["updated"]
     assert "Novabot-0.2.0" in (dangling / "index.js").read_text(encoding="utf-8")
+
+
+def test_trae_model_normalization_and_auto_candidates(tmp_path):
+    from app.model_detect import (
+        _trae_model_candidates,
+        detect_dsh_trae_provider,
+        normalize_trae_models,
+    )
+
+    raw = [
+        {"id": "DeepSeek-V4-Pro"},
+        {"id": "traecode/DeepSeek-V4-Pro"},
+        {"id": "minimax-m3"},
+        {"id": "traecode/minimax-m3"},
+        {"id": "traework/minimax-m3"},
+        {"id": "glm-5.3"},
+        {"id": "traework/glm-5.3"},
+        {"id": "deepseek-v4.1-flash"},
+        {"id": "traework/deepseek-v4.1-flash"},
+        {"id": "auto"},
+    ]
+    norm = normalize_trae_models(raw)
+    ids = [m["id"] for m in norm]
+    # 全部通道前缀模型均完整保留，不再误杀 glm-5.3 / deepseek-v4.1-flash，且去掉冗余裸名、保留独有 auto
+    assert ids == [
+        "traecode/DeepSeek-V4-Pro",
+        "traecode/minimax-m3",
+        "traework/minimax-m3",
+        "traework/glm-5.3",
+        "traework/deepseek-v4.1-flash",
+        "auto",
+    ]
+    assert norm[0]["label"] == "Trae Code · DeepSeek-V4-Pro"
+    assert norm[3]["label"] == "Trae Work · glm-5.3"
+
+    # 验证即使未手填 llm.trae_bridge_endpoint，也能从 trae-gateway/config.json 和 DSH settings.yaml 自动提取候选
+    fake_home = tmp_path / "home"
+    sf = fake_home / ".dsh" / "profiles" / "desktop" / "settings.yaml"
+    sf.parent.mkdir(parents=True)
+    sf.write_text(
+        "llm-custom:\n"
+        "  providers:\n"
+        "    trae:\n"
+        "      displayName: Trae Code\n"
+        "      baseURL: http://127.0.0.1:9231/v1\n"
+        "      models:\n"
+        "        - id: traecode/DeepSeek-V4-Pro\n",
+        encoding="utf-8",
+    )
+    fake_root = tmp_path / "Novabot"
+    gw_cfg = fake_root / "trae-plugin" / "trae-gateway" / "config.json"
+    gw_cfg.parent.mkdir(parents=True)
+    gw_cfg.write_text(json.dumps({"host": "127.0.0.1", "port": 9231, "apiKey": "k-local"}), encoding="utf-8")
+
+    assert detect_dsh_trae_provider(home=fake_home) == "trae"
+    cands = _trae_model_candidates(endpoint="", token="", root=fake_root, home=fake_home)
+    urls = [u for u, _, _ in cands]
+    assert "http://127.0.0.1:9231/v1/models" in urls
+    assert "http://127.0.0.1:9230/v1/models" in urls

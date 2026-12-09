@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
@@ -221,30 +222,102 @@ _AGY_MODELS_CACHE: dict = {"ts": 0.0, "cmd": "", "data": None}
 _AGY_EFFORT_SUFFIXES = ("xhigh", "medium", "high", "low", "neon", "carbon", "argon")
 
 
-def parse_dsh_custom_models(settings_path: Path) -> list[dict]:
-    """解析 DSH settings.yaml 的 llm-custom.providers 模型列表（仅读非敏感名称与 ID，绝不读密钥）。"""
+_TRAE_CHANNEL_PREFIXES = ("traecode/", "traework/", "cn-cli/", "intl-cli/", "intl-work/")
+_TRAE_CHANNEL_LABELS = {
+    "traecode": "Trae Code",
+    "traework": "Trae Work",
+    "cn-cli": "CodeBuddy CN",
+    "intl-cli": "CodeBuddy Intl",
+    "intl-work": "WorkBuddy",
+}
+_TRAE_CHANNEL_ORDER = {"traecode": 0, "traework": 1, "cn-cli": 2, "intl-cli": 3, "intl-work": 4, "": 5}
+
+
+def _parse_dsh_settings_providers(settings_path: Path) -> list[dict]:
+    """解析 DSH settings.yaml 中的 llm-custom.providers（含本地 baseURL 与 models；apiKey 仅内存内供本机探测，绝不外泄）。"""
     if not settings_path.is_file():
         return []
-    models: list[dict] = []
     try:
-        lines = settings_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw_text = settings_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
 
+    # 优先用 PyYAML 解析（兼容任意缩进/字段顺序/引号风格）
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        doc = yaml.safe_load(raw_text)
+        if isinstance(doc, dict):
+            custom = doc.get("llm-custom")
+            provs = custom.get("providers") if isinstance(custom, dict) else None
+            if isinstance(provs, dict):
+                out: list[dict] = []
+                for pid_raw, spec in provs.items():
+                    if not isinstance(spec, dict):
+                        continue
+                    pid = str(pid_raw or "").strip()
+                    if not pid:
+                        continue
+                    display = str(spec.get("displayName") or spec.get("name") or pid).strip()
+                    base_url = str(spec.get("baseURL") or spec.get("baseUrl") or spec.get("base_url") or "").strip()
+                    api_key = str(spec.get("apiKey") or spec.get("api_key") or "").strip()
+                    if not api_key:
+                        env_name = str(spec.get("apiKeyEnv") or spec.get("api_key_env") or "").strip()
+                        if env_name:
+                            api_key = os.environ.get(env_name, "").strip()
+                    models_out: list[dict] = []
+                    for item in spec.get("models") or []:
+                        if isinstance(item, dict):
+                            mid = str(item.get("id") or item.get("model") or "").strip()
+                            if mid:
+                                models_out.append({
+                                    "provider": pid,
+                                    "provider_name": display,
+                                    "id": mid,
+                                    "name": str(item.get("name") or mid).strip(),
+                                    "source": "dsh-custom",
+                                })
+                        elif isinstance(item, str) and item.strip():
+                            mid = item.strip()
+                            models_out.append({
+                                "provider": pid,
+                                "provider_name": display,
+                                "id": mid,
+                                "name": mid,
+                                "source": "dsh-custom",
+                            })
+                    is_trae = (
+                        pid.lower() in ("trae", "newapi", "trae-gateway", "traecode")
+                        or "trae" in display.lower()
+                        or any(m["id"].startswith(_TRAE_CHANNEL_PREFIXES) for m in models_out)
+                    )
+                    out.append({
+                        "id": pid,
+                        "name": display,
+                        "base_url": base_url,
+                        "api_key": api_key,
+                        "is_trae": is_trae,
+                        "models": models_out,
+                    })
+                return out
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 无 PyYAML 或 YAML 有语法瑕疵时的轻量缩进解析兜底
+    providers: list[dict] = []
+    cur_prov: dict | None = None
     in_custom = False
     in_providers = False
-    cur_provider = ""
-    cur_display = ""
     in_models = False
     cur_id = ""
     cur_name = ""
 
-    def flush() -> None:
+    def flush_model() -> None:
         nonlocal cur_id, cur_name
-        if cur_provider and cur_id:
-            models.append({
-                "provider": cur_provider,
-                "provider_name": cur_display or cur_provider,
+        if cur_prov is not None and cur_id:
+            cur_prov["models"].append({
+                "provider": cur_prov["id"],
+                "provider_name": cur_prov["name"],
                 "id": cur_id,
                 "name": cur_name or cur_id,
                 "source": "dsh-custom",
@@ -252,53 +325,322 @@ def parse_dsh_custom_models(settings_path: Path) -> list[dict]:
         cur_id = ""
         cur_name = ""
 
-    for raw in lines:
+    def flush_prov() -> None:
+        nonlocal cur_prov
+        flush_model()
+        if cur_prov is not None:
+            pid = cur_prov["id"]
+            display = cur_prov["name"]
+            cur_prov["is_trae"] = (
+                pid.lower() in ("trae", "newapi", "trae-gateway", "traecode")
+                or "trae" in display.lower()
+                or any(m["id"].startswith(_TRAE_CHANNEL_PREFIXES) for m in cur_prov["models"])
+            )
+            providers.append(cur_prov)
+            cur_prov = None
+
+    for raw in raw_text.splitlines():
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip(" "))
         if indent == 0:
-            flush()
+            flush_prov()
             in_custom = stripped == "llm-custom:"
             in_providers = False
-            cur_provider = ""
             in_models = False
             continue
         if not in_custom:
             continue
         if indent == 2:
-            flush()
+            flush_prov()
             in_providers = stripped == "providers:"
-            cur_provider = ""
             in_models = False
             continue
         if not in_providers:
             continue
         if indent == 4 and stripped.endswith(":"):
-            flush()
-            cur_provider = stripped[:-1].strip().strip("'\"")
-            cur_display = cur_provider
+            flush_prov()
+            pid = stripped[:-1].strip().strip("'\"")
+            cur_prov = {"id": pid, "name": pid, "base_url": "", "api_key": "", "is_trae": False, "models": []}
             in_models = False
+            continue
+        if cur_prov is None:
             continue
         if indent == 6:
             if stripped.startswith("displayName:"):
-                cur_display = stripped.split(":", 1)[1].strip().strip("'\"")
+                cur_prov["name"] = stripped.split(":", 1)[1].strip().strip("'\"") or cur_prov["id"]
+            elif stripped.startswith(("baseURL:", "baseUrl:", "base_url:")):
+                cur_prov["base_url"] = stripped.split(":", 1)[1].strip().strip("'\"")
+            elif stripped.startswith(("apiKey:", "api_key:")):
+                cur_prov["api_key"] = stripped.split(":", 1)[1].strip().strip("'\"")
             elif stripped == "models:":
                 in_models = True
             else:
-                flush()
+                flush_model()
                 in_models = False
             continue
         if in_models and indent >= 8:
             if stripped.startswith("- id:"):
-                flush()
+                flush_model()
                 cur_id = stripped[5:].strip().strip("'\"")
+            elif stripped.startswith("- name:"):
+                flush_model()
+                cur_name = stripped[7:].strip().strip("'\"")
             elif stripped.startswith("id:"):
                 cur_id = stripped[3:].strip().strip("'\"")
             elif stripped.startswith("name:"):
                 cur_name = stripped[5:].strip().strip("'\"")
-    flush()
-    return models
+    flush_prov()
+    return providers
+
+
+def parse_dsh_custom_models(settings_path: Path) -> list[dict]:
+    """解析 DSH settings.yaml 的 llm-custom.providers 模型列表（仅读非敏感名称与 ID，绝不返回密钥）。"""
+    out: list[dict] = []
+    for p in _parse_dsh_settings_providers(settings_path):
+        out.extend(p.get("models") or [])
+    return out
+
+
+def _dsh_settings_files(home: Path | None = None) -> list[Path]:
+    user_home = Path(home or Path.home()).resolve()
+    profiles_dir = user_home / ".dsh" / "profiles"
+    cand_files: list[Path] = []
+    desktop_sf = profiles_dir / "desktop" / "settings.yaml"
+    if desktop_sf.is_file():
+        cand_files.append(desktop_sf)
+    if profiles_dir.is_dir():
+        for child in sorted(profiles_dir.iterdir()):
+            sf = child / "settings.yaml"
+            if sf.is_file() and sf not in cand_files:
+                cand_files.append(sf)
+    return cand_files
+
+
+def detect_dsh_trae_provider(home: Path | None = None) -> str:
+    """自动识别 DSH settings.yaml 中 TRAE 对应的 provider ID（如 `trae` 或 `newapi`）。"""
+    for sf in _dsh_settings_files(home):
+        for p in _parse_dsh_settings_providers(sf):
+            if p.get("is_trae") and p.get("id"):
+                return str(p["id"])
+    return "newapi"
+
+
+def _is_localhost_url(url: str) -> bool:
+    u = (url or "").strip().lower()
+    return u.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+
+
+def normalize_trae_models(raw_items: list[dict]) -> list[dict]:
+    """整理 TRAE / CodeBuddy 网关模型列表：保留全部站点通道模型，去除与通道前缀重复的裸 ID。"""
+    prefixed_bare: set[str] = set()
+    parsed: list[tuple[int, int, dict]] = []
+    seen_ids: set[str] = set()
+
+    for item in raw_items or []:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or item.get("model") or "").strip()
+        if not mid:
+            continue
+        if "/" in mid:
+            ch, bare = mid.split("/", 1)
+            if ch in _TRAE_CHANNEL_LABELS and bare:
+                prefixed_bare.add(bare.lower())
+
+    for idx, item in enumerate(raw_items or []):
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or item.get("model") or "").strip()
+        if not mid or mid in seen_ids:
+            continue
+        ch = ""
+        bare = mid
+        if "/" in mid:
+            head, tail = mid.split("/", 1)
+            if head in _TRAE_CHANNEL_LABELS and tail:
+                ch = head
+                bare = tail
+        # 已有通道前缀版本（如 traecode/glm-5.2、traework/glm-5.3）时，跳过冗余裸名
+        if not ch and mid.lower() in prefixed_bare:
+            continue
+        seen_ids.add(mid)
+        raw_name = str(item.get("name") or "").strip()
+        display_name = bare if (not raw_name or raw_name == mid) else raw_name
+        ch_label = _TRAE_CHANNEL_LABELS.get(ch, "TRAE")
+        label = f"{ch_label} · {display_name}" if ch else f"TRAE · {display_name}"
+        parsed.append((
+            _TRAE_CHANNEL_ORDER.get(ch, 5),
+            idx,
+            {
+                "id": mid,
+                "name": display_name,
+                "label": label,
+                "channel": ch or "default",
+                "channel_label": ch_label,
+            },
+        ))
+
+    parsed.sort(key=lambda x: (x[0], x[1]))
+    return [row for _, _, row in parsed]
+
+
+def _trae_model_candidates(
+    *,
+    endpoint: str = "",
+    token: str = "",
+    root: Path | None = None,
+    home: Path | None = None,
+) -> list[tuple[str, str, str]]:
+    """收集本机所有可能的 TRAE / trae-gateway 模型列表探测目标 [(models_url, token, source_tag)]。"""
+    cands: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(url: str, tok: str, src: str) -> None:
+        u = (url or "").strip().rstrip("/")
+        if not u or not _is_localhost_url(u):
+            return
+        if u.endswith("/novabot/api/chat"):
+            u = u[: -len("/novabot/api/chat")] + "/v1/models"
+        elif u.endswith("/v1/chat/completions"):
+            u = u[: -len("/v1/chat/completions")] + "/v1/models"
+        elif u.endswith("/v1"):
+            u = u + "/models"
+        elif not u.endswith("/models"):
+            u = u + "/v1/models"
+        key = (u, tok or "")
+        if key in seen:
+            return
+        seen.add(key)
+        cands.append((u, tok or "", src))
+
+    # 1. 用户已配置的 TRAE 桥地址
+    if endpoint:
+        add(endpoint, token, "configured_bridge")
+
+    # 2. 本地 trae-plugin 目录下的 novabot-trae-bridge 与 trae-gateway 配置
+    roots: list[Path] = []
+    project_root = Path(root).resolve() if root else Path(__file__).resolve().parent.parent
+    roots.append(project_root / "trae-plugin")
+
+    # 检查 dsh-launcher/config.json 记录的 traeRoot
+    user_home = Path(home or Path.home()).resolve()
+    launcher_cfgs = [
+        project_root / "trae-plugin" / "dsh-launcher" / "config.json",
+        user_home / ".dsh" / "profiles" / "desktop" / "node_modules" / "dsh-trae-launcher" / "config.json",
+    ]
+    for lc in launcher_cfgs:
+        if lc.is_file():
+            try:
+                ldata = json.loads(lc.read_text(encoding="utf-8-sig"))
+                tr = str(ldata.get("traeRoot") or "").strip()
+                if tr:
+                    tr_p = Path(tr).resolve()
+                    if tr_p not in roots:
+                        roots.append(tr_p)
+            except Exception:  # noqa: BLE001
+                pass
+
+    for rdir in roots:
+        # 2a. trae-gateway/config.json（最全：含全部站点的 /v1/models）
+        gw_cfg = rdir / "trae-gateway" / "config.json"
+        if gw_cfg.is_file():
+            try:
+                gdata = json.loads(gw_cfg.read_text(encoding="utf-8-sig"))
+                host = str(gdata.get("host") or "127.0.0.1").strip() or "127.0.0.1"
+                port = int(gdata.get("port") or 8788)
+                gkey = str(gdata.get("apiKey") or "").strip()
+                add(f"http://{host}:{port}/v1/models", gkey, "trae_gateway_config")
+            except Exception:  # noqa: BLE001
+                pass
+        # 2b. novabot-trae-bridge/config.json
+        br_cfg = rdir / "novabot-trae-bridge" / "config.json"
+        if br_cfg.is_file():
+            try:
+                bdata = json.loads(br_cfg.read_text(encoding="utf-8-sig"))
+                listen = str(bdata.get("listen") or "127.0.0.1:9230").strip()
+                bkey = str(bdata.get("apiKey") or "").strip()
+                add(f"http://{listen}/v1/models", bkey, "trae_bridge_config")
+                up_url = str(bdata.get("upstreamBaseUrl") or "").strip()
+                up_key = str(bdata.get("upstreamApiKey") or "").strip()
+                if up_url:
+                    add(up_url, up_key, "trae_bridge_upstream")
+            except Exception:  # noqa: BLE001
+                pass
+
+    # 3. DSH settings.yaml 中 TRAE 提供商的本机 baseURL
+    for sf in _dsh_settings_files(home):
+        for p in _parse_dsh_settings_providers(sf):
+            if p.get("is_trae") and p.get("base_url"):
+                add(str(p["base_url"]), str(p.get("api_key") or ""), "dsh_trae_provider")
+
+    # 4. 常见本机默认端口兜底
+    for port in (9230, 9231, 9220, 8788):
+        add(f"http://127.0.0.1:{port}/v1/models", token, f"local_port_{port}")
+        if token:
+            add(f"http://127.0.0.1:{port}/v1/models", "", f"local_port_{port}")
+
+    return cands
+
+
+async def discover_trae_models(
+    *,
+    endpoint: str = "",
+    token: str = "",
+    root: Path | None = None,
+    home: Path | None = None,
+) -> dict:
+    """自动探测本机 TRAE 桥 / trae-gateway 并拉取全部可用模型（含 traecode / traework / codebuddy 等全部通道）。"""
+    cands = _trae_model_candidates(endpoint=endpoint, token=token, root=root, home=home)
+    if not cands:
+        return {"ok": False, "error": "未找到本机 TRAE 桥或 trae-gateway 候选地址", "models": []}
+
+    best_raw: list[dict] = []
+    best_source = ""
+    best_endpoint = ""
+    last_err = ""
+
+    async with httpx.AsyncClient(timeout=4.0) as client:
+        for url, tok, src in cands:
+            headers = {}
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+                headers["X-Platform-Token"] = tok
+            try:
+                r = await client.get(url, headers=headers)
+                if r.status_code >= 400:
+                    last_err = f"HTTP {r.status_code}: {r.text[:160]}"
+                    continue
+                data = r.json()
+                items = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                if not isinstance(items, list) or not items:
+                    continue
+                # 若命中仅返回 1 个兜底模型（如 bridge 上游离线只回 auto），继续看看有没有更全的候选
+                if len(items) > len(best_raw):
+                    best_raw = items
+                    best_source = src
+                    best_endpoint = url
+                if len(best_raw) >= 4:
+                    break
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)[:160]
+
+    if not best_raw:
+        return {
+            "ok": False,
+            "error": last_err or "未检测到运行中的本机 TRAE 桥或 trae-gateway",
+            "models": [],
+        }
+
+    normalized = normalize_trae_models(best_raw)
+    return {
+        "ok": True,
+        "source": best_source,
+        "endpoint": best_endpoint,
+        "total_raw": len(best_raw),
+        "models": normalized,
+    }
 
 
 async def discover_dsh_models(
@@ -362,17 +704,55 @@ async def discover_dsh_models(
                 pass
 
     # 3. 兜底直读 DSH 本地 profile settings.yaml（即使 DSH 尚未重启也能立刻看到新接的 API 模型）
-    user_home = Path(home or Path.home()).resolve()
-    profiles_dir = user_home / ".dsh" / "profiles"
-    cand_files: list[Path] = [profiles_dir / "desktop" / "settings.yaml"]
-    if profiles_dir.is_dir():
-        for child in sorted(profiles_dir.iterdir()):
-            sf = child / "settings.yaml"
-            if sf.is_file() and sf not in cand_files:
-                cand_files.append(sf)
-    for sf in cand_files:
-        for m in parse_dsh_custom_models(sf):
-            add(m["provider"], m["id"], m["name"], m["provider_name"], m["source"])
+    local_provider_probes: list[dict] = []
+    trae_provider = ""
+    for sf in _dsh_settings_files(home):
+        for p in _parse_dsh_settings_providers(sf):
+            if p.get("is_trae") and not trae_provider:
+                trae_provider = str(p["id"])
+            for m in p.get("models") or []:
+                add(m["provider"], m["id"], m["name"], m["provider_name"], m["source"])
+            if p.get("base_url") and _is_localhost_url(str(p["base_url"])):
+                local_provider_probes.append(p)
+
+    # 4. 对 DSH settings.yaml 中指向本机端口的自定义提供商（如本地 trae-gateway / Ollama / vLLM），
+    #    进一步实时拉取其 /models，自动补全 settings.yaml 未逐条手写的新模型（apiKey 仅本机内存使用，绝不输出）。
+    if local_provider_probes:
+        async with httpx.AsyncClient(timeout=3.0) as cli:
+            for p in local_provider_probes:
+                base = str(p["base_url"]).strip().rstrip("/")
+                url = base + "/models" if base.endswith("/v1") else base + "/v1/models"
+                headers = {}
+                if p.get("api_key"):
+                    headers["Authorization"] = f"Bearer {p['api_key']}"
+                try:
+                    r = await cli.get(url, headers=headers)
+                    if r.status_code != 200:
+                        continue
+                    data = r.json()
+                    items = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                    if not isinstance(items, list):
+                        continue
+                    if p.get("is_trae"):
+                        for nm in normalize_trae_models(items):
+                            add(str(p["id"]), nm["id"], nm["label"], str(p["name"]), "dsh-live")
+                    else:
+                        for it in items:
+                            if isinstance(it, dict):
+                                mid = str(it.get("id") or it.get("name") or "").strip()
+                                if mid:
+                                    add(str(p["id"]), mid, str(it.get("name") or mid), str(p["name"]), "dsh-live")
+                except Exception:  # noqa: BLE001
+                    pass
+
+    # 若 DSH 已配置 TRAE 提供商但 settings.yaml 未存明文 apiKey（例如密钥保存在 DSH 密钥库），
+    # 自动借用 discover_trae_models() 补全该提供商下的全部实时模型（如 traecode/* 与 traework/*）。
+    if trae_provider:
+        trae_live = await discover_trae_models(home=home)
+        if trae_live.get("ok"):
+            prov_name = next((m["provider_name"] for m in out if m["provider"] == trae_provider), "Trae")
+            for nm in trae_live.get("models") or []:
+                add(trae_provider, nm["id"], nm.get("label") or nm.get("name") or nm["id"], prov_name, "dsh-trae-live")
 
     providers: list[dict] = []
     p_seen: set[str] = set()
@@ -382,7 +762,7 @@ async def discover_dsh_models(
             p_seen.add(pid)
             providers.append({"id": pid, "name": m["provider_name"]})
 
-    return {"ok": True, "models": out, "providers": providers}
+    return {"ok": True, "models": out, "providers": providers, "trae_provider": trae_provider or "newapi"}
 
 
 def parse_antigravity_models_output(raw: str) -> dict:

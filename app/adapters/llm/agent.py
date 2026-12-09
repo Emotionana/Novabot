@@ -222,8 +222,14 @@ class AgentAdapter(BaseAdapter):
                     if self.platform == "dsh":
                         if "dsh_provider" in kwargs and kwargs["dsh_provider"] is not None:
                             provider = str(kwargs["dsh_provider"]).strip()
-                        elif model.startswith(("traecode/", "traework/")):
-                            provider = "newapi"
+                        elif model.startswith(("traecode/", "traework/", "cn-cli/", "intl-cli/", "intl-work/")):
+                            configured_prov = str(self.settings.get("llm.dsh_provider") or "").strip()
+                            if configured_prov:
+                                provider = configured_prov
+                            else:
+                                from ...model_detect import detect_dsh_trae_provider
+
+                                provider = detect_dsh_trae_provider() or "newapi"
                         elif model in ("deepseek-flash", "deepseek-v4-pro"):
                             provider = ""
                         else:

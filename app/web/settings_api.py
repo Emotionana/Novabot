@@ -200,39 +200,15 @@ async def bridge_test(req: BridgeTestReq):
 
 @router.get("/trae/models")
 async def trae_models(request: Request, account_id: str = ""):
-    """从 TRAE 桥读取当前可用的模型/智能体列表。"""
+    """自动探测本机 TRAE 桥 / trae-gateway 并读取全部可用模型列表。"""
+    from ..model_detect import discover_trae_models
+
     s = _settings(request, account_id)
     endpoint = str(s.get("llm.trae_bridge_endpoint") or "").strip().rstrip("/")
     token = str(s.get("llm.trae_bridge_token") or "").strip()
-    if not endpoint:
-        return {"ok": False, "error": "还没有填写 TRAE 桥地址", "models": []}
-    if not (endpoint.startswith("http://127.0.0.1") or endpoint.startswith("http://localhost")):
+    if endpoint and not (endpoint.startswith("http://127.0.0.1") or endpoint.startswith("http://localhost")):
         return {"ok": False, "error": "目前只允许检测本机 TRAE 桥", "models": []}
-    base = endpoint[: -len("/novabot/api/chat")] if endpoint.endswith("/novabot/api/chat") else endpoint
-    try:
-        import httpx
-
-        headers = {}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-            headers["X-Platform-Token"] = token
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            r = await client.get(base + "/v1/models", headers=headers)
-        if r.status_code >= 400:
-            return {"ok": False, "error": r.text[:300], "models": []}
-        data = r.json()
-        unavailable = {
-            "glm-5.3", "traecode/glm-5.3",
-            "deepseek-v4.1-flash", "traecode/deepseek-v4.1-flash",
-        }
-        models = []
-        for item in data.get("data") or []:
-            model_id = str(item.get("id") or "").strip()
-            if model_id and model_id not in unavailable:
-                models.append({"id": model_id, "name": str(item.get("name") or model_id)})
-        return {"ok": True, "models": models}
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300], "models": []}
+    return await discover_trae_models(endpoint=endpoint, token=token)
 
 
 @router.get("/dsh/models")

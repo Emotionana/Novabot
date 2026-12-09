@@ -2801,18 +2801,61 @@ function bridgeSettingsCard(values, refresh) {
     bridgeRow('DSH', '现有默认；地址来自设置 → 模型 → Agent 地址',
       h('div', { class: 'muted' }, String(values['llm.agent_endpoint'] || '未配置')),
       Boolean(values['llm.agent_enabled'] && values['llm.agent_endpoint'])),
-    bridgeRow('TRAE', '独立试验桥；地址示例 http://127.0.0.1:9230/novabot/api/chat',
-      h('div', {},
-        bridgeInput('llm.trae_bridge_endpoint', 'TRAE 桥地址', 'http://127.0.0.1:9230/novabot/api/chat'),
-        bridgeInput('llm.trae_bridge_token', 'TRAE 桥令牌', '', true),
-        h('button', {
-          class: 'btn btn-ghost btn-sm', style: 'margin-top:6px',
-          onclick: async () => {
-            await bridgeSave('llm.trae_bridge_endpoint', 'http://127.0.0.1:9230/novabot/api/chat')
-            await bridgeSave('llm.trae_bridge_token', 'novabot-trae-local')
+    bridgeRow('TRAE', '独立试验桥 / trae-gateway；支持自动发现本机全部 traecode / traework 模型',
+      (() => {
+        const pickerWrap = h('div', { style: 'margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap' })
+        const traePickSel = h('select', { class: 'wide', style: 'max-width:260px;display:none' })
+        traePickSel.addEventListener('change', async () => {
+          if (!traePickSel.value) return
+          if (await bridgeSave('llm.trae_model', traePickSel.value)) {
+            toast(`已选择 TRAE 模型：${traePickSel.value}`, 'ok')
             refresh()
+          }
+        })
+        const fetchTraeBtn = h('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            fetchTraeBtn.disabled = true
+            fetchTraeBtn.textContent = '检测中…'
+            try {
+              const r = await api('/api/settings/trae/models' + accQuery()).catch(e => ({ ok: false, error: e.message }))
+              if (!r || !r.ok || !(r.models || []).length) {
+                toast((r && r.error) || '未检测到运行中的本机 TRAE 桥或 trae-gateway', 'err')
+                return
+              }
+              traePickSel.innerHTML = ''
+              traePickSel.append(h('option', { value: '' }, `选择检测到的 TRAE 模型（共 ${r.models.length} 个）`))
+              for (const m of r.models) {
+                traePickSel.append(h('option', { value: m.id, selected: m.id === String(values['llm.trae_model'] || '') || null }, m.label || m.name || m.id))
+              }
+              traePickSel.style.display = ''
+              toast(`已检测到 ${r.models.length} 个 TRAE 可用模型`, 'ok')
+            } finally {
+              fetchTraeBtn.disabled = false
+              fetchTraeBtn.textContent = '自动拉取模型'
+            }
           },
-        }, '填入本机试验桥（不启用）')),
+        }, '自动拉取模型')
+        pickerWrap.append(
+          h('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm',
+            onclick: async () => {
+              await bridgeSave('llm.trae_bridge_endpoint', 'http://127.0.0.1:9230/novabot/api/chat')
+              await bridgeSave('llm.trae_bridge_token', 'novabot-trae-local')
+              refresh()
+            },
+          }, '填入本机试验桥（不启用）'),
+          fetchTraeBtn,
+          traePickSel,
+        )
+        return h('div', {},
+          bridgeInput('llm.trae_bridge_endpoint', 'TRAE 桥地址', 'http://127.0.0.1:9230/novabot/api/chat'),
+          bridgeInput('llm.trae_model', 'TRAE 模型名', 'traecode/DeepSeek-V4-Pro 或 traework/glm-5.3'),
+          bridgeInput('llm.trae_bridge_token', 'TRAE 桥令牌', '', true),
+          pickerWrap)
+      })(),
       Boolean(values['llm.trae_bridge_endpoint']), 'trae'),
     bridgeRow('OpenAI 兼容', '任何 OpenAI 兼容 API 或本地 Ollama；支持自动拉取可用模型列表',
       (() => {

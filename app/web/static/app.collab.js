@@ -500,12 +500,28 @@ window.addEventListener('keydown', (e) => {
   }
 })
 
+const TRAE_CHANNEL_PREFIXES = ['traecode/', 'traework/', 'cn-cli/', 'intl-cli/', 'intl-work/']
+const isTraeModelId = (id) => TRAE_CHANNEL_PREFIXES.some(p => String(id || '').startsWith(p))
+const formatTraeCatalog = (models) => {
+  const seen = new Set()
+  const out = []
+  for (const m of (models || [])) {
+    const id = String(m?.id || '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const label = String(m.label || (m.name && m.name !== id ? `TRAE · ${m.name}` : `TRAE · ${id}`))
+    out.push([id, label])
+  }
+  return out
+}
+
 /* ---------- 4. 模型与联动 Tab 1：双底座与默认模型配置 ---------- */
 function buildBaseEnginesTab(values, dsh, onRefresh) {
   const curModel = String(values['llm.dsh_model'] || 'deepseek-flash')
   const curProvider = String(values['llm.dsh_provider'] || '')
+  let dshTraeProvider = (curProvider === 'trae' || curProvider === 'newapi') ? curProvider : 'newapi'
   let channel = 'native'
-  if (curProvider === 'newapi' || (!curProvider && (curModel.startsWith('traecode/') || curModel.startsWith('traework/')))) {
+  if (curProvider === 'newapi' || curProvider === 'trae' || (!curProvider && isTraeModelId(curModel))) {
     channel = 'trae'
   } else if (curProvider) {
     channel = 'custom'
@@ -538,7 +554,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
       return
     }
     const list = channel === 'trae' ? [...traeCatalog] : [...DSH_BASE_MODELS]
-    if (cur && !list.some(([id]) => id === cur) && ((channel === 'trae') === (cur.startsWith('traecode/') || cur.startsWith('traework/')))) {
+    if (cur && !list.some(([id]) => id === cur) && ((channel === 'trae') === isTraeModelId(cur))) {
       list.unshift([cur, cur])
     }
     for (const [id, name] of list) {
@@ -555,7 +571,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
       await saveManyUnified({ 'llm.dsh_model': chosen, 'llm.dsh_provider': prov }, { values, message: `DSH 默认模型已更新 (${prov || 'DSH'} · ${chosen})`, onAfter: onRefresh })
       return
     }
-    const prov = channel === 'trae' ? 'newapi' : ''
+    const prov = channel === 'trae' ? dshTraeProvider : ''
     await saveManyUnified({ 'llm.dsh_model': raw, 'llm.dsh_provider': prov }, { values, message: 'DSH 默认模型已更新', onAfter: onRefresh })
   })
 
@@ -566,20 +582,18 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
     ])
     if (rDsh?.ok && Array.isArray(rDsh.models)) {
       dshCustomCatalog = rDsh.models.filter(m => m && m.id)
+      if (rDsh.trae_provider) dshTraeProvider = String(rDsh.trae_provider)
       const customCount = dshCustomCatalog.filter(m => m.provider).length
       chCustomBtn.textContent = customCount > 0 ? `DSH 已接 API (${customCount})` : 'DSH 全部已接模型'
     }
     if (rTrae?.ok && (rTrae.models || []).length) {
-      const seen = new Map()
-      for (const m of rTrae.models) {
-        const key = String(m.name || m.id)
-        if (!seen.has(key) || String(m.id).startsWith('traecode/')) seen.set(key, [m.id, `TRAE · ${m.name || m.id}`])
-      }
-      traeCatalog = [...seen.values()]
+      traeCatalog = formatTraeCatalog(rTrae.models)
+      chTraeBtn.textContent = `经 DSH 调用 TRAE (${traeCatalog.length})`
     }
     fillDshModels()
     if (showToast) {
-      toast(`已刷新 DSH 模型目录（共 ${dshCustomCatalog.length} 个 DSH/自定义模型）`, 'ok')
+      const tCount = rTrae?.ok ? (rTrae.models || []).length : 0
+      toast(`已刷新模型目录（DSH/自定义 ${dshCustomCatalog.length} 个 · TRAE ${tCount} 个）`, 'ok')
     }
   }
 
@@ -621,7 +635,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
       if (channel === 'trae') return
       setActiveChannelPill('trae')
       fillDshModels()
-      await saveManyUnified({ 'llm.dsh_provider': 'newapi', 'llm.dsh_model': modelSel.value || 'traecode/DeepSeek-V4-Pro' }, { values, message: '已切换为 DSH→TRAE 通道', onAfter: onRefresh })
+      await saveManyUnified({ 'llm.dsh_provider': dshTraeProvider, 'llm.dsh_model': modelSel.value || 'traecode/DeepSeek-V4-Pro' }, { values, message: `已切换为 DSH→TRAE 通道 (${dshTraeProvider})`, onAfter: onRefresh })
     },
   }, '经 DSH 调用 TRAE')
 
@@ -1046,12 +1060,22 @@ function buildSceneStrategyMatrixTab(values, onRefresh) {
   }
 
   const dshModelSelects = []
-  const buildDshModelOptions = (extraTrae = []) => {
-    const all = [
-      ['', `跟随默认 (${baseDshModel})`],
-      ...DSH_BASE_MODELS,
-      ...(extraTrae.length ? extraTrae : TRAE_DEFAULT_MODELS),
-    ]
+  const agyModelSelects = []
+  const buildDshModelOptions = (extraTrae = [], extraDshCustom = []) => {
+    const seen = new Set()
+    const all = [['', `跟随默认 (${baseDshModel})`]]
+    const pushOpt = (id, label) => {
+      if (!id || seen.has(id)) return
+      seen.add(id)
+      all.push([id, label])
+    }
+    for (const [id, label] of DSH_BASE_MODELS) pushOpt(id, label)
+    for (const [id, label] of (extraTrae.length ? extraTrae : TRAE_DEFAULT_MODELS)) pushOpt(id, label)
+    for (const m of extraDshCustom) {
+      if (m && m.id && m.provider) {
+        pushOpt(m.id, `[${m.provider_name || m.provider}] ${m.name || m.id}`)
+      }
+    }
     return all
   }
 
@@ -1146,11 +1170,13 @@ function buildSceneStrategyMatrixTab(values, onRefresh) {
     ),
     ...SCENES.map(sc => {
       const active = isPureAgy || (collabOn && normRoute(values[sc.routeKey]) !== 'dsh')
-      return makeMatrixSelect(sc.agyModelKey, AGY_MODEL_OPTS, {
+      const { td, sel } = makeMatrixSelect(sc.agyModelKey, AGY_MODEL_OPTS, {
         dimmed: !active,
         note: active ? '' : '当前场景走纯 DSH（不调用反重力）',
         onChanged: onRefresh,
-      }).td
+      })
+      agyModelSelects.push({ key: sc.agyModelKey, sel })
+      return td
     }))
 
   // Row 5 / ②: 反重力思考强度
@@ -1192,26 +1218,50 @@ function buildSceneStrategyMatrixTab(values, onRefresh) {
     makeSessionCell('private', '与「主人私聊」同步修改（私聊统一策略）'),
     makeSessionCell('group', '仅对群聊会话生效，防止长群聊上下文膨胀'))
 
-  // 非纯反重力模式下异步补全 TRAE 实时模型列表到三列 DSH 模型下拉框
-  if (!isPureAgy) {
-    setTimeout(async () => {
-      const r = await api('/api/settings/trae/models' + accQuery()).catch(() => null)
-      if (!r?.ok || !(r.models || []).length) return
-      const seen = new Map()
-      for (const m of r.models) {
-        const key = String(m.name || m.id)
-        if (!seen.has(key) || String(m.id).startsWith('traecode/')) seen.set(key, [m.id, `TRAE · ${m.name || m.id}`])
+  // 异步补全 DSH 自定义 API、TRAE 全量模型以及反重力 agy 实时模型到三场景策略表
+  setTimeout(async () => {
+    const [rDsh, rTrae, rAgy] = await Promise.all([
+      isPureAgy ? Promise.resolve(null) : api('/api/settings/dsh/models' + accQuery()).catch(() => null),
+      isPureAgy ? Promise.resolve(null) : api('/api/settings/trae/models' + accQuery()).catch(() => null),
+      api('/api/settings/antigravity/models' + accQuery()).catch(() => null),
+    ])
+    if (!isPureAgy && dshModelSelects.length) {
+      const traeOpts = (rTrae?.ok && (rTrae.models || []).length) ? formatTraeCatalog(rTrae.models) : []
+      const customList = (rDsh?.ok && Array.isArray(rDsh.models)) ? rDsh.models : []
+      if (traeOpts.length || customList.length) {
+        const opts = buildDshModelOptions(traeOpts, customList)
+        for (const { key, sel } of dshModelSelects) {
+          const cur = String(values[key] ?? '')
+          const full = [...opts]
+          if (cur && !full.some(([v]) => v === cur)) full.push([cur, cur])
+          sel.innerHTML = ''
+          for (const [v, txt] of full) sel.append(h('option', { value: v, selected: v === cur || null }, txt))
+          const opt = sel.options[sel.selectedIndex]
+          sel.title = opt ? opt.textContent : ''
+        }
       }
-      const opts = buildDshModelOptions([...seen.values()])
-      for (const { key, sel } of dshModelSelects) {
+    }
+    if (rAgy?.ok && rAgy.families && Array.isArray(rAgy.options) && rAgy.options.length) {
+      for (const [k, effs] of Object.entries(rAgy.families)) AGY_MODEL_FAMILIES[k] = effs
+      const existing = new Set(AGY_MODEL_OPTIONS.map(([id]) => id))
+      for (const [id, lbl] of rAgy.options) {
+        if (!existing.has(id)) {
+          AGY_MODEL_OPTIONS.push([id, lbl])
+          existing.add(id)
+        }
+      }
+      const nextAgyOpts = [['', `跟随反重力默认 (${baseAgyModel})`], ...AGY_MODEL_OPTIONS]
+      for (const { key, sel } of agyModelSelects) {
         const cur = String(values[key] ?? '')
-        const full = [...opts]
+        const full = [...nextAgyOpts]
         if (cur && !full.some(([v]) => v === cur)) full.push([cur, cur])
         sel.innerHTML = ''
         for (const [v, txt] of full) sel.append(h('option', { value: v, selected: v === cur || null }, txt))
+        const opt = sel.options[sel.selectedIndex]
+        sel.title = opt ? opt.textContent : ''
       }
-    }, 60)
-  }
+    }
+  }, 60)
 
   const matrixRows = isPureAgy
     ? [rowAgyModel, rowAgyEffort, rowSession]
