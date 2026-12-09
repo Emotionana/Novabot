@@ -40,14 +40,15 @@ python -m venv .venv
    - 是否需要额外启用 **TRAE 桥接插件**？
 2. 读取 Step 2 返回 JSON 中的 `environment.plugins.by_id`（`dsh`、`antigravity`、`trae`）：
    - 如果用户选择的底座（DSH / 反重力 / TRAE）对应插件 `installed == false`，**先询问用户是否一键安装该底座插件**。
-   - 用户同意后执行一键安装命令（严禁覆盖已有凭证）：
+   - 用户同意后执行一键安装命令（自动兼容中文/空格路径并安全替换失效旧联接，严禁覆盖已有凭证）：
      ```bash
      .venv\Scripts\python.exe scripts/setup_env.py --install-plugin <dsh|antigravity|trae> --json
      ```
-   - 根据返回结果告知用户是否需要重启一次 DSH / Antigravity 客户端，或运行 `trae-plugin/start-trae.ps1`。
+   - 根据返回结果告知用户是否需要重启一次 DSH / Antigravity 客户端，或运行 `trae-plugin/start-trae.ps1`。以后每次启动新版 Novabot 时也会自动后台覆盖同步已安装的底座插件。
 3. 写入配置与用户偏好：
    - 若 `config/local.toml` 不存在，`setup_env.py --auto` 已从 `config/default.toml` 复制生成。
    - 服务启动后可调用 `POST /api/help/select-base`（`{"base": "dsh|antigravity|trae|api"}`）自动写入对应底座配置；若选 OpenAI 兼容 API，则在用户确认后写入 `base_url` / `api_key` / `model`。
+   - 若用户需要自定义 QQ 网关协议（非默认 SnowLuma/NapCat/Lagrange/LLOneBot），可调用 `POST /api/gateway/impls` 写入自定义协议配置。
    - 若用户提供了主人 QQ，服务启动后调用 `POST /api/system/owner`（`{"qq": "<OWNER_QQ>"}`）。
 
 ### Step 4：启动后端并做端到端健康验证
