@@ -2708,11 +2708,56 @@ function bridgeSettingsCard(values, refresh) {
           },
         }, '填入本机试验桥（不启用）')),
       Boolean(values['llm.trae_bridge_endpoint']), 'trae'),
-    bridgeRow('OpenAI 兼容', '任何 OpenAI 兼容 API；只作为可选桥接',
-      h('div', {},
-        bridgeInput('llm.openai_bridge_base_url', 'base_url', 'http://127.0.0.1:9220/v1'),
-        bridgeInput('llm.openai_bridge_model', '模型名', 'gpt-4o'),
-        bridgeInput('llm.openai_bridge_api_key', 'API Key', '', true)),
+    bridgeRow('OpenAI 兼容', '任何 OpenAI 兼容 API 或本地 Ollama；支持自动拉取可用模型列表',
+      (() => {
+        const pickerWrap = h('div', { style: 'margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap' })
+        const modelPickSel = h('select', { class: 'wide', style: 'max-width:240px;display:none' })
+        modelPickSel.addEventListener('change', async () => {
+          if (!modelPickSel.value) return
+          if (await bridgeSave('llm.openai_bridge_model', modelPickSel.value)) {
+            toast(`已选择模型：${modelPickSel.value}`, 'ok')
+            refresh()
+          }
+        })
+        const fetchBtn = h('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            fetchBtn.disabled = true
+            fetchBtn.textContent = '拉取中…'
+            try {
+              const r = await api('/api/settings/openai/models', {
+                method: 'POST',
+                body: {
+                  base_url: String(values['llm.openai_bridge_base_url'] || '').trim(),
+                  api_key: String(values['llm.openai_bridge_api_key'] || '').trim(),
+                  account_id: currentAccount,
+                },
+              }).catch(e => ({ ok: false, error: e.message }))
+              if (!r || !r.ok || !(r.models || []).length) {
+                toast((r && r.error) || '未拉取到可用模型', 'err')
+                return
+              }
+              modelPickSel.innerHTML = ''
+              modelPickSel.append(h('option', { value: '' }, `选择检测到的模型（共 ${r.models.length} 个）`))
+              for (const m of r.models) {
+                modelPickSel.append(h('option', { value: m.id, selected: m.id === String(values['llm.openai_bridge_model'] || '') || null }, m.name || m.id))
+              }
+              modelPickSel.style.display = ''
+              toast(`已从 ${r.source === 'ollama' ? 'Ollama' : 'OpenAI 兼容 API'} 检测到 ${r.models.length} 个模型`, 'ok')
+            } finally {
+              fetchBtn.disabled = false
+              fetchBtn.textContent = '自动拉取模型'
+            }
+          },
+        }, '自动拉取模型')
+        pickerWrap.append(fetchBtn, modelPickSel)
+        return h('div', {},
+          bridgeInput('llm.openai_bridge_base_url', 'base_url', 'https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1'),
+          bridgeInput('llm.openai_bridge_model', '模型名', 'gpt-4o / deepseek-chat'),
+          bridgeInput('llm.openai_bridge_api_key', 'API Key', '', true),
+          pickerWrap)
+      })(),
       Boolean(values['llm.openai_bridge_base_url'] && values['llm.openai_bridge_model']), 'openai'),
     h('div', { class: 'card-subtitle', style: 'margin:14px 0 4px' }, '选择平台'),
     bridgeSelect('llm.bridge_default', '默认平台', [['dsh', 'DSH'], ['trae', 'TRAE'], ['openai', 'OpenAI 兼容']]),

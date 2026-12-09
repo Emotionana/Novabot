@@ -739,6 +739,16 @@ def create_app() -> FastAPI:
     if STATIC.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+        @app.get("/favicon.ico")
+        async def favicon():
+            ico = Path(__file__).resolve().parent.parent / "assets" / "novabot.ico"
+            if ico.is_file():
+                return FileResponse(ico, media_type="image/x-icon")
+            png = STATIC / "novabot-icon.png"
+            if png.is_file():
+                return FileResponse(png, media_type="image/png")
+            return JSONResponse({"ok": False}, status_code=404)
+
         @app.get("/")
         async def index():
             f = STATIC / "index.html"

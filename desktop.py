@@ -215,6 +215,84 @@ def _find_edge_or_chrome() -> str:
     return ""
 
 
+def _set_app_user_model_id(app_id: str = "Novabot.Desktop") -> None:
+    """为 Windows 任务栏设置独立 AppUserModelID，避免新设备归类到通用 pythonw 图标。"""
+    if os.name != "nt":
+        return
+    with contextlib.suppress(Exception):
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+
+
+def _apply_win32_icon_to_windows(
+    ico_path: Path,
+    *,
+    pid: int | None = None,
+    title_prefix: str = "Novabot",
+    timeout: float = 10.0,
+) -> None:
+    """强制为窗口句柄写入 WM_SETICON（大小图标），修复新设备任务栏与标题栏图标缺失。"""
+    if os.name != "nt" or not ico_path.is_file():
+        return
+    try:
+        from ctypes import wintypes
+
+        u32 = ctypes.windll.user32
+        u32.LoadImageW.restype = ctypes.c_void_p
+        u32.LoadImageW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        # IMAGE_ICON = 1, LR_LOADFROMFILE = 0x10
+        h_big = u32.LoadImageW(None, str(ico_path), 1, 48, 48, 0x10)
+        h_small = u32.LoadImageW(None, str(ico_path), 1, 16, 16, 0x10)
+        if not h_big and not h_small:
+            return
+
+        wm_seticon = 0x0080
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def apply_once() -> bool:
+            matched = False
+
+            def _cb(hwnd, _lparam):
+                nonlocal matched
+                if not u32.IsWindowVisible(hwnd):
+                    return True
+                win_pid = wintypes.DWORD(0)
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+                if pid is not None and int(win_pid.value) != int(pid):
+                    return True
+                buf = ctypes.create_unicode_buffer(256)
+                u32.GetWindowTextW(hwnd, buf, 256)
+                title = buf.value or ""
+                if title_prefix and not title.startswith(title_prefix):
+                    return True
+                if h_small:
+                    u32.SendMessageW(hwnd, wm_seticon, 0, ctypes.c_void_p(h_small))
+                if h_big:
+                    u32.SendMessageW(hwnd, wm_seticon, 1, ctypes.c_void_p(h_big))
+                matched = True
+                return True
+
+            u32.EnumWindows(enum_proc_t(_cb), 0)
+            return matched
+
+        deadline = time.monotonic() + max(0.5, timeout)
+        while time.monotonic() < deadline:
+            if apply_once():
+                # 首次命中后再补刷一次，防止 WebView2 / Edge 初始化覆盖图标
+                time.sleep(0.5)
+                apply_once()
+                return
+            time.sleep(0.2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _open_app_window_and_wait(url: str, data_dir: Path) -> bool:
     """用 Edge/Chrome --app 模式打开独立桌面窗口并等待窗口关闭。"""
     exe = _find_edge_or_chrome()
@@ -236,6 +314,12 @@ def _open_app_window_and_wait(url: str, data_dir: Path) -> bool:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    if ICON.is_file():
+        threading.Thread(
+            target=_apply_win32_icon_to_windows,
+            kwargs={"ico_path": ICON, "pid": None, "title_prefix": "Novabot", "timeout": 12.0},
+            daemon=True,
+        ).start()
     with contextlib.suppress(KeyboardInterrupt):
         proc.wait()
     return True
@@ -384,6 +468,15 @@ class Desktop:
             background_color="#F6F7F9",
         )
         self.window.events.closing += self.on_closing
+        if ICON.is_file():
+            self.window.events.shown += lambda: _apply_win32_icon_to_windows(
+                ICON, pid=os.getpid(), title_prefix="Novabot", timeout=4.0
+            )
+            threading.Thread(
+                target=_apply_win32_icon_to_windows,
+                kwargs={"ico_path": ICON, "pid": os.getpid(), "title_prefix": "Novabot", "timeout": 12.0},
+                daemon=True,
+            ).start()
         threading.Thread(target=self.watch_server, daemon=True).start()
         if self.smoke:
             threading.Thread(target=self._smoke_close, daemon=True).start()
@@ -420,6 +513,7 @@ def main() -> int:
     if os.name != "nt":
         _message("Novabot 桌面端目前只支持 Windows。")
         return 1
+    _set_app_user_model_id("Novabot.Desktop")
     return Desktop().run()
 
 

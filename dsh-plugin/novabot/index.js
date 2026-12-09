@@ -1013,8 +1013,143 @@ export function apply(ctx) {
     }
   }
 
+function readDshCustomModelsFromSettings() {
+  const models = []
+  try {
+    const p = join(homedir(), '.dsh', 'profiles', 'desktop', 'settings.yaml')
+    if (!existsSync(p)) return models
+    const lines = readFileSync(p, 'utf8').split(/\r?\n/)
+    let inCustom = false
+    let inProviders = false
+    let curProvider = ''
+    let curDisplay = ''
+    let inModels = false
+    let curId = ''
+    let curName = ''
+    const flush = () => {
+      if (curProvider && curId) {
+        models.push({
+          provider: curProvider,
+          providerName: curDisplay || curProvider,
+          id: curId,
+          name: curName || curId,
+          source: 'dsh-custom',
+        })
+      }
+      curId = ''
+      curName = ''
+    }
+    for (const raw of lines) {
+      if (!raw.trim() || raw.trim().startsWith('#')) continue
+      const indent = raw.match(/^\s*/)[0].length
+      const trimmed = raw.trim()
+      if (indent === 0) {
+        flush()
+        inCustom = trimmed === 'llm-custom:'
+        inProviders = false
+        curProvider = ''
+        inModels = false
+        continue
+      }
+      if (!inCustom) continue
+      if (indent === 2) {
+        flush()
+        inProviders = trimmed === 'providers:'
+        curProvider = ''
+        inModels = false
+        continue
+      }
+      if (!inProviders) continue
+      if (indent === 4 && trimmed.endsWith(':')) {
+        flush()
+        curProvider = trimmed.slice(0, -1).replace(/^['"]|['"]$/g, '').trim()
+        curDisplay = curProvider
+        inModels = false
+        continue
+      }
+      if (indent === 6) {
+        if (trimmed.startsWith('displayName:')) {
+          curDisplay = trimmed.slice('displayName:'.length).trim().replace(/^['"]|['"]$/g, '')
+        } else if (trimmed === 'models:') {
+          inModels = true
+        } else {
+          flush()
+          inModels = false
+        }
+        continue
+      }
+      if (inModels && indent >= 8) {
+        if (trimmed.startsWith('- id:')) {
+          flush()
+          curId = trimmed.slice('- id:'.length).trim().replace(/^['"]|['"]$/g, '')
+        } else if (trimmed.startsWith('id:')) {
+          curId = trimmed.slice('id:'.length).trim().replace(/^['"]|['"]$/g, '')
+        } else if (trimmed.startsWith('name:')) {
+          curName = trimmed.slice('name:'.length).trim().replace(/^['"]|['"]$/g, '')
+        }
+      }
+    }
+    flush()
+  } catch {}
+  return models
+}
+
+async function listDshModels(ctx) {
+  const out = []
+  const seen = new Set()
+  const add = (provider, id, name, providerName, source) => {
+    const pid = String(provider || '').trim()
+    const mid = String(id || '').trim()
+    if (!mid) return
+    const key = `${pid}::${mid}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({
+      provider: pid,
+      providerName: String(providerName || pid || 'DSH 原生').trim(),
+      id: mid,
+      name: String(name || mid).trim(),
+      source: source || 'dsh',
+    })
+  }
+  add('', 'deepseek-flash', 'DeepSeek-V4.1-Flash', 'DSH 原生', 'native')
+  add('', 'deepseek-v4-pro', 'DeepSeek-V4-Pro', 'DSH 原生', 'native')
+
+  const modelSvc = ctx.get?.('agentDefaultModel')
+  const defaultSel = modelSvc && typeof modelSvc.currentSelection === 'function' ? modelSvc.currentSelection() : null
+  if (defaultSel?.model) {
+    add(defaultSel.provider || '', defaultSel.model, defaultSel.model, defaultSel.provider || 'DSH 默认', 'default')
+  }
+
+  try {
+    const llm = ctx.llm
+    const rawList = typeof llm?.listModels === 'function' ? await llm.listModels() : null
+    if (Array.isArray(rawList)) {
+      for (const m of rawList) {
+        if (m && (m.id || m.model)) {
+          add(m.provider || '', m.id || m.model, m.name || m.displayName || m.id || m.model, m.providerName || m.provider || 'DSH', 'runtime')
+        }
+      }
+    }
+  } catch {}
+
+  for (const m of readDshCustomModelsFromSettings()) {
+    add(m.provider, m.id, m.name, m.providerName, m.source)
+  }
+  return { ok: true, default: defaultSel, models: out }
+}
+
   route('/novabot/api/health', async (_req, res) => {
-    json(res, 200, { ok: true, name: 'novabot', version: '0.4.1' })
+    json(res, 200, { ok: true, name: 'novabot', version: '0.4.2' })
+  })
+  route('/novabot/api/models', async (req, res) => {
+    if (!authOk(req, cfg)) return json(res, 401, { ok: false, error: 'token 不对' })
+    try {
+      const payload = await listDshModels(ctx)
+      json(res, 200, payload)
+    } catch (e) {
+      json(res, 500, { ok: false, error: String(e?.message || e), models: [] })
+    }
   })
   route('/novabot/api/vision', async (req, res) => {
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: '只支持 POST' })

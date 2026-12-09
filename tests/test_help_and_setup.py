@@ -286,3 +286,60 @@ def test_help_select_base_api_sets_settings_and_reports_plugin_state(tmp_path, m
         assert r4.status_code == 200
         assert r4.json()["needs_plugin_install"] is False
         assert Settings(db).get("llm.agent_enabled") is False
+
+        r_ico = client.get("/favicon.ico")
+        assert r_ico.status_code == 200
+        assert len(r_ico.content) > 100
+
+
+def test_discover_dsh_and_antigravity_models_parsers(tmp_path):
+    import asyncio
+
+    from app.model_detect import (
+        discover_dsh_models,
+        parse_antigravity_models_output,
+        parse_dsh_custom_models,
+    )
+
+    # 1. DSH settings.yaml 自定义 API provider 解析（不泄漏 apiKey）
+    dsh_set = tmp_path / ".dsh" / "profiles" / "desktop" / "settings.yaml"
+    dsh_set.parent.mkdir(parents=True)
+    dsh_set.write_text(
+        "llm-custom:\n"
+        "  providers:\n"
+        "    siliconflow:\n"
+        "      displayName: SiliconFlow\n"
+        "      apiKey: sk-secret-should-not-appear\n"
+        "      models:\n"
+        "        - id: deepseek-ai/DeepSeek-V3\n"
+        "          name: DeepSeek V3\n"
+        "        - id: Qwen/Qwen2.5-72B\n"
+        "          name: Qwen 2.5 72B\n",
+        encoding="utf-8",
+    )
+    parsed = parse_dsh_custom_models(dsh_set)
+    assert len(parsed) == 2
+    assert parsed[0]["provider"] == "siliconflow"
+    assert parsed[0]["provider_name"] == "SiliconFlow"
+    assert parsed[0]["id"] == "deepseek-ai/DeepSeek-V3"
+    assert "sk-secret" not in json.dumps(parsed)
+
+    dsh_res = asyncio.run(discover_dsh_models(home=tmp_path))
+    assert dsh_res["ok"] is True
+    ids = {(m["provider"], m["id"]) for m in dsh_res["models"]}
+    assert ("", "deepseek-flash") in ids
+    assert ("siliconflow", "deepseek-ai/DeepSeek-V3") in ids
+
+    # 2. agy models 输出解析
+    sample = (
+        "Fetching available models...\n"
+        "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        "gemini-4-neon-low\tGemini 4 Neon (Low)\n"
+        "claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n"
+        "custom-mumo-model\tCustom Mumo Model\n"
+    )
+    agy = parse_antigravity_models_output(sample)
+    assert agy["families"]["gemini-4-neon"] == ["low", "high"]
+    assert agy["families"]["claude-opus-5-5"] == ["medium"]
+    assert "custom-mumo-model" in agy["families"]
+    assert len(agy["models"]) == 4

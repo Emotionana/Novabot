@@ -119,10 +119,17 @@ def inspect_environment(db=None, account_id: str = "") -> dict[str, Any]:
             "name": "Python 3.11+ 运行时",
             "required": True,
             "status": "ok" if py_ok else "missing",
-            "detail": f"Python {py_ver.major}.{py_ver.minor}.{py_ver.micro} ({sys.executable})",
-            "installable": False,
-            "install_target": "",
-            "hint": "" if py_ok else "请安装 Python 3.11+（Windows 可运行 winget install Python.Python.3.12）",
+            "detail": (
+                f"Python {py_ver.major}.{py_ver.minor}.{py_ver.micro} ({sys.executable})"
+                + ("（推荐 3.11–3.13 以获得原生桌面窗口与最佳兼容性）" if py_ver >= (3, 14) else "")
+            ),
+            "installable": bool(has_winget and (not py_ok or py_ver >= (3, 14))),
+            "install_target": "python312" if (has_winget and (not py_ok or py_ver >= (3, 14))) else "",
+            "hint": (
+                "当前为 Python 3.14+/3.15，可点右侧一键安装推荐的 Python 3.12（装完删除 .venv 再双击「启动Novabot.bat」即可自动切换）"
+                if py_ver >= (3, 14)
+                else ("" if py_ok else "请安装 Python 3.11+（Windows 可运行 winget install Python.Python.3.12）")
+            ),
         },
         {
             "id": "venv",
@@ -345,7 +352,7 @@ def install_targets_sync(targets: list[str], *, use_mirror: bool = False, log_cb
     """同步执行白名单目标补装，供 CLI 与后台线程共用。"""
     allowed = {
         "core", "desktop", "local_toml", "ffmpeg", "media_ytdlp", "live_extras",
-        "plugin_dsh", "plugin_antigravity", "plugin_trae",
+        "python312", "plugin_dsh", "plugin_antigravity", "plugin_trae",
     }
     clean = [t for t in targets if t in allowed]
     if not clean:
@@ -386,6 +393,23 @@ def install_targets_sync(targets: list[str], *, use_mirror: bool = False, log_cb
             elif t == "live_extras":
                 ok, out = _pip_install_sync(["sounddevice>=0.5", "imageio-ffmpeg>=0.5"], use_mirror=use_mirror)
                 results[t] = {"ok": ok, "message": "直播音频扩展安装完成" if ok else out[-400:]}
+            elif t == "python312":
+                if os.name != "nt" or not shutil.which("winget"):
+                    results[t] = {"ok": False, "error": "当前系统无 winget，请前往 https://www.python.org/ 安装 Python 3.12"}
+                else:
+                    rc, out = _run_cmd_sync(
+                        [
+                            "winget", "install", "--id", "Python.Python.3.12",
+                            "-e", "--source", "winget",
+                            "--accept-package-agreements", "--accept-source-agreements",
+                        ],
+                        timeout=420,
+                    )
+                    ok = rc == 0
+                    results[t] = {
+                        "ok": ok,
+                        "message": "Python 3.12 安装完成！请关闭 Novabot，删除当前目录的 .venv 文件夹后重新双击「启动Novabot.bat」即可自动切换。" if ok else out[-400:],
+                    }
             elif t in ("plugin_dsh", "plugin_antigravity", "plugin_trae"):
                 kind = t.split("_", 1)[1]
                 results[t] = install_base_plugin(kind)

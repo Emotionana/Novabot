@@ -504,15 +504,40 @@ window.addEventListener('keydown', (e) => {
 function buildBaseEnginesTab(values, dsh, onRefresh) {
   const curModel = String(values['llm.dsh_model'] || 'deepseek-flash')
   const curProvider = String(values['llm.dsh_provider'] || '')
-  let channel = (curProvider === 'newapi' || curModel.startsWith('traecode/') || curModel.startsWith('traework/')) ? 'trae' : 'native'
+  let channel = 'native'
+  if (curProvider === 'newapi' || (!curProvider && (curModel.startsWith('traecode/') || curModel.startsWith('traework/')))) {
+    channel = 'trae'
+  } else if (curProvider) {
+    channel = 'custom'
+  }
 
   const modelSel = h('select', { class: 's-select' })
   let traeCatalog = [...TRAE_DEFAULT_MODELS]
+  let dshCustomCatalog = [] // [{ provider, provider_name, id, name }]
 
   const fillDshModels = () => {
     modelSel.innerHTML = ''
-    const list = channel === 'trae' ? [...traeCatalog] : [...DSH_BASE_MODELS]
     const cur = String(values['llm.dsh_model'] || '')
+    const curP = String(values['llm.dsh_provider'] || '')
+    if (channel === 'custom') {
+      const list = dshCustomCatalog.map(m => ({
+        val: `${m.provider}::${m.id}`,
+        label: `[${m.provider_name || m.provider || 'DSH'}] ${m.name || m.id}`,
+        selected: m.id === cur && (!curP || m.provider === curP),
+      }))
+      if (cur && !list.some(x => x.selected)) {
+        list.unshift({ val: `${curP}::${cur}`, label: curP ? `[${curP}] ${cur}` : cur, selected: true })
+      }
+      if (!list.length) {
+        modelSel.append(h('option', { value: '::deepseek-flash' }, '未检测到 DSH 自定义 API 模型（可点右上角「刷新模型」）'))
+        return
+      }
+      for (const item of list) {
+        modelSel.append(h('option', { value: item.val, selected: item.selected || null }, item.label))
+      }
+      return
+    }
+    const list = channel === 'trae' ? [...traeCatalog] : [...DSH_BASE_MODELS]
     if (cur && !list.some(([id]) => id === cur) && ((channel === 'trae') === (cur.startsWith('traecode/') || cur.startsWith('traework/')))) {
       list.unshift([cur, cur])
     }
@@ -522,49 +547,85 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
   }
   fillDshModels()
   modelSel.addEventListener('change', async () => {
-    const chosen = modelSel.value
+    const raw = modelSel.value
+    if (channel === 'custom' && raw.includes('::')) {
+      const idx = raw.indexOf('::')
+      const prov = raw.slice(0, idx)
+      const chosen = raw.slice(idx + 2)
+      await saveManyUnified({ 'llm.dsh_model': chosen, 'llm.dsh_provider': prov }, { values, message: `DSH 默认模型已更新 (${prov || 'DSH'} · ${chosen})`, onAfter: onRefresh })
+      return
+    }
     const prov = channel === 'trae' ? 'newapi' : ''
-    await saveManyUnified({ 'llm.dsh_model': chosen, 'llm.dsh_provider': prov }, { values, message: 'DSH 默认模型已更新', onAfter: onRefresh })
+    await saveManyUnified({ 'llm.dsh_model': raw, 'llm.dsh_provider': prov }, { values, message: 'DSH 默认模型已更新', onAfter: onRefresh })
   })
 
-  // 异步刷新 TRAE 可用模型目录
-  setTimeout(async () => {
-    const r = await api('/api/settings/trae/models' + accQuery()).catch(() => null)
-    if (r?.ok && (r.models || []).length) {
+  async function refreshDshCatalog(showToast = false) {
+    const [rDsh, rTrae] = await Promise.all([
+      api('/api/settings/dsh/models' + accQuery()).catch(() => null),
+      api('/api/settings/trae/models' + accQuery()).catch(() => null),
+    ])
+    if (rDsh?.ok && Array.isArray(rDsh.models)) {
+      dshCustomCatalog = rDsh.models.filter(m => m && m.id)
+      const customCount = dshCustomCatalog.filter(m => m.provider).length
+      chCustomBtn.textContent = customCount > 0 ? `DSH 已接 API (${customCount})` : 'DSH 全部已接模型'
+    }
+    if (rTrae?.ok && (rTrae.models || []).length) {
       const seen = new Map()
-      for (const m of r.models) {
+      for (const m of rTrae.models) {
         const key = String(m.name || m.id)
         if (!seen.has(key) || String(m.id).startsWith('traecode/')) seen.set(key, [m.id, `TRAE · ${m.name || m.id}`])
       }
       traeCatalog = [...seen.values()]
-      if (channel === 'trae') fillDshModels()
     }
-  }, 40)
+    fillDshModels()
+    if (showToast) {
+      toast(`已刷新 DSH 模型目录（共 ${dshCustomCatalog.length} 个 DSH/自定义模型）`, 'ok')
+    }
+  }
+
+  const setActiveChannelPill = (next) => {
+    channel = next
+    chNativeBtn.classList.toggle('active', next === 'native')
+    chCustomBtn.classList.toggle('active', next === 'custom')
+    chTraeBtn.classList.toggle('active', next === 'trae')
+  }
 
   const chNativeBtn = h('button', {
     type: 'button',
     class: 'channel-pill' + (channel === 'native' ? ' active' : ''),
     onclick: async () => {
       if (channel === 'native') return
-      channel = 'native'
-      chNativeBtn.classList.add('active')
-      chTraeBtn.classList.remove('active')
+      setActiveChannelPill('native')
       fillDshModels()
       await saveManyUnified({ 'llm.dsh_provider': '', 'llm.dsh_model': modelSel.value || 'deepseek-flash' }, { values, message: '已切换为 DSH 原生通道', onAfter: onRefresh })
     },
   }, 'DSH 原生 DeepSeek')
+  const chCustomBtn = h('button', {
+    type: 'button',
+    class: 'channel-pill' + (channel === 'custom' ? ' active' : ''),
+    onclick: async () => {
+      setActiveChannelPill('custom')
+      if (!dshCustomCatalog.length) await refreshDshCatalog(false)
+      fillDshModels()
+      const raw = modelSel.value || ''
+      if (raw.includes('::')) {
+        const idx = raw.indexOf('::')
+        await saveManyUnified({ 'llm.dsh_provider': raw.slice(0, idx), 'llm.dsh_model': raw.slice(idx + 2) }, { values, message: '已切换为 DSH 已接自定义 API 模型', onAfter: onRefresh })
+      }
+    },
+  }, 'DSH 全部已接模型')
   const chTraeBtn = h('button', {
     type: 'button',
     class: 'channel-pill' + (channel === 'trae' ? ' active' : ''),
     onclick: async () => {
       if (channel === 'trae') return
-      channel = 'trae'
-      chTraeBtn.classList.add('active')
-      chNativeBtn.classList.remove('active')
+      setActiveChannelPill('trae')
       fillDshModels()
       await saveManyUnified({ 'llm.dsh_provider': 'newapi', 'llm.dsh_model': modelSel.value || 'traecode/DeepSeek-V4-Pro' }, { values, message: '已切换为 DSH→TRAE 通道', onAfter: onRefresh })
     },
   }, '经 DSH 调用 TRAE')
+
+  setTimeout(() => refreshDshCatalog(false), 40)
 
   const dshAdvHead = h('div', { class: 'collapse-head', style: 'margin-top:8px' }, icon('chevron'), h('span', {}, 'DSH 端点、自动探测与令牌设置'))
   const dshAdvBody = h('div', { class: 'collapse-body' },
@@ -584,18 +645,24 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
           '🛠️ DSH 主底座（默认核心）',
           h('span', { class: 'tag ' + (dsh.healthy ? 'ok' : 'warn') }, dshStatusText)),
         h('div', { class: 'page-desc', style: 'margin-top:3px' }, '常规对话、工作区、视觉看图与兜底执行的唯一核心。')),
-      h('button', {
-        class: 'btn btn-ghost btn-sm',
-        onclick: async () => {
-          await api('/api/platform/detect', { method: 'POST', body: {} })
-          toast('已重新探测 DSH', 'ok'); onRefresh()
-        },
-      }, '重新探测')),
+      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: () => refreshDshCatalog(true),
+        }, '刷新模型'),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            await api('/api/platform/detect', { method: 'POST', body: {} })
+            await refreshDshCatalog(false)
+            toast('已重新探测 DSH 与模型目录', 'ok'); onRefresh()
+          },
+        }, '重新探测'))),
     settingRow({
       key: 'llm.dsh_provider',
       label: '模型来源通道',
-      desc: '单选切换 DSH 原生提供方或经 DSH newapi 路由调用 TRAE 模型（均保留 DSH 工具能力）',
-      control: h('div', { class: 'channel-pills' }, chNativeBtn, chTraeBtn),
+      desc: '可切换 DSH 原生、DSH 内自动检测到的全部自定义 API 提供商，或经 DSH newapi 路由调用 TRAE 模型',
+      control: h('div', { class: 'channel-pills' }, chNativeBtn, chCustomBtn, chTraeBtn),
       onAfterReset: onRefresh,
     }),
     settingRow({
@@ -620,9 +687,17 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
   const curEngineMode = isPureAgy ? 'antigravity' : (collabOn ? 'collab' : 'dsh')
   const curAgyModel = String(values['llm.antigravity_model'] || 'gemini-4-neon')
   const agyEffortSel = h('select', { class: 's-select' })
-  const agyModelSel = h('select', { class: 's-select' },
-    ...AGY_MODEL_OPTIONS.map(([id, lbl]) => h('option', { value: id, selected: id === curAgyModel || null }, lbl)))
+  const agyModelSel = h('select', { class: 's-select' })
 
+  const fillAgyModels = () => {
+    const cur = String(values['llm.antigravity_model'] || curAgyModel)
+    agyModelSel.innerHTML = ''
+    const opts = [...AGY_MODEL_OPTIONS]
+    if (cur && !opts.some(([id]) => id === cur)) opts.unshift([cur, cur])
+    for (const [id, lbl] of opts) {
+      agyModelSel.append(h('option', { value: id, selected: id === cur || null }, lbl))
+    }
+  }
   const fillAgyEfforts = (family) => {
     const valid = AGY_MODEL_FAMILIES[family] || ['low', 'medium', 'high', 'xhigh']
     const cur = String(values['llm.antigravity_effort'] || valid[0])
@@ -631,7 +706,33 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
       agyEffortSel.append(h('option', { value: e, selected: e === cur || null }, e.toUpperCase()))
     }
   }
+  fillAgyModels()
   fillAgyEfforts(curAgyModel)
+
+  async function refreshAgyCatalog(force = false) {
+    const sep = accQuery() ? '&' : '?'
+    const r = await api('/api/settings/antigravity/models' + accQuery() + (force ? `${sep}force=1` : '')).catch(() => null)
+    if (r?.ok && r.families && Array.isArray(r.options) && r.options.length) {
+      for (const [k, effs] of Object.entries(r.families)) {
+        AGY_MODEL_FAMILIES[k] = effs
+      }
+      const existing = new Set(AGY_MODEL_OPTIONS.map(([id]) => id))
+      for (const [id, lbl] of r.options) {
+        if (!existing.has(id)) {
+          AGY_MODEL_OPTIONS.push([id, lbl])
+          existing.add(id)
+        }
+      }
+      fillAgyModels()
+      fillAgyEfforts(agyModelSel.value || curAgyModel)
+      if (force) {
+        toast(`已从 ${r.source === 'agy_cli' ? 'agy models' : '内置预设'} 刷新 ${r.options.length} 个反重力模型族`, 'ok')
+      }
+    } else if (force) {
+      toast('未检测到 agy CLI，继续使用内置模型列表', 'warn')
+    }
+  }
+  setTimeout(() => refreshAgyCatalog(false), 60)
   agyModelSel.addEventListener('change', async () => {
     const fam = agyModelSel.value
     fillAgyEfforts(fam)
@@ -662,7 +763,11 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
         h('div', { class: 'page-desc', style: 'margin-top:3px' },
           isPureAgy
             ? '完全不依赖 DSH；完整保留群管、白名单、表情/贴表情、好感度、文件收发与权限，按 Bot 绑定反重力工作区。'
-            : '既可在上方切换为独立主底座，也可开启衍生联动在三场景矩阵中按需混用。'))),
+            : '既可在上方切换为独立主底座，也可开启衍生联动在三场景矩阵中按需混用。')),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        onclick: () => refreshAgyCatalog(true),
+      }, '刷新模型')),
     !isPureAgy ? settingSwitchRow('collab.enabled', '启用反重力衍生联动（总开关）', '关闭时 100% 沿用常规 DSH，完全不触发反重力调用', values, {
       def: false,
       onAfter: async (r) => {

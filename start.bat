@@ -60,6 +60,24 @@ if errorlevel 1 (
     "%PY%" -m pip install --disable-pip-version-check -i "%MIRROR%" --trusted-host pypi.tuna.tsinghua.edu.cn -e .
 )
 if errorlevel 1 (
+    "%PY%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"
+    if not errorlevel 1 (
+        where winget >nul 2>nul
+        if not errorlevel 1 (
+            echo [setup] Dependency install failed on Python 3.14+. Installing recommended Python 3.12 via winget ...
+            winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+            rmdir /s /q "%VENV%"
+            call :find_python
+            if not "!SYS_PY!"=="" (
+                echo [setup] Recreating .venv using !SYS_PY! ...
+                "!SYS_PY!" -m venv "%VENV%"
+                "%PY%" -m pip install --disable-pip-version-check --upgrade pip >nul 2>nul
+                "%PY%" -m pip install --disable-pip-version-check -i "%MIRROR%" --trusted-host pypi.tuna.tsinghua.edu.cn -e .
+            )
+        )
+    )
+)
+if errorlevel 1 (
     echo [error] Dependency install failed. Check your network and try again.
     pause
     exit /b 1

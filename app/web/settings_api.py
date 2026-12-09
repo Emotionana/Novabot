@@ -235,6 +235,44 @@ async def trae_models(request: Request, account_id: str = ""):
         return {"ok": False, "error": str(e)[:300], "models": []}
 
 
+@router.get("/dsh/models")
+async def dsh_models(request: Request, account_id: str = ""):
+    """自动发现 DSH 原生模型及 DSH 内接入的全部自定义 API 提供商与模型。"""
+    from ..model_detect import discover_dsh_models
+
+    s = _settings(request, account_id)
+    ep = str(s.get("llm.agent_endpoint") or "").strip()
+    token = str(s.get("llm.agent_token") or "").strip()
+    return await discover_dsh_models(request.app.state.db, endpoint=ep, token=token)
+
+
+@router.get("/antigravity/models")
+async def antigravity_models(request: Request, account_id: str = "", force: bool = False):
+    """动态调用 agy models 获取反重力当前可用模型列表。"""
+    from ..model_detect import discover_antigravity_models
+
+    s = _settings(request, account_id)
+    cmd = str(s.get("llm.antigravity_command") or "").strip()
+    return await discover_antigravity_models(command=cmd, force=bool(force))
+
+
+class OpenAIModelsReq(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+    account_id: str = ""
+
+
+@router.post("/openai/models")
+async def openai_models(req: OpenAIModelsReq, request: Request):
+    """从 OpenAI 兼容 API 或本机 Ollama 拉取可用模型列表。"""
+    from ..model_detect import discover_openai_models
+
+    s = _settings(request, req.account_id)
+    base_url = (req.base_url or "").strip() or str(s.get("llm.openai_bridge_base_url") or "").strip()
+    api_key = (req.api_key or "").strip() or str(s.get("llm.openai_bridge_api_key") or "").strip()
+    return await discover_openai_models(base_url, api_key)
+
+
 def _clear_bot_overrides_for_keys(db, keys: list[str]) -> int:
     """在『全部 Bot 同步修改』时清理各账号上的旧覆盖，使其全部立即继承最新全局基准。"""
     import app.settings as settings_mod
