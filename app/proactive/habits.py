@@ -50,13 +50,24 @@ def day_bounds(ts: float, tz: tzinfo) -> tuple[float, float]:
 
 
 def is_quiet(ts: float, start_hour: int, end_hour: int, tz: tzinfo) -> bool:
-    """跨午夜的安静时段：23 点到次日 8 点。start == end 表示不启用。"""
-    if start_hour == end_hour:
+    """安静时段；0 和 24 是同一个点，但 0~24 表示全天静默。
+
+    0~0 和 24~24 表示不静默；0~24 表示全天静默。
+    """
+    start = int(start_hour)
+    end = int(end_hour)
+    if start == end:
+        return False
+    if start == 0 and end == 24:
+        return True
+    start %= 24
+    end %= 24
+    if start == end:
         return False
     h = local_hour(ts, tz)
-    if start_hour < end_hour:
-        return start_hour <= h < end_hour
-    return h >= start_hour or h < end_hour
+    if start < end:
+        return start <= h < end
+    return h >= start or h < end
 
 
 def load_habit(

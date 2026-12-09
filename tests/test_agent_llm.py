@@ -83,6 +83,42 @@ def test_agent_sends_session_policy(db, settings):
     assert seen["long_task_max_rounds"] == 3
 
 
+def test_agent_explicit_session_policy_and_model(db, settings):
+    """模块可以自己指定会话策略和模型，不被全局群聊策略覆盖。"""
+    settings.set("llm.group_session_compact_turns", 0)
+    settings.set("llm.group_session_rotate_turns", 40)
+    seen = {}
+
+    def handler(request: httpx.Request):
+        import json
+
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"reply": "ok"})
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        adapter = AgentAdapter(
+            platform="dsh", endpoint="http://agent.local/chat", db=db,
+            settings=settings, client=client,
+        )
+        await adapter.chat(
+            messages=[{"role": "user", "content": "hi"}],
+            session_id="live:default:123",
+            account_id="acc",
+            session_policy={"compact_turns": 20, "rotate_turns": 0},
+            dsh_model="deepseek-v4-pro",
+            dsh_reasoning_effort="high",
+        )
+        await adapter.close()
+
+    pytest.importorskip("asyncio").run(run())
+    assert seen["session_id"] == "live:default:123"
+    assert seen["session_policy"] == {"compact_turns": 20, "rotate_turns": 0}
+    assert seen["model"]["model"] == "deepseek-v4-pro"
+    assert seen["model"]["reasoningEffort"] == "high"
+    assert seen["stateless"] is False
+
+
 def test_agent_switches_new_session_when_archived(db):
     import asyncio
     import json
@@ -155,3 +191,58 @@ def test_private_session_does_not_rotate_by_default(db, settings):
     asyncio.run(run())
     assert seen["session_policy"]["compact_turns"] == 30
     assert "rotate_turns" not in seen["session_policy"]
+
+
+def test_owner_private_model_override_reaches_dsh_payload(db, settings):
+    settings.set("llm.dsh_model", "deepseek-flash")
+    settings.set("llm.dsh_reasoning_effort", "low")
+    seen = {}
+
+    def handler(request: httpx.Request):
+        import json
+
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"reply": "ok"})
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        adapter = AgentAdapter(
+            platform="dsh", endpoint="http://agent.local/chat",
+            db=db, settings=settings, client=client,
+        )
+        await adapter.chat(
+            messages=[{"role": "user", "content": "hi"}],
+            session_id="private:41090573", account_id="acc",
+            dsh_model="deepseek-v4-pro", dsh_reasoning_effort="high",
+        )
+        await adapter.close()
+
+    pytest.importorskip("asyncio").run(run())
+    assert seen["model"] == {"model": "deepseek-v4-pro", "reasoningEffort": "high"}
+
+
+def test_trae_model_override_reaches_bridge_payload(db, settings):
+    settings.set("llm.trae_model", "traecode/DeepSeek-V4-Pro")
+    settings.set("llm.trae_reasoning_effort", "max")
+    seen = {}
+
+    def handler(request: httpx.Request):
+        import json
+
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"reply": "ok"})
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        adapter = AgentAdapter(
+            platform="trae", endpoint="http://agent.local/chat",
+            db=db, settings=settings, client=client,
+        )
+        await adapter.chat(
+            messages=[{"role": "user", "content": "hi"}],
+            session_id="trae:private:1", account_id="acc",
+        )
+        await adapter.close()
+
+    pytest.importorskip("asyncio").run(run())
+    assert seen["model"] == {"model": "traecode/DeepSeek-V4-Pro", "reasoningEffort": "max"}

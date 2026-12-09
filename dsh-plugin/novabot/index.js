@@ -9,7 +9,8 @@
  * 不碰 systemPrompt / hooks / tools，避免组件激活时被服务注入卡住。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFile, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +19,7 @@ export const name = 'novabot'
 export const inject = ['llm', 'webServer']
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+let ACTIVE_CFG = null
 const DEFAULTS = {
   endpoint: 'http://127.0.0.1:19100',
   platformToken: '',
@@ -99,16 +101,27 @@ async function ensureWorkspace(ctx, cfg, payload) {
   return ws
 }
 
+let _SESSION_MAP_CACHE = null
+let _SESSION_SAVE_TIMER = null
+
 function sessionMapFile() {
   return join(HERE, 'sessions.json')
 }
 
 function loadSessionMap() {
-  try { return JSON.parse(readFileSync(sessionMapFile(), 'utf8')) } catch { return {} }
+  if (_SESSION_MAP_CACHE) return _SESSION_MAP_CACHE
+  try { _SESSION_MAP_CACHE = JSON.parse(readFileSync(sessionMapFile(), 'utf8')) } catch { _SESSION_MAP_CACHE = {} }
+  return _SESSION_MAP_CACHE
 }
 
 function saveSessionMap(map) {
-  try { writeFileSync(sessionMapFile(), JSON.stringify(map, null, 2)) } catch (e) { console.warn(`保存 DSH 会话映射失败：${e?.message || e}`) }
+  _SESSION_MAP_CACHE = map
+  if (_SESSION_SAVE_TIMER) clearTimeout(_SESSION_SAVE_TIMER)
+  _SESSION_SAVE_TIMER = setTimeout(() => {
+    _SESSION_SAVE_TIMER = null
+    try { writeFile(sessionMapFile(), JSON.stringify(_SESSION_MAP_CACHE, null, 2), 'utf8', () => {}) } catch (e) { console.warn(`保存 DSH 会话映射失败：${e?.message || e}`) }
+  }, 250)
+  if (typeof _SESSION_SAVE_TIMER?.unref === 'function') _SESSION_SAVE_TIMER.unref()
 }
 
 function sessionTitle(payload, botName) {
@@ -132,6 +145,20 @@ function sessionMapKey(payload, cfg) {
   return `${payload.account_id || cfg.accountId || 'bot'}:${payload.session_id || 'chat'}`
 }
 
+async function applySessionSelection(ctl, sessionId, sel) {
+  if (!ctl || typeof ctl.selectModel !== 'function' || !sel?.provider || !sel?.model) return;
+  try {
+    await ctl.selectModel({
+      sessionId,
+      provider: String(sel.provider),
+      model: String(sel.model),
+      ...(sel.reasoningEffort ? { reasoningEffort: String(sel.reasoningEffort) } : {}),
+    });
+  } catch (e) {
+    console.warn(`DSH 会话模型/挡位设置失败：${e?.message || e}`);
+  }
+}
+
 async function ensureSession(ctx, cfg, payload, ws, sel, forceNew = false) {
   const ctl = ctx.get?.('sessionController')
   if (!ctl || typeof ctl.create !== 'function' || !ws?.id) return null
@@ -145,7 +172,10 @@ async function ensureSession(ctx, cfg, payload, ws, sel, forceNew = false) {
   if (old && !rotate && !forceNew) {
     try {
       const r = await ctl.resolveAgent(old)
-      if (r?.agent) return { agent: r.agent, sessionId: String(old), isNew: false, key }
+      if (r?.agent) {
+        await applySessionSelection(ctl, String(old), sel)
+        return { agent: r.agent, sessionId: String(old), isNew: false, key }
+      }
     } catch (e) { console.warn(`恢复 DSH 会话失败，换新的：${e?.message || e}`) }
   }
   const agentOptions = (sel?.provider && sel?.model)
@@ -162,6 +192,7 @@ async function ensureSession(ctx, cfg, payload, ws, sel, forceNew = false) {
   try { if (typeof ctl.rename === 'function') await ctl.rename({ sessionId: sid, title: sessionTitle(payload, botName) }) } catch (e) { console.warn(`DSH 会话改名失败：${e?.message || e}`) }
   const r = await ctl.resolveAgent(sid)
   if (!r?.agent) return null
+  await applySessionSelection(ctl, sid, sel)
   map[key] = {
     sessionId: sid, title: sessionTitle(payload, botName),
     turns: 0, turnsSinceCompact: 0, createdAt: Date.now(), updatedAt: Date.now(),
@@ -187,7 +218,7 @@ function invalidateSession(payload, cfg) {
 function isSessionError(error) {
   const text = String(error?.message || error || '').toLowerCase()
   return ['session', '会话', 'archiv', '归档', 'not found', '不存在', 'closed',
-          '已关闭', 'disposed', 'invalid', '无效', 'blocked', '没有正常结束'].some((x) => text.includes(x))
+          '已关闭', 'disposed', 'invalid', '无效', 'blocked'].some((x) => text.includes(x))
 }
 
 function bumpSessionTurns(payload, session) {
@@ -284,15 +315,16 @@ function authOk(req, cfg) {
 }
 
 const TURN_WAITERS = new Map()
+const SESSION_ROUTES = new Map()
 const SESSION_CONTEXTS = new Map()
 const SESSION_LOCKS = new Map()
 const SESSION_POLICIES = new Map()
 const APPROVAL_PERMISSIONS = new Map()
 const ACTIVE_BY_NB = new Map()
 
-function assistantText(message) {
+function assistantText(message, allowToolCall = false) {
   if (!message || !Array.isArray(message.content)) return ''
-  if (message.content.some((b) => b && (b.type === 'tool-call' || b.type === 'tool_use'))) return ''
+  if (!allowToolCall && message.content.some((b) => b && (b.type === 'tool-call' || b.type === 'tool_use'))) return ''
   return message.content
     .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text).join('\n').trim()
@@ -332,16 +364,67 @@ function sendAssistantProgress(progress, event) {
   postProgress(progress, { type: 'assistant/commentary', text: text.slice(0, 240) })
 }
 
+function forwardLateReply(key, event) {
+  const route = SESSION_ROUTES.get(key)
+  if (!route?.timedOut) return
+  if (event?.type !== 'assistant/message') return
+  const text = assistantText(event?.data?.message)
+  if (!text) return
+  const body = text.trim()
+  console.info(`DSH 超时后收到回复：${route.chatId || '-'}（${body.length} 字）`)
+  if (!body || body === route.forwardedText) return
+  route.forwardedText = body
+  // 超时后不再 cancel DSH 回合，因此后续每一条 DSH 回复都继续回传，
+  // 不把 timedOut 置回 false，否则只有第一条能发出去。
+  if (!ACTIVE_CFG) return
+  callNovabot(ACTIVE_CFG, '/api/platform/agent_message', {
+    platform: 'dsh', session_id: route.chatId, account_id: route.accountId, text: body,
+  }, 20000).then((r) => {
+    if (!r?.ok) console.warn(`后台任务结果回传失败：${r?.error || 'unknown'}`)
+    else console.info(`后台任务结果已回传 QQ：${route.chatId || '-'}`)
+  }).catch(() => {})
+}
+
+function startLateWatcher(agent, route, startIndex) {
+  if (!agent?.session || typeof agent.session.snapshotEvents !== 'function') return
+  if (!route.lateSeen) route.lateSeen = new Set()
+  const started = Date.now()
+  const timer = setInterval(() => {
+    if (!ACTIVE_CFG || Date.now() - started > 30 * 60 * 1000) {
+      clearInterval(timer)
+      return
+    }
+    let events = []
+    try { events = agent.session.snapshotEvents() || [] } catch (e) { return }
+    for (let i = startIndex; i < events.length; i++) {
+      const ev = events[i]
+      if (ev?.type !== 'assistant/message') continue
+      const text = assistantText(ev?.data?.message)
+      const body = String(text || '').trim()
+      if (!body || route.lateSeen.has(body)) continue
+      route.lateSeen.add(body)
+      callNovabot(ACTIVE_CFG, '/api/platform/agent_message', {
+        platform: 'dsh', session_id: route.chatId, account_id: route.accountId, text: body,
+      }, 20000).then((r) => {
+        if (!r?.ok) console.warn(`后台任务结果回传失败：${r?.error || 'unknown'}`)
+        else console.info(`后台任务结果已回传 QQ：${route.chatId || '-'}`)
+      }).catch(() => {})
+    }
+    if (events.slice(startIndex).some((e) => e?.type === 'turn/end')) clearInterval(timer)
+  }, 2000)
+  route.lateTimer = timer
+}
+
 function onSessionEvent(session, event) {
   if (!session || !event) return
   const key = String(session.id || '')
   const waiter = TURN_WAITERS.get(key)
-  if (!waiter) return
+  if (!waiter) { forwardLateReply(key, event); return }
   const pushLine = (line) => {
     const text = String(line || '').trim()
     if (text && waiter.lines[waiter.lines.length - 1] !== text) {
-      waiter.lines.push(text.slice(0, 180))
-      waiter.lines = waiter.lines.slice(-8)
+      waiter.lines.push(text.slice(0, 400))
+      waiter.lines = waiter.lines.slice(-12)
     }
   }
   sendToolProgress(waiter.progress, event)
@@ -387,11 +470,11 @@ function onSessionEvent(session, event) {
     const done = event.data?.reason?.kind === 'completed'
     TURN_WAITERS.delete(key)
     clearTimeout(waiter.timer)
-    if (done) waiter.resolve({ text: waiter.text || '', tools: waiter.tools, timed_out: false })
+    if (done) waiter.resolve({ text: waiter.text || '', tools: waiter.tools, notes: waiter.lines, timed_out: false })
     else {
       const detail = String(event.data?.reason?.error?.message || event.data?.reason?.failure?.message || event.data?.reason?.kind || '')
       waiter.error = `DSH 这一轮没有正常结束${detail ? `：${detail.slice(0, 160)}` : ''}`
-      waiter.resolve({ text: waiter.text || '', tools: waiter.tools, error: waiter.error, timed_out: false })
+      waiter.resolve({ text: waiter.text || '', tools: waiter.tools, notes: waiter.lines, error: waiter.error, timed_out: false })
     }
   }
 }
@@ -471,15 +554,24 @@ function applyToolPolicy(agent, permissions) {
   }
 }
 
-async function runAgentTurn(ctx, cfg, payload, ws, system, userText, forceNew = false, enableTimeout = true) {
-  const dshSession = await ensureSession(ctx, cfg, payload, ws, null, forceNew)
+async function runAgentTurn(ctx, cfg, payload, ws, system, userText, forceNew = false, enableTimeout = true, sel = null) {
+  const dshSession = await ensureSession(ctx, cfg, payload, ws, sel, forceNew)
   if (!dshSession?.agent) throw new Error('DSH 会话没有可用 agent')
   await maybeCompact(ctx, payload, dshSession)
   const agent = dshSession.agent
   applyToolPolicy(agent, payload.permissions)
   const key = String(agent.session?.id || dshSession.sessionId)
   const nbKey = sessionMapKey(payload, cfg)
-  APPROVAL_PERMISSIONS.set(key, payload.permissions || null)
+  SESSION_ROUTES.set(key, {
+    accountId: String(payload.account_id || cfg.accountId || ''),
+    chatId: String(payload.session_id || ''),
+    timedOut: false,
+    forwardedText: '',
+  })
+  APPROVAL_PERMISSIONS.set(key, {
+    caps: payload.permissions || null,
+    policy: payload.approval_policy || null,
+  })
   ACTIVE_BY_NB.set(nbKey, agent)
   const injected = installSystemContext(agent, system)
   return withSessionLock(key, () => new Promise((resolve, reject) => {
@@ -487,23 +579,21 @@ async function runAgentTurn(ctx, cfg, payload, ws, system, userText, forceNew = 
     const timeoutSec = Math.max(10, Math.min(3600, Number(payload.agent_timeout_sec) || Math.round((Number(cfg.agentTimeoutMs) || 600_000) / 1000)))
     if (enableTimeout) waiter.timer = setTimeout(() => {
       TURN_WAITERS.delete(key)
-      // 到上限必须真的停掉当前 DSH 回合，不能只回一句话让任务在后台继续跑。
-      try { agent.cancel({ kind: 'user' }, { keepInbox: false }) } catch (e) {
-        console.warn(`DSH 超时取消失败：${e?.message || e}`)
-      }
+      // 超时只回一段状态，不取消 DSH 回合。
+      // 后台继续跑，完成后由 forwardLateReply 把 DSH 自己生成的回复发回 QQ。
       waiter.error = ''
+      const route = SESSION_ROUTES.get(key)
+      if (route) {
+        route.timedOut = true
+        let base = 0
+        try { base = (agent.session?.snapshotEvents?.() || []).length } catch (e) {}
+        startLateWatcher(agent, route, base)
+      }
       const minutes = Math.max(1, Math.round(timeoutSec / 60))
-      const progress = String(waiter.text || '').trim()
-      const toolNote = waiter.tools.calls
-        ? `已经调用工具 ${waiter.tools.calls} 次${waiter.lastTool ? `（最近：${waiter.lastTool}）` : ''}。`
-        : '还没产生可读的工具结果。'
-      const recent = (waiter.lines || []).slice(-6)
-      const progressNote = progress
-        ? `目前进度：${progress.slice(-700)}`
-        : (recent.length ? `最近进度：\n- ${recent.join('\n- ')}` : '没有收到可读进度。')
       waiter.resolve({
-        text: `这个任务超过 ${minutes} 分钟了，我先停在这里。\n${toolNote}\n${progressNote}\n太长了我分段做，下一段你让我继续。`,
+        text: `这个任务超过 ${minutes} 分钟了，后台继续跑；完成后我把结果发给你。`,
         tools: waiter.tools,
+        notes: waiter.lines,
         timed_out: true,
       })
     }, timeoutSec * 1000)
@@ -522,9 +612,107 @@ async function runAgentTurn(ctx, cfg, payload, ws, system, userText, forceNew = 
       TURN_WAITERS.delete(key)
       clearTimeout(waiter.timer)
       waiter.error = String(e?.message || e)
-      waiter.resolve({ text: waiter.text || '', tools: waiter.tools, error: waiter.error, timed_out: false })
+      waiter.resolve({ text: waiter.text || '', tools: waiter.tools, notes: waiter.lines, error: waiter.error, timed_out: false })
     }
   })).finally(() => ACTIVE_BY_NB.delete(nbKey))
+}
+
+function agyReplyMapPath() {
+  return join(HERE, 'antigravity_reply_sessions.json')
+}
+
+function loadAgyReplyMap() {
+  try { return JSON.parse(readFileSync(agyReplyMapPath(), 'utf8')) } catch { return {} }
+}
+
+function saveAgyReplyMap(data) {
+  try { writeFileSync(agyReplyMapPath(), JSON.stringify(data, null, 2), 'utf8') } catch {}
+}
+
+function agyReplyKey(payload) {
+  return `${payload.account_id || 'bot'}:${payload.session_id || 'chat'}`
+}
+
+function agyFullModel(payload) {
+  const model = String(payload.antigravity_model || 'gemini-4-neon').trim()
+  const effort = String(payload.antigravity_effort || 'low').trim()
+  if (!effort) return model
+  const levels = ['low', 'medium', 'high', 'xhigh']
+  if (levels.some((x) => model.endsWith(`-${x}`))) return model
+  return `${model}-${effort}`
+}
+
+function antigravityFinalReply(payload, system, dshOut, workspace, userText, notes) {
+  return new Promise((resolve) => {
+    if (!payload?.antigravity_reply || !String(dshOut || '').trim()) return resolve(dshOut)
+    const command = String(payload.antigravity_command || join(homedir(), '.gemini', 'bin', 'agy.exe'))
+    const appDataDir = String(payload.antigravity_app_data_dir || 'antigravity')
+    const key = agyReplyKey(payload)
+    const sessions = loadAgyReplyMap()
+    const conversation = String(sessions[key] || '')
+    const title = `Novabot·${payload.bot_name || payload.account_id || 'bot'} · ${String(payload.session_id || '').startsWith('private:') ? `私聊 ${String(payload.session_id).slice(8)}` : (String(payload.session_id || '').startsWith('group:') ? `群 ${String(payload.session_id).slice(6)}` : '最终回复')}`
+    const toolNotes = (Array.isArray(notes) ? notes : []).map((x) => String(x || '')).filter(Boolean).join('\n')
+    const resultBlock = toolNotes
+      ? `【DSH 本轮工具结果】\n${toolNotes.slice(-12000)}`
+      : '【DSH 本轮没有调用工具，直接根据用户消息回复】'
+    const prompt = conversation
+      ? [
+          '你是聊天回复生成器。不要复述或改写任何 DSH 原文，只根据事实自己生成回复。',
+          '不调用工具，不解释，只输出要发给对方的聊天文本。',
+          '沿用本会话已建立的人格、语气和称呼。',
+          `【用户消息】\n${String(userText || '').slice(-4000)}`,
+          resultBlock,
+          '只输出最终聊天回复。',
+        ].join('\n')
+      : [
+          `【${title}】`,
+          '严格沿用下面的人格、语气和称呼。',
+          '【人格与规则】',
+          String(system || '').slice(-12000),
+          `【用户消息】\n${String(userText || '').slice(-4000)}`,
+          resultBlock,
+          '只输出最终聊天回复。',
+        ].join('\n')
+    const args = [
+      '--app_data_dir', appDataDir,
+      '--model', agyFullModel(payload),
+      '--output-format', 'json',
+      `--print=${prompt.slice(0, 20000)}`,
+    ]
+    if (conversation) args.push('--conversation', conversation)
+    const env = { ...process.env }
+    if (payload.antigravity_proxy) {
+      env.HTTPS_PROXY = String(payload.antigravity_proxy)
+      env.HTTP_PROXY = String(payload.antigravity_proxy)
+    }
+    const timeout = Math.max(10, Math.min(1800, Number(payload.antigravity_timeout_sec) || 180)) * 1000
+    execFile(command, args, {
+      timeout, maxBuffer: 20 * 1024 * 1024, windowsHide: true, env,
+      cwd: String(workspace || payload.antigravity_workspace || process.cwd()),
+    }, (err, stdout, stderr) => {
+      if (err) {
+        console.warn(`反重力最终回复失败，回退 DSH：${String(err.message || err).slice(0, 200)}`)
+        return resolve(dshOut)
+      }
+      let data = {}
+      for (const line of String(stdout || '').trim().split(/\r?\n/).reverse()) {
+        if (!line.trim().startsWith('{')) continue
+        try { data = JSON.parse(line); break } catch {}
+      }
+      const text = String(data.response || '').trim()
+      if (!text) {
+        console.warn(`反重力最终回复为空，回退 DSH：${String(stderr || '').slice(0, 160)}`)
+        return resolve(dshOut)
+      }
+      const nextId = String(data.conversation_id || conversation || '').trim()
+      if (nextId) {
+        const current = loadAgyReplyMap()
+        current[key] = nextId
+        saveAgyReplyMap(current)
+      }
+      resolve(text)
+    })
+  })
 }
 
 async function askDsh(ctx, cfg, payload) {
@@ -586,6 +774,24 @@ async function askDsh(ctx, cfg, payload) {
   const userText = lastUser(messages)
   const sessionId = String(payload.session_id || '')
   let system = String(payload.system || '')
+  // 最近聊天也随请求带一份：压缩后或会话丢失时仍能接上最近的话。
+  // 条数直接复用会话的 compact_turns 设置（不额外新增参数）。
+  if (!stateless && messages.length > 1) {
+    const rawRecent = payload.recent_context_messages
+    const recentLimit = rawRecent === undefined
+      ? 10
+      : Math.max(0, Math.min(40, Number(rawRecent) || 0))
+    if (recentLimit > 0) {
+      const recent = messages.slice(0, -1).slice(-recentLimit)
+      if (recent.length) {
+        const lines = recent.map((m) => {
+          const who = m.role === 'assistant' ? '我' : '对方'
+          return `${who}：${contentOf(m).slice(0, 500)}`
+        })
+        system = `【最近聊天】\n${lines.join('\n')}\n\n${system}`
+      }
+    }
+  }
   if (userText && !stateless) {
     const r = await callNovabot(cfg, '/api/platform/recall', {
       platform: 'dsh', session_id: sessionId, sender: payload.sender || 'dsh',
@@ -593,8 +799,19 @@ async function askDsh(ctx, cfg, payload) {
     })
     if (r.ok && r.memory) system = `【记忆】\n${r.memory}\n\n${system}`
   }
+  if (!stateless && payload.permissions?.web !== false && String(sessionId).startsWith('private:') || String(sessionId).startsWith('group:')) {
+    const epBase = cfg.endpoint.replace(/\/+$/, '')
+    const accForRes = String(payload.account_id || cfg.accountId || '')
+    const senderForRes = String(payload.sender || '')
+    system = `${system}\n\n【网络资源搜索与后台分发】\n` +
+      `当用户需要你搜网上的图片、视频、文件或链接并发送到当前 QQ 时，可调用：\n` +
+      `- POST ${epBase}/api/resources/search {"query":"关键词","kind":"web|image|video|file","limit":6}\n` +
+      `- POST ${epBase}/api/resources/fetch {"url":"公开URL","chat_id":"${sessionId}","account_id":"${accForRes}","sender_qq":"${senderForRes}","kind":"auto","title":"标题"}\n` +
+      `提交后立刻回复已开始后台下载即可（图片<=5MB/视频<=20MB直发，大文件走文件传输模块不占会话，群友超50MB自动改发链接）。`
+  }
 
   let out = ''
+  let notes = []
   let tools = { calls: 0, results: 0, errors: 0 }
   const useAgent = Boolean(dshSession?.agent && userText)
   if (useAgent) {
@@ -607,13 +824,13 @@ async function askDsh(ctx, cfg, payload) {
       round += 1
       const text = round === 1 ? userText : '继续上一段任务，从上次中断处接着做，不要重复已经完成的步骤。'
       try {
-        turn = await runAgentTurn(ctx, cfg, payload, ws, system, text, false, mode !== 'off')
+        turn = await runAgentTurn(ctx, cfg, payload, ws, system, text, false, mode !== 'off', sel)
         if (turn.error) throw new Error(turn.error)
       } catch (e) {
         if (!isSessionError(e)) throw e
         console.warn(`DSH 会话不可用，切换新会话重试：${e?.message || e}`)
         invalidateSession(payload, cfg)
-        turn = await runAgentTurn(ctx, cfg, payload, ws, system, text, true, mode !== 'off')
+        turn = await runAgentTurn(ctx, cfg, payload, ws, system, text, true, mode !== 'off', sel)
         if (turn.error) throw new Error(turn.error)
       }
       if (!turn.timed_out || mode !== 'auto' || round >= maxRounds) break
@@ -628,6 +845,7 @@ async function askDsh(ctx, cfg, payload) {
     out = turn.text
     if (mode === 'auto' && round > 1 && turn.timed_out) out += `\n（已自动跑 ${round} 轮，达到轮次上限，可以让我继续下一段）`
     tools = turn.tools || tools
+    notes = Array.isArray(turn.notes) ? turn.notes : notes
     bumpSessionTurns(payload, dshSession)
   } else {
     for await (const chunk of llm.stream({
@@ -648,6 +866,9 @@ async function askDsh(ctx, cfg, payload) {
     await mirrorTurn(ctx, dshSession, payload, out, sel)
   }
 
+  if (payload.antigravity_reply && (out.trim() || notes.length)) {
+    out = await antigravityFinalReply(payload, system, out, ws?.path, userText, notes)
+  }
   if (userText && !stateless) {
     callNovabot(cfg, '/api/platform/remember', {
       platform: 'dsh', session_id: sessionId, sender: payload.sender || 'dsh',
@@ -706,7 +927,7 @@ async function askDshVision(ctx, cfg, payload) {
     model: sel.model,
     system: '',
     messages,
-    maxTokens: Number(payload.max_tokens) || 500,
+    maxTokens: Math.max(8000, Number(payload.max_tokens) || 500),
     temperature: payload.temperature == null ? 0.1 : Number(payload.temperature),
   })) {
     if (!chunk) continue
@@ -721,6 +942,7 @@ async function askDshVision(ctx, cfg, payload) {
 
 export function apply(ctx) {
   const cfg = loadConfig()
+  ACTIVE_CFG = cfg
   const log = console
 
   ;(async () => {
@@ -747,9 +969,24 @@ export function apply(ctx) {
       ctx.on('approval/request', (request, next) => {
         try {
           const key = String(request?.agent?.session?.id || '')
-          const p = APPROVAL_PERMISSIONS.get(key)
+          const entry = APPROVAL_PERMISSIONS.get(key)
+          const p = entry?.caps ?? entry
+          const policy = entry?.policy || null
           if (request?.callId === undefined || !p) return next()
-          const ownerLocal = Boolean(p.read && p.write && p.delete && p.shell)
+          const mode = String(policy?.mode || 'owner_auto')
+          if (mode === 'deny_all_risky') return 'denied'
+          if (mode === 'manual_all') return next()
+          const toolName = String(
+            request?.toolName || request?.name || request?.tool?.name || request?.call?.name || ''
+          ).toLowerCase()
+          const isWebTool = /(web|search|fetch|browse|http|url|weather)/.test(toolName)
+          if (isWebTool && p.web === true) return 'allowed-once'
+          if (p.fast_mode === true) return 'allowed-once'
+          if (p.fast_mode === false) return next()
+          if (mode === 'novabot_auto') {
+            return 'allowed-once'
+          }
+          const ownerLocal = Boolean((policy?.is_owner ?? (p.read && p.write && p.delete && p.shell)) && (p.read || p.write || p.shell))
           if (!ownerLocal) return next()
           return 'allowed-once'
         } catch (e) {

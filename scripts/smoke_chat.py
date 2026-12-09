@@ -91,7 +91,7 @@ async def run(use_real: bool) -> int:
         llm = EchoLLM()
         print("假模型（加 --real 用真模型）")
 
-    pipe = Pipeline(settings=settings, memory=mem, llm=llm, meter=None, bot_name="小助手")
+    pipe = Pipeline(settings=settings, memory=mem, llm=llm, meter=None, bot_name="若娜瓦")
 
     print("\n=== 第一轮：我叫小林，在杭州上班")
     r1 = await pipe.handle(msg("我叫小林，在杭州上班"))

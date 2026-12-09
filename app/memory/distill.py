@@ -36,6 +36,9 @@ DISTILL_SYSTEM = """你是记忆整理器。读一段聊天记录，抽出值得
      "confidence": 0.8}
   ],
   "relations": [{"subj": "QQ号", "pred": "认识", "obj": "QQ号"}],
+  "interests": [
+    {"subject": "说话人的QQ号", "topic": "原神", "kind": "like", "confidence": 0.8}
+  ],
   "gist": "一句话概括这段对话"
 }
 
@@ -43,6 +46,7 @@ DISTILL_SYSTEM = """你是记忆整理器。读一段聊天记录，抽出值得
 - subject 必须填说话人的 QQ 号（记录里 QQ: 后面那串数字）
 - 只抽对方关于自己的稳定信息：名字/称呼、住哪、做什么、喜欢什么、和谁什么关系、约定
 - 八卦、玩笑、一次性的情绪、bot 自己的话，都不抽
+- interests 只抽对方长期稳定的喜欢/不喜欢，topic 要短；临时玩一下、随口说喜欢不算
 - tier：0 身份级（名字/称呼）；3 重要（工作/住址/家人/约定）；2 一般；1 琐碎
 - 拿不准就不抽，facts 可以是空数组
 - source_idx 是这条事实出自第几行记录（从 0 开始）"""
@@ -61,6 +65,7 @@ class DistillStats:
     superseded: int = 0
     conflicts: int = 0
     gists: int = 0
+    interests: int = 0
     skipped: int = 0           # 太短/全是自己的话，没送模型
     failed: int = 0
 
@@ -82,28 +87,49 @@ class Distiller:
         *,
         hippocampus: Hippocampus | None = None,
         cortex: Cortex | None = None,
+        llm_provider=None,
     ):
         self.memory = memory
         self.llm = llm
+        self._llm_provider = llm_provider
         self.settings = settings
         self.hippocampus = hippocampus or memory.hippocampus
         self.cortex = cortex or memory.cortex
+        self._last_prune_at: float = 0.0
+
+    def _ensure_llm(self):
+        if self.llm is None and callable(self._llm_provider):
+            try:
+                self.llm = self._llm_provider()
+            except Exception:  # noqa: BLE001
+                self.llm = None
+        return self.llm
 
     # ------------------------------------------------------------------
     # 主入口
     # ------------------------------------------------------------------
+
+    def _settings_for(self, account_id: str = ""):
+        if account_id:
+            db = getattr(self.settings, "db", None) or getattr(self.memory, "db", None)
+            if db is not None:
+                from ..settings import Settings
+
+                return Settings(db, account_id=account_id)
+        return self.settings
 
     async def run_once(self) -> DistillStats:
         """捞一批该蒸的，蒸掉。没东西就立刻返回。"""
         stats = DistillStats()
         batch_size = int(self.settings.get("memory.distill_batch") or 20)
         min_age = int(self.settings.get("memory.distill_min_age_sec") or 60)
-        min_chars = int(self.settings.get("memory.distill_min_chars") or 10)
+        default_min_chars = int(self.settings.get("memory.distill_min_chars") or 10)
 
         episodes = self.hippocampus.distill_candidates(
             limit=batch_size, min_age_sec=min_age
         )
         if not episodes:
+            self._maybe_prune()
             return stats
 
         # 按会话分组：一次模型调用只处理一个会话，时间线才连贯
@@ -112,6 +138,15 @@ class Distiller:
             groups.setdefault((ep.account_id, ep.chat_id), []).append(ep)
 
         for (account_id, chat_id), rows in groups.items():
+            acc_st = self._settings_for(account_id)
+            try:
+                if not bool(acc_st.get("memory.distill_enabled")):
+                    self.hippocampus.mark_distilled([e.id for e in rows])
+                    stats.skipped += len(rows)
+                    continue
+                min_chars = int(acc_st.get("memory.distill_min_chars") or default_min_chars)
+            except Exception:  # noqa: BLE001
+                min_chars = default_min_chars
             worth = [
                 e
                 for e in rows
@@ -125,25 +160,53 @@ class Distiller:
             stats.episodes += len(rows)
             await self._distill_batch(account_id, chat_id, worth, rows, stats)
 
+        self._maybe_prune()
         return stats
 
     async def run_forever(self, interval: float | None = None) -> None:
-        """定时跑。被 cancel 时安静退出。"""
-        if interval is None:
-            interval = float(self.settings.get("memory.distill_interval_sec") or 180)
-        log.info("蒸馏循环启动，每 %.0f 秒一轮", interval)
+        """定时跑：平时按 distill_interval_sec，存在积压时自动缩短间隔追赶。"""
+        fixed_interval = interval
+        cur_interval = (
+            float(fixed_interval)
+            if fixed_interval is not None
+            else max(5.0, float(self.settings.get("memory.distill_interval_sec") or 180))
+        )
+        log.info("蒸馏循环启动，每 %.0f 秒一轮（有积压自动追赶）", cur_interval)
+        next_wait = cur_interval
         while True:
             try:
-                await asyncio.sleep(interval)
+                await asyncio.sleep(next_wait)
+                cur_interval = (
+                    float(fixed_interval)
+                    if fixed_interval is not None
+                    else max(5.0, float(self.settings.get("memory.distill_interval_sec") or 180))
+                )
+                if not self.settings.get("memory.distill_enabled"):
+                    self._maybe_prune()
+                    next_wait = cur_interval
+                    continue
+                if self._ensure_llm() is None:
+                    self._maybe_prune()
+                    next_wait = cur_interval
+                    continue
+                batch_size = max(1, int(self.settings.get("memory.distill_batch") or 20))
                 stats = await self.run_once()
                 if stats:
                     log.info("蒸馏一轮：%s", stats.to_dict())
+                # 这一轮处理条数达到半批以上且无全批失败，说明仍有积压，缩短等待追赶
+                processed = stats.episodes + stats.skipped
+                if processed >= max(1, batch_size // 2) and stats.failed == 0:
+                    next_wait = min(cur_interval, 3.0)
+                elif stats.failed > 0:
+                    next_wait = min(cur_interval, 15.0)
+                else:
+                    next_wait = cur_interval
             except asyncio.CancelledError:
                 log.info("蒸馏循环退出")
                 raise
             except Exception:
                 log.exception("蒸馏出错，下一轮再试")
-                await asyncio.sleep(5)
+                next_wait = 5.0
 
     # ------------------------------------------------------------------
     # 一批
@@ -157,14 +220,18 @@ class Distiller:
         rows: list[Episode],
         stats: DistillStats,
     ) -> None:
+        llm = self._ensure_llm()
+        if llm is None:
+            stats.failed += 1
+            return
         prompt = DISTILL_TMPL.format(lines=self._format(worth))
         try:
-            reply = await self.llm.chat(
+            reply = await llm.chat(
                 system=DISTILL_SYSTEM,
                 messages=[{"role": "user", "content": prompt}],
                 account_id=account_id,
                 stateless=True,
-                max_tokens=800,
+                max_tokens=1600,
                 temperature=0,
             )
         except Exception as e:
@@ -187,7 +254,10 @@ class Distiller:
             return
 
         try:
-            out = self.cortex.apply_distill(account_id, chat_id, worth, data)
+            out = self.cortex.apply_distill(
+                account_id, chat_id, worth, data,
+                profiles=getattr(self.memory, "profiles", None),
+            )
         except Exception as e:
             log.warning("蒸馏落库失败（%s）：%s", chat_id, e)
             self.hippocampus.mark_distill_failed([e.id for e in rows])
@@ -201,6 +271,19 @@ class Distiller:
         stats.superseded += out.get("superseded", 0)
         stats.conflicts += out.get("conflict", 0)
         stats.gists += out.get("gists", 0)
+        stats.interests += out.get("interests", 0)
+
+    def _maybe_prune(self) -> None:
+        now = time.time()
+        if now - self._last_prune_at < 3600:
+            return
+        self._last_prune_at = now
+        fn = getattr(self.memory, "prune_if_enabled", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                log.debug("定期清理记忆失败：%s", e)
 
     # ------------------------------------------------------------------
     # 工具

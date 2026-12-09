@@ -13,10 +13,18 @@ import logging
 import random
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
+from .. import media_assets
 from ..access_service import AccessService
-from ..models import ChatType
-from .bridge import flatten_forward_messages, parse_event, split_message, to_outbound
+from ..models import ChatType, MediaItem
+from .bridge import (
+    _parse_segments,
+    flatten_forward_messages,
+    parse_event,
+    split_message,
+    to_outbound,
+)
 from .onebot import OneBotClient, OneBotConfig, OneBotError
 from .progress import ProgressTurn
 
@@ -46,6 +54,59 @@ async def _expand_forward(client, event: dict, msg) -> None:
             msg.text = f"[合并转发]\n{text}"
     except Exception as e:  # noqa: BLE001
         log.warning("合并转发展开失败：%s", e or type(e).__name__)
+
+
+async def _expand_quote(client, msg, db=None) -> None:
+    """引用只给 message_id 时，把原文、媒体和本地缓存都接回当前消息。"""
+    rid = str(getattr(msg, "reply_message_id", "") or "").strip()
+    if not rid:
+        return
+    payload = {}
+    if client is not None and rid.lstrip("-").isdigit():
+        try:
+            data = await client.call("get_msg", {"message_id": int(rid)}, timeout=10)
+            payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        except Exception as e:  # noqa: BLE001
+            log.debug("取被引用消息失败：%s", e or type(e).__name__)
+
+    quote_text = ""
+    quote_media: list[MediaItem] = []
+    if payload:
+        try:
+            quote_text, _ats, _mt, quote_media = _parse_segments(payload.get("message"))
+        except Exception:  # noqa: BLE001
+            quote_text, quote_media = "", []
+
+    # 协议端取不到，或只拿到 [图片] 文字时，从本地媒体索引补回来。
+    if not quote_media and db is not None:
+        for row in media_assets.lookup(
+            db, account_id=msg.account_id, chat_id=msg.chat_id, message_id=rid
+        ):
+            quote_media.append(MediaItem(
+                kind=str(row.get("kind") or "image"),
+                file=str(row.get("cache_path") or ""),
+                cached_path=str(row.get("cache_path") or ""),
+                mime=str(row.get("mime") or ""),
+                origin="quote",
+                source_message_id=rid,
+            ))
+    for item in quote_media:
+        item.origin = "quote"
+        item.source_message_id = rid
+
+    quote_text = (quote_text or "").strip()
+    if not quote_text and quote_media:
+        quote_text = " ".join({
+            "image": "[图片]", "sticker": "[表情]", "voice": "[语音]", "video": "[视频]",
+        }.get(m.kind, "[媒体]") for m in quote_media)
+    if not quote_text and not quote_media:
+        return
+    if quote_media:
+        msg.media = list(getattr(msg, "media", []) or []) + quote_media
+    sender = payload.get("sender") or {}
+    name = str(sender.get("card") or sender.get("nickname") or sender.get("user_id") or "")
+    head = f"[引用 {name}：{quote_text[:80]}]" if name else f"[引用：{quote_text[:80]}]"
+    msg.text = f"{head} {getattr(msg, 'text', '') or ''}".strip()
 
 
 @dataclass
@@ -97,7 +158,7 @@ class GatewayManager:
         self.proactive = None  # 主动私聊服务，main 里挂上来
         self.accounts: dict[str, AccountRuntime] = {}
         self._pending: dict[tuple[str, str], dict] = {}
-        self._active_private: set[tuple[str, str]] = set()
+        self._active_private: dict[tuple[str, str], int] = {}
         self.access = AccessService(self)
         self._running = False
         # 总开关真的开着、并且确实尝试起账号了才置 True。
@@ -191,6 +252,13 @@ class GatewayManager:
             log.warning("账号 %s 已存在", acc_id)
             return self.accounts[acc_id]
 
+        from ..settings import Settings
+
+        db = getattr(self.settings, "db", None)
+        acc_st = Settings(db, account_id=acc_id) if db is not None else None
+        default_reconnect = int((acc_st.get("gateway.reconnect_sec") if acc_st else None) or 5)
+        default_heartbeat = int((acc_st.get("gateway.heartbeat_sec") if acc_st else None) or 30)
+
         ob_cfg = OneBotConfig(
             bot_qq=str(cfg.get("bot_qq") or ""),
             # 兼容配置文件里的两种叫法：url / onebot_url，token / onebot_token
@@ -199,8 +267,9 @@ class GatewayManager:
             token=str(cfg.get("token") or cfg.get("onebot_token") or ""),
             impl=str(cfg.get("impl") or "snowluma"),
             reverse=bool(cfg.get("reverse") or False),
-            reconnect_sec=int(cfg.get("reconnect_sec") or 5),
+            reconnect_sec=int(cfg.get("reconnect_sec") or default_reconnect),
             reconnect_max=int(cfg.get("reconnect_max") or 60),
+            heartbeat_sec=int(cfg.get("heartbeat_sec") or default_heartbeat),
             max_failures=int(cfg.get("max_failures") or 20),
         )
 
@@ -211,6 +280,18 @@ class GatewayManager:
 
         # 每个账号一个 Pipeline
         rt.pipeline = self._make_pipeline(acc_id, client)
+        try:
+            client.group_batch_seconds = float(rt.pipeline.settings.get("reply.cooldown_sec") or 2.0)
+        except Exception:  # noqa: BLE001
+            client.group_batch_seconds = 2.0
+
+        def _batch_sec(_p=rt.pipeline) -> float:
+            try:
+                return float(_p.settings.get("reply.cooldown_sec") or 0.0)
+            except Exception:  # noqa: BLE001
+                return 2.0
+
+        client.group_batch_seconds_fn = _batch_sec
         self._sync_bot_qq(rt, ob_cfg.bot_qq)
 
         self.accounts[acc_id] = rt
@@ -247,6 +328,8 @@ class GatewayManager:
 
     async def _on_event(self, acc_id: str, event: dict) -> None:
         """收到一条事件。"""
+        ingest_only = bool(event.pop("_novabot_ingest", False))
+        skip_debounce = bool(event.pop("_novabot_skip_debounce", False))
         rt = self.accounts.get(acc_id)
         if rt is None or not rt.enabled:
             return
@@ -271,7 +354,11 @@ class GatewayManager:
                 return
 
             msg.account_id = acc_id
+            msg.batch_text = str(event.pop("_novabot_batch_text", "") or "")
+            msg.batch_count = int(event.pop("_novabot_batch_count", 0) or 0)
+            self._decorate_mentions(msg)
             await _expand_forward(rt.client, event, msg)
+            await _expand_quote(rt.client, msg, self.settings.db)
             try:
                 if await self.access.handle_message(acc_id, rt, msg):
                     return
@@ -312,9 +399,11 @@ class GatewayManager:
                 except Exception as e:  # noqa: BLE001
                     log.warning("私聊 steer 失败：%s", e)
 
+            added_private = False
             if msg.chat_type is ChatType.PRIVATE:
-                self._active_private.add(private_key)
-            if msg.message_id:
+                self._active_private[private_key] = self._active_private.get(private_key, 0) + 1
+                added_private = True
+            if msg.message_id and not ingest_only:
                 progress = ProgressTurn(
                     client=rt.client,
                     chat_id=msg.chat_id,
@@ -327,7 +416,10 @@ class GatewayManager:
                 await progress.start()
                 pending_key = (acc_id, msg.message_id)
 
-            task = asyncio.create_task(rt.pipeline.handle(msg, progress=progress))
+            task = asyncio.create_task(rt.pipeline.handle(
+                msg, progress=progress, ingest_only=ingest_only,
+                skip_debounce=skip_debounce,
+            ))
             if pending_key is not None:
                 self._pending[pending_key] = {"task": task, "progress": progress}
             try:
@@ -339,7 +431,12 @@ class GatewayManager:
             finally:
                 if pending_key is not None:
                     self._pending.pop(pending_key, None)
-                self._active_private.discard(private_key)
+                if added_private:
+                    left = self._active_private.get(private_key, 0) - 1
+                    if left <= 0:
+                        self._active_private.pop(private_key, None)
+                    else:
+                        self._active_private[private_key] = left
 
             if progress is not None and progress.canceled:
                 return
@@ -387,11 +484,7 @@ class GatewayManager:
             if msg.poke:
                 return True
             bot_qq = str(rt.bot_qq or "")
-            if bot_qq and bot_qq in (msg.at_list or []):
-                return True
-            words = rt.pipeline.settings.get("reply.wake_words") or []
-            text = msg.text or ""
-            return any(str(w) and str(w) in text for w in words)
+            return bool(bot_qq and bot_qq in (msg.at_list or []))
         except Exception:  # noqa: BLE001
             return False
 
@@ -455,7 +548,62 @@ class GatewayManager:
         log.info("[%s] 拦截出站：%s %s", kind, getattr(outbound, "chat_id", ""), text)
         return False
 
-    def _record_sent_id(self, rt, result, sent) -> None:
+    def _decorate_mentions(self, msg) -> None:
+        ats = [str(x) for x in (getattr(msg, "at_list", None) or []) if str(x)]
+        if not ats:
+            return
+        labels: list[str] = []
+        db = getattr(self.settings, "db", None)
+        for qq in ats:
+            if qq == "all":
+                labels.append("所有人")
+                continue
+            name = ""
+            if db is not None:
+                try:
+                    row = db.query_one(
+                        "SELECT name FROM people WHERE qq = ? AND (account_id = ? OR account_id = '') "
+                        "ORDER BY CASE WHEN account_id = ? THEN 0 ELSE 1 END LIMIT 1",
+                        [qq, msg.account_id, msg.account_id],
+                    )
+                    if row and row["name"]:
+                        name = str(row["name"])
+                    if not name:
+                        # 被 @ 的人可能只在别的账号下有人物记录；退回到该 QQ 的全局记录，
+                        # 绝不能拿“当前 bot 的账号名”当被 @ 的人。
+                        row = db.query_one(
+                            "SELECT name FROM people WHERE qq = ? "
+                            "ORDER BY CASE WHEN account_id = '' THEN 0 ELSE 1 END LIMIT 1",
+                            [qq],
+                        )
+                        if row and row["name"]:
+                            name = str(row["name"])
+                    if not name and qq == str(self.settings.get("gateway.bot_qq") or ""):
+                        row = db.query_one("SELECT name FROM accounts WHERE id = ?", [msg.account_id])
+                        if row and row["name"]:
+                            name = str(row["name"])
+                except Exception:  # noqa: BLE001
+                    pass
+            if not name:
+                # OneBot 的 at 段通常自带 name，比 QQ 号更适合给模型看。
+                try:
+                    for seg in ((getattr(msg, "raw", None) or {}).get("message") or []):
+                        if not isinstance(seg, dict) or seg.get("type") != "at":
+                            continue
+                        data = seg.get("data") or {}
+                        if str(data.get("qq") or "") == qq and data.get("name"):
+                            name = str(data.get("name"))
+                            break
+                except Exception:  # noqa: BLE001
+                    pass
+            labels.append(name or qq)
+        msg.at_names = [str(x) for x in labels]
+        prefix = " ".join(f"@{x}" for x in labels)
+        text = str(getattr(msg, "text", "") or "")
+        if prefix and prefix not in text:
+            msg.text = f"{prefix} {text}".strip()
+
+    def _record_sent_id(self, rt, result, sent, ob=None) -> None:
         """把 bot 实际发出的 QQ message_id 写回 episode，供之后引用查找。"""
         ep_id = getattr(result, "bot_episode_id", None)
         if not ep_id or not isinstance(sent, dict):
@@ -463,6 +611,21 @@ class GatewayManager:
         mid = sent.get("message_id") or sent.get("id")
         if not mid:
             return
+        path = str(getattr(ob, "sticker", "") or getattr(ob, "image", "") or "")
+        if path and Path(path).is_file():
+            try:
+                kind = "sticker" if getattr(ob, "sticker", None) else "image"
+                media_assets.remember(
+                    self.settings.db,
+                    account_id=rt.id,
+                    chat_id=str(getattr(ob, "chat_id", "") or ""),
+                    message_id=str(mid),
+                    kind=kind,
+                    cache_path=path,
+                    origin="outgoing",
+                )
+            except Exception as e:  # noqa: BLE001
+                log.debug("记录出站媒体失败：%s", e)
         try:
             self.settings.db.execute(
                 "UPDATE episodes SET raw = json_set(COALESCE(raw, '{}'), '$.message_id', ?) "
@@ -503,6 +666,13 @@ class GatewayManager:
             try:
                 text = getattr(ob, "text", "") or ""
                 voice = getattr(ob, "voice", None)
+                if text and not voice:
+                    try:
+                        settings = getattr(getattr(rt, "pipeline", None), "settings", None)
+                        if settings is not None and bool(settings.get("output.typing_delay")):
+                            await asyncio.sleep(min(2.5, max(0.15, len(text) * 0.04)))
+                    except Exception:  # noqa: BLE001
+                        pass
 
                 # 语音单独发（QQ 语音消息不带正文）；失败就把正文补出去
                 if voice:
@@ -541,7 +711,7 @@ class GatewayManager:
                 else:
                     sent = await rt.client.send(ob)
                     if index == 0:
-                        self._record_sent_id(rt, result, sent)
+                        self._record_sent_id(rt, result, sent, ob)
                     rt.sent += 1
             except OneBotError as e:
                 rt.errors += 1
@@ -556,51 +726,87 @@ class GatewayManager:
     # ==================================================================
     # 内部
     # ==================================================================
+        # 戳一戳 / 贴表情：失败只记日志，不影响已经发出的回复
+        for act in getattr(result, "social", None) or []:
+            try:
+                if getattr(act, "kind", "") == "poke" and getattr(act, "target_qq", ""):
+                    group_id = chat_id[6:] if str(chat_id).startswith("group:") else ""
+                    await rt.client.send_poke(str(act.target_qq), group_id)
+                elif getattr(act, "kind", "") == "react" and getattr(act, "message_id", ""):
+                    await rt.client.set_message_reaction(str(act.message_id), str(act.emoji_id))
+                    log.info("互动贴表情：message_id=%s emoji_id=%s", act.message_id, act.emoji_id)
+            except Exception as e:  # noqa: BLE001
+                log.warning("互动动作失败（%s）：%s", rt.id, e)
+
+
+    @staticmethod
+    def _llm_signature(st) -> tuple:
+        keys = (
+            "llm.default",
+            "llm.agent_enabled",
+            "llm.agent_type",
+            "llm.agent_endpoint",
+            "llm.agent_token",
+            "llm.trae_bridge_endpoint",
+            "llm.trae_bridge_token",
+            "llm.openai_bridge_base_url",
+            "llm.openai_bridge_api_key",
+            "llm.openai_bridge_model",
+            "llm.bridge_router_enabled",
+            "llm.bridge_default",
+            "llm.bridge_failover",
+            "llm.owner_private_bridge",
+            "llm.other_private_bridge",
+            "llm.group_bridge",
+            "llm.agent_timeout_sec",
+            "llm.timeout_sec",
+            "llm.retry",
+            "collab.enabled",
+            "collab.takeover_brain",
+        )
+        out = []
+        for k in keys:
+            try:
+                out.append((k, st.get(k)))
+            except Exception:  # noqa: BLE001
+                out.append((k, None))
+        return tuple(out)
 
     async def _ensure_llm(self, rt: AccountRuntime) -> None:
-        """设置里后来开了 Agent / DSH 换了端口时，把 pipeline 的模型补上。"""
+        """设置里切换了平台 / 联动模式 / DSH 端口时，实时热替换 pipeline 的模型适配器。"""
         p = rt.pipeline
         if p is None or self.llm_factory is None:
             return
-        from ..adapters.llm.agent import AgentAdapter
         from ..settings import Settings
 
         current = getattr(p, "llm", None)
         db = getattr(self.settings, "db", None)
         if db is None:
             return
-        try:
-            st = Settings(db, account_id=rt.id)
-            agent_on = bool(st.get("llm.agent_enabled"))
-            endpoint = str(st.get("llm.agent_endpoint") or "").strip()
-        except Exception:  # noqa: BLE001
-            agent_on, endpoint = False, ""
+        st = Settings(db, account_id=rt.id)
+        sig = self._llm_signature(st)
+        prev_sig = getattr(rt, "_llm_sig", None)
         stale = False
-        if isinstance(current, AgentAdapter):
-            stale = (not agent_on) or (endpoint and endpoint != current.endpoint)
-        elif agent_on and endpoint:
-            # 之前是空/API 模型，现在切到 Agent
+        if prev_sig is not None and sig != prev_sig:
             stale = True
         elif current is None:
-            stale = bool(agent_on and endpoint)
+            try:
+                stale = bool(
+                    (st.get("llm.agent_enabled") and (st.get("llm.agent_endpoint") or st.get("llm.agent_type") == "antigravity"))
+                    or st.get("llm.bridge_router_enabled")
+                    or st.get("llm.default")
+                )
+            except Exception:  # noqa: BLE001
+                stale = False
         if not stale:
+            rt._llm_sig = sig
             return
         try:
             new = self.llm_factory(rt.id)
         except Exception as e:  # noqa: BLE001
             log.warning("账号 %s 补模型失败：%s", rt.id, e)
             return
-        if new is None:
-            closer = getattr(current, "close", None)
-            if callable(closer):
-                try:
-                    result = closer()
-                    if asyncio.iscoroutine(result):
-                        await result
-                except Exception:  # noqa: BLE001
-                    pass
-            p.llm = None
-            return
+        rt._llm_sig = sig
         closer = getattr(current, "close", None)
         if callable(closer):
             try:
@@ -610,7 +816,8 @@ class GatewayManager:
             except Exception:  # noqa: BLE001
                 pass
         p.llm = new
-        log.info("账号 %s 的模型已更新：%s @ %s", rt.id, type(new).__name__, getattr(new, "endpoint", ""))
+        if new is not None:
+            log.info("账号 %s 的模型已热更新：%s @ %s", rt.id, type(new).__name__, getattr(new, "endpoint", ""))
 
     def _make_pipeline(self, acc_id: str, client: OneBotClient):
         """给账号建一个 Pipeline。"""
@@ -646,9 +853,8 @@ class GatewayManager:
             from ..voice import VoiceService
 
             cfg = _config.get()
-            # 引擎配了就给账号挂上语音服务；开不开由参数 voice.enabled 决定
-            if cfg.voice.enabled or cfg.voice.engines:
-                voice = VoiceService(db, self.persona, cfg, acc_settings)
+            # 始终挂载语音服务：引擎可在网页里配进数据库，开不开由参数 voice.enabled 决定
+            voice = VoiceService(db, self.persona, cfg, acc_settings)
         except Exception as e:  # noqa: BLE001
             log.warning("账号 %s 语音初始化失败：%s", acc_id, e)
 
@@ -667,14 +873,17 @@ class GatewayManager:
     # ==================================================================
 
     def llm_for(self, acc_id: str):
-        """取这个账号的模型；没有就临时建一个。"""
+        """取这个账号的模型；没有就建一个并挂回 pipeline 复用，防止泄露连接。"""
         rt = self.accounts.get(acc_id)
         llm = getattr(getattr(rt, "pipeline", None), "llm", None)
         if llm is not None:
             return llm
         if self.llm_factory is not None:
             try:
-                return self.llm_factory(acc_id)
+                built = self.llm_factory(acc_id)
+                if built is not None and rt is not None and getattr(rt, "pipeline", None) is not None:
+                    rt.pipeline.llm = built
+                return built
             except Exception as e:  # noqa: BLE001
                 log.warning("建模型失败（%s）：%s", acc_id, e)
         return None
@@ -690,6 +899,34 @@ class GatewayManager:
 
         await rt.client.send(OutboundMessage(chat_id=chat_id, file=path, file_name=name))
         return True
+
+    async def send_media_to_chat(
+        self, acc_id: str, chat_id: str, *, kind: str, path: str, caption: str = ""
+    ) -> bool:
+        """后台直接发送本地图片或视频（OneBot image/video 段），不占用模型会话。"""
+        if not self._outbound_allowed():
+            self._outbound_guard(type("X", (), {"chat_id": chat_id, "text": caption or path})())
+            return True
+        rt = self.accounts.get(acc_id)
+        if rt is None or not rt.enabled or rt.client is None or not getattr(rt.client, "connected", False):
+            return False
+        from ..models import OutboundMessage
+
+        ob = OutboundMessage(
+            chat_id=chat_id,
+            text=str(caption or ""),
+            image=path if kind == "image" else None,
+            video=path if kind == "video" else None,
+        )
+        try:
+            await rt.client.send(ob)
+            rt.sent += 1
+            return True
+        except Exception as e:  # noqa: BLE001
+            rt.errors += 1
+            rt.last_error = f"发送媒体失败：{e}"[:200]
+            log.warning("发送媒体到 %s 失败：%s", chat_id, e)
+            return False
 
     async def send_to_chat(self, acc_id: str, chat_id: str, text: str) -> bool:
         """按 chat_id 发：private:xxx / group:xxx。提醒服务用这个。"""

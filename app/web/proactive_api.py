@@ -44,9 +44,9 @@ def _svc(request: Request):
 
 
 @router.get("/status")
-def status(request: Request, account_id: str = ""):
+def status(request: Request, account_id: str = "", with_candidates: bool = False):
     try:
-        return _svc(request).status(account_id=account_id)
+        return _svc(request).status(account_id=account_id, with_candidates=with_candidates)
     except RuntimeError as e:
         return {"ok": False, "error": str(e)}
 
@@ -85,7 +85,13 @@ async def tick(req: TickIn, request: Request):
 
 
 @router.get("/logs")
-def logs(request: Request, limit: int = 20):
+def logs(request: Request, limit: int = 20, account_id: str = ""):
     db = request.app.state.db
-    rows = db.query("SELECT * FROM proactive_log ORDER BY id DESC LIMIT ?", [limit])
+    if account_id:
+        rows = db.query(
+            "SELECT * FROM proactive_log WHERE account_id = ? ORDER BY id DESC LIMIT ?",
+            [account_id, limit],
+        )
+    else:
+        rows = db.query("SELECT * FROM proactive_log ORDER BY id DESC LIMIT ?", [limit])
     return {"ok": True, "logs": [dict(r) for r in rows]}

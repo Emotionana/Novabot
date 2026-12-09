@@ -49,6 +49,12 @@ class OverrideIn(BaseModel):
     tier: str = ""
 
 
+class SimulateIn(BaseModel):
+    sender_qq: str = ""
+    chat_id: str = "group:10000"
+    account_id: str = ""
+
+
 @router.get("")
 def view(request: Request, account_id: str = ""):
     data = _svc(request, account_id).view()
@@ -133,3 +139,10 @@ def delete_tier(req: TierDeleteIn, request: Request, account_id: str = ""):
 @router.post("/override")
 def set_override(req: OverrideIn, request: Request, account_id: str = ""):
     return _svc(request, account_id).set_override(req.key, req.tier)
+
+
+@router.post("/simulate")
+def simulate(req: SimulateIn, request: Request, account_id: str = ""):
+    acc = req.account_id or account_id
+    svc = _svc(request, acc)
+    return svc.simulate(sender_qq=req.sender_qq, chat_id=req.chat_id, account_id=acc)

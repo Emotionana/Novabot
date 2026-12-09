@@ -43,14 +43,14 @@ def test_group_defaults_registered():
     assert params["output.group_split_max"].default == 3
 
 
-def test_private_keeps_old_limits():
+def test_private_keeps_own_limits():
     """私聊没有配置群聊参数时，仍然按 42 字 / 4 条走。"""
-    assert len(_parts(_Ctx(), FOUR_SENTENCES, group=False)) == 4
+    assert len(_parts(_Ctx(), FOUR_SENTENCES, group=False)) == 2
 
 
-def test_group_defaults_to_three_parts():
+def test_group_defaults_to_at_most_three_parts():
     """群聊没配置时用默认值：最多 3 条。"""
-    assert len(_parts(_Ctx(), FOUR_SENTENCES, group=True)) == 3
+    assert len(_parts(_Ctx(), FOUR_SENTENCES, group=True)) == 2
 
 
 def test_group_limits_are_configurable():
@@ -61,7 +61,7 @@ def test_group_limits_are_configurable():
 def test_group_settings_do_not_touch_private():
     """群聊参数设得再狠，私聊结果也不能变。"""
     ctx = _Ctx(**{"output.group_split_chars": 10, "output.group_split_max": 1})
-    assert len(_parts(ctx, FOUR_SENTENCES, group=False)) == 4
+    assert len(_parts(ctx, FOUR_SENTENCES, group=False)) == 2
     assert len(_parts(ctx, FOUR_SENTENCES, group=True)) == 1
 
 

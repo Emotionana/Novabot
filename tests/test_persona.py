@@ -20,6 +20,7 @@ from app.models import (  # noqa: E402
     SpeechStyle,
     Trait,
 )
+from app.persona import PersonaSystem  # noqa: E402
 
 
 def main() -> int:
@@ -36,11 +37,11 @@ def main() -> int:
 
     print("=== 建一张人格卡")
     card = PersonaCard(
-        id="demo",
+        id="ronova",
         account_id="default",
-        name="小助手",
-        alias=["小助"],
-        identity="演示设定，天理四影之一。",
+        name="若娜瓦",
+        alias=["瓦瓦"],
+        identity="死之执政，天理四影之一。",
         background="你在天理手下干活，很多事不能做，所以养成了嘴上过瘾的习惯。",
         traits=[
             Trait(name="傲娇", weight=0.8, trigger="被夸时"),
@@ -53,7 +54,6 @@ def main() -> int:
             habits=["嗯", "哦", "说"],
             forbidden=["哈哈", "emmm"],
             sass=0.6,
-            emoji_level=0.3,
         ),
         boundaries=["不承认自己是程序", "不说「作为AI」"],
         examples=[
@@ -64,7 +64,7 @@ def main() -> int:
     ps.save_card(card)
     print(f"  存了 {card.id}")
 
-    got = ps.load_card("demo")
+    got = ps.load_card("ronova")
     assert got is not None
     print(f"  读回：{got.name}，{len(got.traits)} 个性格，{len(got.examples)} 组示例")
     assert len(got.traits) == 3
@@ -86,7 +86,7 @@ def main() -> int:
         db.execute(
             "INSERT INTO persona_keywords (id, persona_id, keywords, match_mode, effects, chance, cooldown, priority, enabled) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
-            [rid, "demo", json.dumps(kws, ensure_ascii=False), "any",
+            [rid, "ronova", json.dumps(kws, ensure_ascii=False), "any",
              json.dumps(effs, ensure_ascii=False), 1.0, cd, prio, 1],
         )
     print(f"  加了 {len(rules)} 条规则")
@@ -103,17 +103,17 @@ def main() -> int:
         db.execute(
             "INSERT INTO persona_raw_blocks (persona_id, title, kind, content, sort_order, enabled, weight, created_at, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
-            ["demo", title, kind, content, 0, 1, w, time.time(), time.time()],
+            ["ronova", title, kind, content, 0, 1, w, time.time(), time.time()],
         )
     print(f"  加了 {len(blocks)} 段（其中一段权重 0.2，应被忽略）")
-    got_blocks = ps.load_blocks("demo")
+    got_blocks = ps.load_blocks("ronova")
     print(f"  读回 {len(got_blocks)} 段")
 
     print()
     print("=== 拼 prompt（无关键词命中）")
     prompt = ps.build_system_prompt(chat_id="group:1", sender_qq="10001", text="嗯", turn_count=1)
     print("  " + "\n  ".join(prompt.split("\n")))
-    assert "小助手" in prompt
+    assert "若娜瓦" in prompt
     assert "傲娇（80%" in prompt
     assert "这段话应该被忽略" not in prompt, "权重 0.2 的不该出现"
     assert "说话范例" in prompt
@@ -135,11 +135,11 @@ def main() -> int:
     print()
     print("=== 关键词触发：被骂")
     # 先看基线
-    st_before = ps.load_state("demo", "group:2")
-    print(f"  被骂前 mood={st_before.mood:.2f} sass={ps.load_card('demo').speech.sass:.2f}")
+    st_before = ps.load_state("ronova", "group:2")
+    print(f"  被骂前 mood={st_before.mood:.2f} sass={ps.load_card('ronova').speech.sass:.2f}")
 
     # 走一遍关键词，直接看调整后的状态
-    card0 = ps.load_card("demo")
+    card0 = ps.load_card("ronova")
     card1, st_after, extras = ps.apply_keywords("你错了 闭嘴", "group:2", card0, st_before)
     print(f"  被骂后 mood={st_after.mood:.2f} sass={card1.speech.sass:.2f}")
     assert st_after.mood < st_before.mood, "心情应该下降"
@@ -147,9 +147,9 @@ def main() -> int:
     print("  ✓ mood 降了，sass 降了")
 
     # 心情掉到 -0.4 以下才会在 prompt 里体现
-    st2 = ps.load_state("demo", "group:2")
+    st2 = ps.load_state("ronova", "group:2")
     st2.mood = -0.5
-    ps.save_state("demo", "group:2", st2)
+    ps.save_state("ronova", "group:2", st2)
     prompt3 = ps.build_system_prompt(
         chat_id="group:2", sender_qq="111", text="算了", turn_count=1
     )
@@ -167,24 +167,24 @@ def main() -> int:
 
     print()
     print("=== 状态影响")
-    st = ps.load_state("demo", "group:9")
+    st = ps.load_state("ronova", "group:9")
     st.energy = 0.2
     st.mood = -0.6
-    ps.save_state("demo", "group:9", st)
+    ps.save_state("ronova", "group:9", st)
     prompt5 = ps.build_system_prompt(chat_id="group:9", sender_qq="111", text="在吗")
-    has_energy = "很累" in prompt5
+    has_energy = "精力低" in prompt5
     has_mood = "心情差" in prompt5
-    print(f"  精力 0.2 → 提到很累：{has_energy}")
+    print(f"  精力 0.2 → 提到精力低：{has_energy}")
     print(f"  心情 -0.6 → 提到心情差：{has_mood}")
     assert has_energy and has_mood
 
     print()
     print("=== 状态回落")
-    st2 = ps.load_state("demo", "group:9")
+    st2 = ps.load_state("ronova", "group:9")
     print(f"  回前：mood={st2.mood:.3f} energy={st2.energy:.3f}")
     for _ in range(100):
-        ps.tick_state("demo", "group:9", dt=10)
-    st3 = ps.load_state("demo", "group:9")
+        ps.tick_state("ronova", "group:9", dt=10)
+    st3 = ps.load_state("ronova", "group:9")
     print(f"  1000 秒后：mood={st3.mood:.3f} energy={st3.energy:.3f}")
     assert st3.mood > st2.mood, "心情应该往基线回升"
     assert st3.energy > st2.energy, "精力应该往基线回升"
@@ -207,7 +207,7 @@ def main() -> int:
 
     print()
     print("=== 界面描述")
-    desc = ps.describe("demo")
+    desc = ps.describe("ronova")
     print(f"  {desc['name']}：{len(desc['traits'])} 性格、{len(desc['blocks'])} 段手写、{desc['keywords']} 条规则")
 
     db.close()
@@ -217,3 +217,114 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_life_energy_syncs_into_persona_state(db, settings):
+    ps = PersonaSystem(db, settings)
+    st = ps.sync_life_state("ronova", "group:energy", energy=0.1, can_chat=False)
+    assert st.energy < 0.3
+    assert ps.load_state("ronova", "group:energy").energy < 0.3
+
+
+def test_owner_interaction_builds_relation_and_mood(db, settings):
+    ps = PersonaSystem(db, settings)
+    before = ps.load_state("ronova", "group:owner")
+    ps.apply_interaction(
+        "ronova", "group:owner", account_id="a", person_qq="10001",
+        is_owner=True, emotion="joy", valence=0.8,
+    )
+    rel = ps.load_relation("ronova", "a", "10001")
+    after = ps.load_state("ronova", "group:owner")
+    assert rel["affection"] == 1.0
+    assert rel["familiarity"] == 1.0
+    assert after.mood > before.mood
+
+
+def test_familiarity_decays_without_chat(db, settings):
+    ps = PersonaSystem(db, settings)
+    ps.apply_interaction(
+        "ronova", "group:decay", account_id="a", person_qq="20002",
+        is_owner=False, emotion="joy", valence=0.5, now=1000,
+    )
+    before = ps.load_relation("ronova", "a", "20002", now=1000)
+    after = ps.load_relation("ronova", "a", "20002", now=1000 + 30 * 86400)
+    assert after["familiarity"] < before["familiarity"]
+
+
+def test_energy_phase_resets_then_converges(db, settings):
+    settings.set("persona.energy_converge_per_min", 0.01)
+    ps = PersonaSystem(db, settings)
+    st = ps.sync_life_state(
+        "ronova", "group:energy2", energy=0.2, can_chat=True,
+        phase="day:a", now=1000, account_id="a",
+    )
+    assert abs(st.energy - 0.2) < 0.001
+    st = ps.sync_life_state(
+        "ronova", "group:energy2", energy=0.9, can_chat=True,
+        phase="day:b", now=1060, account_id="a",
+    )
+    assert abs(st.energy - 0.9) < 0.001
+
+
+def test_energy_can_rise_and_fall_with_mood(db, settings):
+    ps = PersonaSystem(db, settings)
+    st = ps.sync_life_state(
+        "ronova", "group:energy3", energy=0.2, can_chat=True,
+        phase="day:c", now=1000, account_id="a",
+    )
+    low = st.energy
+    up = ps.apply_interaction(
+        "ronova", "group:energy3", account_id="a", person_qq="20002",
+        is_owner=False, emotion="joy", valence=0.8, now=1000,
+    )
+    assert up.energy > low
+    down = ps.apply_interaction(
+        "ronova", "group:energy3", account_id="a", person_qq="20002",
+        is_owner=False, emotion="anger", valence=-0.8, now=1000,
+    )
+    assert down.energy < up.energy
+
+
+def test_affection_starts_half_and_moves_one_step(db, settings):
+    settings.set("persona.affection_gain_per_reply", 0.01)
+    ps = PersonaSystem(db, settings)
+    rel = ps.load_relation("ronova", "a", "20002")
+    assert rel["affection"] == 0.5
+    ps.apply_interaction(
+        "ronova", "group:aff", account_id="a", person_qq="20002",
+        is_owner=False, emotion="joy", valence=0.8, affection="up",
+    )
+    assert ps.load_relation("ronova", "a", "20002")["affection"] == 0.51
+    ps.apply_interaction(
+        "ronova", "group:aff", account_id="a", person_qq="20002",
+        is_owner=False, emotion="anger", valence=-0.8, affection="down",
+    )
+    assert ps.load_relation("ronova", "a", "20002")["affection"] == 0.5
+
+
+def test_set_relation_updates_per_person_values(db, settings):
+    ps = PersonaSystem(db, settings)
+    ps.set_relation("ronova", "a", "20002", familiarity=0.4, affection=0.6)
+    rel = ps.load_relation("ronova", "a", "20002")
+    assert abs(rel["familiarity"] - 0.4) < 0.001
+    assert abs(rel["affection"] - 0.6) < 0.001
+
+
+def test_keyword_rule_cooldown_and_style_emoji_effect(db, settings):
+    ps = PersonaSystem(db, settings)
+    ps.save_card(PersonaCard(id="kwtest", name="测试卡"))
+    settings.set("persona.current", "kwtest")
+    effs = [
+        {"target": "style.emoji", "delta": 0.5},
+        {"target": "prompt.extra", "delta": "命中冷却规则"},
+    ]
+    db.execute(
+        "INSERT INTO persona_keywords (id, persona_id, keywords, match_mode, effects, chance, cooldown, priority, enabled) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        ["kw-cool", "kwtest", json.dumps(["冷却测试"], ensure_ascii=False), "any",
+         json.dumps(effs, ensure_ascii=False), 1.0, 60, 10, 1],
+    )
+    p1 = ps.build_system_prompt(chat_id="group:cool", sender_qq="10001", text="触发冷却测试")
+    assert "命中冷却规则" in p1
+    p2 = ps.build_system_prompt(chat_id="group:cool", sender_qq="10001", text="再次冷却测试")
+    assert "命中冷却规则" not in p2

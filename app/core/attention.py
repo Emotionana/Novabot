@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -38,6 +39,12 @@ class Decision:
     # 附加：这条消息的重要度（0-1）
     importance: float = 0.0
 
+def _ci_contains(text: str, names) -> bool:
+    """名字/唤醒词大小写不敏感；中文不受影响。"""
+    folded = str(text or "").casefold()
+    return any(str(n) and str(n).casefold() in folded for n in (names or []))
+
+
 @dataclass
 class ChatState:
     """注意筛需要的会话状态（外部传进来，不自己查库）。"""
@@ -51,6 +58,7 @@ class ChatState:
     minute_key: str = ""
     debounce_token: float = 0.0       # 兼容旧字段
     debounce_tokens: dict[str, float] = field(default_factory=dict)  # 每个发送者独立防抖令牌
+    batch_woken_senders: set[str] = field(default_factory=set)  # 同批次前几条已唤醒的发送者
 
 class Attention:
     """注意筛。
@@ -58,8 +66,9 @@ class Attention:
     规则按优先级从高到低判，命中就返回。
     """
 
-    def __init__(self, settings):
+    def __init__(self, settings, llm=None):
         self.settings = settings
+        self.llm = llm
         self._window_counts: dict[str, list[float]] = {}  # chat_id -> 回复时间戳
         # 本次判定里“准备记一笔”的频率配额；真回了才提交
         self._rate_ticket: tuple[str, float] | None = None
@@ -95,6 +104,26 @@ class Attention:
         if blocked:
             return Decision(Action.IGNORE, f"含屏蔽词「{blocked}」", "reply.blacklist_words")
 
+        ats = [str(x) for x in (msg.at_list or [])]
+        bot_qq = str(self.settings.get("gateway.bot_qq") or "")
+        if ("all" in ats and (not bot_qq or bot_qq not in ats)
+                and not bool(self.settings.get("reply.at_all_wake"))):
+            return Decision(Action.IGNORE, "只@了所有人", "at_all_ignored")
+
+        if self._is_sl_command(text):
+            if self._sl_allowed(msg, is_owner):
+                if msg.chat_type == ChatType.GROUP:
+                    return Decision(Action.REPLY, "#sl 查询", "sl_command", priority=85, importance=0.9)
+            else:
+                if msg.chat_type == ChatType.PRIVATE:
+                    return Decision(Action.IGNORE, "无权限且未唤醒", "sl_unauthorized")
+                called = self._is_called(
+                    msg, text, last_bot_reply_id=last_bot_reply_id, bot_names=bot_names
+                )
+                in_window = self._is_followup(text, msg, state)
+                if not called and not in_window:
+                    return Decision(Action.IGNORE, "无权限且未唤醒", "sl_unauthorized")
+
         # 接话窗口严格只接唤醒者：其他人的消息只进上下文，不触发回复。
         active_followups = self._active_followups(state, now)
         if (
@@ -107,6 +136,18 @@ class Attention:
             )
         ):
             return Decision(Action.IGNORE, "接话窗口只接唤醒者", "followup_other_sender")
+
+        # 私聊空消息（例如 QQ 的邀请卡片没有文本）不回复；图片/语音/文件已有占位文本。
+        if msg.chat_type is ChatType.PRIVATE and not text and not (msg.media or []):
+            return Decision(Action.IGNORE, "私聊空消息", "private_empty")
+
+        # 当前聊天被 /reply off 关闭时，除了指令本身不再回复。
+        try:
+            muted = [str(x) for x in (self.settings.get("reply.muted_chats") or [])]
+        except Exception:  # noqa: BLE001
+            muted = []
+        if str(msg.chat_id) in muted:
+            return Decision(Action.IGNORE, "当前聊天已关闭回复", "chat_muted")
 
         # 3. 主人：必回，不吃群聊频率；防抖在 pipeline 统一等待
         if is_owner and self.settings.get("reply.owner_always"):
@@ -124,6 +165,124 @@ class Attention:
 
     # -- 群聊规则 --------------------------------------------------------
 
+    def _sl_allowed(self, msg: InboundMessage, is_owner: bool) -> bool:
+        if is_owner:
+            return True
+        try:
+            from .permissions import PermissionService
+            db = getattr(self.settings, "db", None)
+            if db is None:
+                return False
+            p = PermissionService(db, self.settings).profile_for(
+                msg, str(self.settings.get("security.owner_qq") or "")
+            )
+            return bool(p.get("snowluma_query"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _is_sl_command(self, text: str) -> bool:
+        return bool(re.match(r"^#sl(?:\s|$)", str(text or "").strip(), re.I))
+
+    def _direct_wake(self, msg: InboundMessage, last_bot_reply_id: int | None) -> bool:
+        bot_qq = str(self.settings.get("gateway.bot_qq") or "")
+        ats = [str(x) for x in (msg.at_list or [])]
+        return bool(
+            getattr(msg, "poke", False)
+            or (bot_qq and bot_qq in ats)
+            or ("all" in ats and bool(self.settings.get("reply.at_all_wake")))
+            or (msg.reply_to and last_bot_reply_id and msg.reply_to == last_bot_reply_id)
+        )
+
+    @staticmethod
+    def _is_explicit_vocative(text: str, names: list[str]) -> bool:
+        """明确直接呼唤（句首「名字 + 停顿标点/空格」、纯名字、句尾「停顿 + 名字」）。
+
+        这类写法几乎 100% 是在叫群里的 bot，直接放行避免被小模型误判为 MENTION；
+        句中无分隔提及（如聊游戏角色「木偶强度」「折纸池子」）则交由 _model_is_call 过滤。
+        """
+        s = str(text or "").strip()
+        if not s or not names:
+            return False
+        s_fold = s.casefold()
+        for raw_name in sorted(names, key=len, reverse=True):
+            n = str(raw_name or "").strip().casefold()
+            if not n:
+                continue
+            esc = re.escape(n)
+            # 1) 整句只有名字（可带标点/语气符号）
+            if re.fullmatch(rf"[\s,，。！？!?~～…、]*{esc}[\s,，。！？!?~～…、]*", s_fold):
+                return True
+            # 2) 句首「名字 + 逗号/冒号/空格/问号/感叹号」（如「折纸，寻常运动消耗的卡路里量」「木偶 帮我看看」）
+            if re.match(rf"^{esc}[\s,，、:：!！?？]+", s_fold):
+                return True
+            # 3) 句尾「逗号/空格 + 名字」（如「在吗，折纸」「帮我查下 木偶？」）
+            if re.search(rf"[\s,，、]+{esc}[\s。！？!?~～…]*$", s_fold):
+                return True
+        return False
+
+    async def _model_is_call(self, msg: InboundMessage, text: str, names: list[str]) -> str:
+        """自然语言里非句首直呼出现名字时，交给模型判 CALL / MENTION。"""
+        if self.llm is None or not names:
+            return ""
+        try:
+            reply = await asyncio.wait_for(
+                self.llm.chat(
+                    system=(
+                        "你在判断一条 QQ 群消息是在叫群里的这个 bot，还是只是在聊同名游戏/动漫角色或第三人称提到它。"
+                        "只输出 CALL 或 MENTION，不要解释。"
+                        "CALL=直接对群里的 bot 说话、提问或下指令；"
+                        "MENTION=在聊游戏/动漫角色（如强度、抽卡、配队、剧情）或跟别人提起它。"
+                    ),
+                    messages=[{"role": "user", "content": f"bot名字：{'、'.join(names)}\n消息：{text[:500]}"}],
+                    max_tokens=4,
+                    temperature=0.0,
+                    stateless=True,
+                    session_id="internal:vocative",
+                    account_id=msg.account_id,
+                ),
+                timeout=3.0,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.debug("唤醒判定失败：%s", e)
+            return ""
+        out = str(getattr(reply, "text", "") or "").upper()
+        if "MENTION" in out or "提到" in out:
+            return "MENTION"
+        if "CALL" in out or "叫" in out:
+            return "CALL"
+        return ""
+
+    async def judge_async(
+        self,
+        msg: InboundMessage,
+        state: ChatState,
+        *,
+        is_owner: bool = False,
+        last_bot_reply_id: int | None = None,
+        bot_names: list[str] | None = None,
+        defer_commit: bool = False,
+    ) -> Decision:
+        decision = self.judge(
+            msg, state, is_owner=is_owner,
+            last_bot_reply_id=last_bot_reply_id,
+            bot_names=bot_names, defer_commit=defer_commit,
+        )
+        text = self._wake_text(msg, str(msg.text or "").strip())
+        if decision.action not in (Action.REPLY, Action.DEFER) or msg.chat_type is not ChatType.GROUP:
+            return decision
+        if self._direct_wake(msg, last_bot_reply_id):
+            return decision
+        names = [str(n) for n in (bot_names or []) if str(n).strip()]
+        names = list(dict.fromkeys(names))
+        if not _ci_contains(text, names):
+            return decision
+        if self._is_explicit_vocative(text, names):
+            return decision
+        verdict = await self._model_is_call(msg, text, names)
+        if verdict == "MENTION":
+            return Decision(Action.IGNORE, "提到名字，不是叫它", "vocative_model")
+        return decision
+
     def _group_rules(
         self, msg: InboundMessage, state: ChatState, now: float, is_owner: bool, text: str,
         last_bot_reply_id: int | None = None,
@@ -131,28 +290,26 @@ class Attention:
     ) -> Decision:
         mode = self.settings.get("reply.group_mode")
 
-        # 被叫到了吗
+        # 被叫到了吗（含同批次前几条已触发唤醒的情况）
         called = self._is_called(
             msg, text, last_bot_reply_id=last_bot_reply_id, bot_names=bot_names
         )
+        sender_key = str(msg.sender_qq or "")
+        if not called and int(getattr(msg, "batch_count", 0) or 0) > 1 and sender_key in state.batch_woken_senders:
+            state.batch_woken_senders.discard(sender_key)
+            called = True
+        elif called and int(getattr(msg, "batch_count", 0) or 0) > 1:
+            state.batch_woken_senders.discard(sender_key)
 
         # 唤醒词只在这里开窗；后续普通消息不续期。
         if called:
             self._arm_wake(state, msg, now)
-            # 被叫到也要过噪音筛：光喊个名字加个表情，不值得回
-            # 但对方在回复我的消息时，短也是回应，不按字数挡
-            d = self._check_noise(text, skip_short=bool(msg.reply_to))
-            if d:
-                d.reason = f"被叫了但{d.reason}"
-                d.rule = f"called_{d.rule}"
-                return d
-            d = self._check_limits(msg, state, now)
-            if d:
-                return d
+            if not text:
+                text = "（@了你）"
+                msg.text = text
             self._commit_rate_if_ready()
             return Decision(Action.REPLY, "被叫到了", "called", priority=80, importance=0.9)
 
-        # 继续接话窗口：窗口只由唤醒词开启，回复和普通消息都不续期
         if self._is_followup(text, msg, state):
             d = self._check_limits(msg, state, now)
             if d:
@@ -213,6 +370,32 @@ class Attention:
 
     # -- 具体规则 --------------------------------------------------------
 
+    def _wake_text(self, msg: InboundMessage, text: str) -> str:
+        """如果 @ 的是别人，去掉管理端补的 @别人 前缀，避免同名误唤醒。"""
+        ats = [str(x) for x in (getattr(msg, "at_list", None) or [])]
+        bot_qq = str(self.settings.get("gateway.bot_qq") or "")
+        if ats and (not bot_qq or bot_qq not in ats):
+            text = str(text or "")
+            # 只剥离被 @ 的那个人的 @昵称，不用整段前缀正则，
+            # 避免昵称里带唤醒词或昵称含空格时误唤醒。
+            names = [str(x) for x in (getattr(msg, "at_names", None) or []) if str(x).strip()]
+            # people 表名和 QQ 实际显示名可能不一致；at 段里的显示名也一起剥。
+            try:
+                for seg in ((getattr(msg, "raw", None) or {}).get("message") or []):
+                    if not isinstance(seg, dict) or seg.get("type") != "at":
+                        continue
+                    data = seg.get("data") or {}
+                    if str(data.get("qq") or "") in ats and data.get("name"):
+                        names.append(str(data.get("name")))
+            except Exception:  # noqa: BLE001
+                pass
+            for name in dict.fromkeys(names):
+                text = text.replace(f"@{name}", " ")
+            if not names:
+                text = re.sub(r"^(?:@\S+\s+)+", "", text)
+            return text.strip()
+        return str(text or "").strip()
+
     def _is_called(
         self,
         msg: InboundMessage,
@@ -230,13 +413,18 @@ class Attention:
         if getattr(msg, "poke", False):
             return bool(self.settings.get("reply.poke_wake", True))
 
+        # 唤醒只看用户原始正文；引用、转发、@昵称不参与。
+        source = getattr(msg, "wake_text", None)
+        if source is None:
+            source = text
+        text = self._wake_text(msg, source)
         # @ 了机器人
-        bot_qq = self.settings.get("gateway.bot_qq") or ""
-        if bot_qq and bot_qq in (msg.at_list or []):
+        bot_qq = str(self.settings.get("gateway.bot_qq") or "")
+        at_list = [str(x) for x in (msg.at_list or [])]
+        if bot_qq and bot_qq in at_list:
             return True
-        if msg.at_list and "all" in msg.at_list:
+        if "all" in at_list and bool(self.settings.get("reply.at_all_wake")):
             return True
-
         # 回复了我的消息（不是随便回复谁）
         if msg.reply_to and last_bot_reply_id and msg.reply_to == last_bot_reply_id:
             return True
@@ -261,12 +449,11 @@ class Attention:
             except Exception:  # noqa: BLE001
                 pass
             # 人格卡本名/别名直接出现也算叫到；保持原来的唤醒词手感。
-            if any(n and n in text for n in names):
+            if _ci_contains(text, names):
                 return True
 
-        # 没有激活人格卡时才用旧唤醒词兜底
-        words = self.settings.get("reply.wake_words") or []
-        return any(w and w in text for w in words)
+        # 没有激活人格卡时，只认 @ / 回复 / 戳一戳，不再有额外唤醒词。
+        return False
 
     def _check_noise(self, text: str, *, skip_short: bool = False) -> Decision | None:
         """噪音筛：表情、单字、纯链接。
@@ -346,6 +533,15 @@ class Attention:
             state.pending_followup = deadline
             state.followup_sender = sender
             state.followups = {k: v for k, v in state.followups.items() if v > now}
+
+    def refresh_wake_after_reply(
+        self, state: ChatState, msg: InboundMessage, now: float | None = None
+    ) -> None:
+        """唤醒那一轮实际回复完成后，从回复完成时刻重新对齐窗口截止时间。
+
+        避免防抖 + 模型生成耗时把原本的唤醒窗口吃光；仅用于 rule=='called'，普通 followup 不调用。
+        """
+        self._arm_wake(state, msg, float(now if now is not None else time.time()))
 
     def _active_followups(self, state: ChatState, now: float) -> dict[str, float]:
         active = {k: v for k, v in state.followups.items() if v > now}

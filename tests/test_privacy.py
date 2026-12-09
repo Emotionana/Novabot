@@ -144,3 +144,35 @@ def test_group_can_look_up_people_without_reading_other_chats(mem, settings):
     # 人物资料可以查，但其他私聊的聊天原文仍然不能进来
     assert "蓝色月亮" not in ctx
     assert "红色钥匙" not in ctx
+
+
+def test_check_output_redacts_all_secret_terms_and_contacts(mem, settings):
+    settings.set("privacy.secret_terms", ["蓝色月亮", "红色钥匙"])
+    settings.set("privacy.block_contacts", True)
+    guard = PrivacyGuard(mem.db, settings)
+    group = _msg("group:1", sender="20002")
+    policy = guard.policy(group, owner_qq="10001")
+    out = guard.check_output("蓝色月亮和红色钥匙，电话 13800138000", group, policy)
+    assert out is not None
+    assert "蓝色月亮" not in out
+    assert "红色钥匙" not in out
+    assert "13800138000" not in out
+
+
+def test_platform_recall_enforces_privacy_isolation(mem, settings):
+    from app.adapters.platform.dsh import PlatformProvider
+
+    seed_conversations(mem)
+    settings.set("security.owner_qq", "10001")
+    provider = PlatformProvider(mem.db, mem)
+    # 群聊调用 platform.recall 不能读到主人私聊的秘密事实
+    ctx = provider.recall(
+        platform="antigravity",
+        external_id="group:1",
+        sender_qq="10001",
+        text="蓝色月亮",
+        account_id="a1",
+        max_chars=500,
+    )
+    assert "蓝色月亮" not in ctx
+    assert "红色钥匙" not in ctx

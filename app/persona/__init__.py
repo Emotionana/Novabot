@@ -69,6 +69,7 @@ class PersonaSystem:
         self.settings = settings
         self._cooldowns: dict[str, dict[str, float]] = {}
         self._once_fired: dict[str, set[str]] = {}
+        self._ensure_relation_schema()
 
     # ==================================================================
     # 加载
@@ -99,12 +100,12 @@ class PersonaSystem:
         self.db.execute(
             """
             INSERT OR REPLACE INTO persona_cards
-              (id, account_id, name, avatar, alias, identity, background, traits, speech,
+              (id, account_id, name, avatar, owner_title, alias, identity, background, traits, speech,
                boundaries, examples, tags, version, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             [
-                card.id, card.account_id, card.name, card.avatar or "",
+                card.id, card.account_id, card.name, card.avatar or "", card.owner_title or "",
                 json.dumps(card.alias, ensure_ascii=False),
                 card.identity, card.background,
                 json.dumps([asdict(t) for t in card.traits], ensure_ascii=False),
@@ -179,7 +180,7 @@ class PersonaSystem:
         st = RuntimeState()
         if self.settings:
             st.mood = float(self.settings.get("persona.state_initial_mood") or 0.0)
-            st.affection = float(self.settings.get("persona.state_initial_affection") or 0.3)
+            st.affection = float(self.settings.get("persona.state_initial_affection") or 0.5)
             st.energy = float(self.settings.get("persona.state_initial_energy") or 0.7)
         return st
 
@@ -193,6 +194,247 @@ class PersonaSystem:
             [persona_id, chat_id, st.mood, st.affection, st.closeness,
              st.energy, st.patience, time.time()],
         )
+
+    def _ensure_relation_schema(self) -> None:
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS persona_relations (
+              persona_id       TEXT NOT NULL,
+              account_id       TEXT NOT NULL DEFAULT '',
+              person_qq        TEXT NOT NULL,
+              familiarity      REAL NOT NULL DEFAULT 0,
+              affection        REAL NOT NULL DEFAULT 0.3,
+              last_interaction REAL NOT NULL DEFAULT 0,
+              last_decay_at    REAL NOT NULL DEFAULT 0,
+              updated_at      REAL NOT NULL DEFAULT 0,
+              PRIMARY KEY (persona_id, account_id, person_qq)
+            )
+            """
+        )
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS persona_energy_state (
+              persona_id TEXT NOT NULL,
+              chat_id    TEXT NOT NULL,
+              target     REAL NOT NULL DEFAULT 0.7,
+              phase      TEXT NOT NULL DEFAULT '',
+              tick_at    REAL NOT NULL DEFAULT 0,
+              PRIMARY KEY (persona_id, chat_id)
+            )
+            """
+        )
+
+    def _relation_settings(self, account_id: str):
+        settings = self._settings_for(account_id)
+        return settings
+
+    def load_relation(self, persona_id: str, account_id: str, person_qq: str, *, now: float | None = None) -> dict:
+        """按人读取关系；熟悉度随时间衰减，主人可默认满好感。"""
+        now = float(now or time.time())
+        qq = str(person_qq or "")
+        settings = self._relation_settings(account_id)
+        owner_qq = str(settings.get("security.owner_qq") or "") if settings else ""
+        is_owner = bool(owner_qq and qq == owner_qq)
+        full_owner = bool(settings.get("persona.owner_full_affection", True)) if settings else True
+        full_familiarity = bool(settings.get("persona.owner_full_familiarity", True)) if settings else True
+        gain_decay = float(settings.get("persona.familiarity_decay_per_day", 0.02) or 0) if settings else 0.02
+        row = self.db.query_one(
+            "SELECT * FROM persona_relations WHERE persona_id=? AND account_id=? AND person_qq=?",
+            [persona_id, account_id, qq],
+        )
+        if row is None:
+            familiarity = 1.0 if is_owner and full_familiarity else 0.0
+            affection = 1.0 if is_owner and full_owner else 0.5
+            self.db.execute(
+                "INSERT INTO persona_relations "
+                "(persona_id, account_id, person_qq, familiarity, affection, "
+                " last_interaction, last_decay_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                [persona_id, account_id, qq, familiarity, affection, now, now, now],
+            )
+        else:
+            familiarity = float(row["familiarity"] or 0)
+            affection = float(row["affection"] or 0)
+            last = max(float(row["last_interaction"] or 0), float(row["last_decay_at"] or 0))
+            elapsed_days = max(0.0, (now - last) / 86400)
+            if gain_decay > 0 and elapsed_days > 0:
+                familiarity = max(0.0, familiarity - gain_decay * elapsed_days)
+                self.db.execute(
+                    "UPDATE persona_relations SET familiarity=?, last_decay_at=?, updated_at=? "
+                    "WHERE persona_id=? AND account_id=? AND person_qq=?",
+                    [familiarity, now, now, persona_id, account_id, qq],
+                )
+            if is_owner and full_owner and affection < 1.0:
+                affection = 1.0
+                self.db.execute(
+                    "UPDATE persona_relations SET affection=?, updated_at=? "
+                    "WHERE persona_id=? AND account_id=? AND person_qq=?",
+                    [affection, now, persona_id, account_id, qq],
+                )
+            if is_owner and full_familiarity and familiarity < 1.0:
+                familiarity = 1.0
+                self.db.execute(
+                    "UPDATE persona_relations SET familiarity=?, updated_at=? "
+                    "WHERE persona_id=? AND account_id=? AND person_qq=?",
+                    [familiarity, now, persona_id, account_id, qq],
+                )
+        return {
+            "persona_id": persona_id, "account_id": account_id, "person_qq": qq,
+            "familiarity": round(max(0.0, min(1.0, familiarity)), 3),
+            "affection": round(max(0.0, min(1.0, affection)), 3),
+            "is_owner": is_owner,
+        }
+
+    def list_relations(self, persona_id: str, account_id: str) -> list[dict]:
+        settings = self._settings_for(account_id)
+        owner_qq = str(settings.get("security.owner_qq") or "") if settings else ""
+        if owner_qq:
+            self.load_relation(persona_id, account_id, owner_qq)
+        rows = self.db.query(
+            "SELECT r.*, p.name AS name, p.alias AS alias, p.is_owner AS is_owner "
+            "FROM persona_relations r LEFT JOIN people p "
+            "ON p.qq = r.person_qq AND p.account_id = r.account_id "
+            "WHERE r.persona_id=? AND r.account_id=? ORDER BY r.updated_at DESC",
+            [persona_id, account_id],
+        )
+        out = []
+        now = time.time()
+        for r in rows:
+            rel = self.load_relation(persona_id, account_id, r["person_qq"], now=now)
+            rel["name"] = r["name"] or ""
+            rel["alias"] = r["alias"] or ""
+            rel["is_owner"] = bool(r["is_owner"]) or bool(rel["is_owner"])
+            out.append(rel)
+        return out
+
+    def set_relation(
+        self, persona_id: str, account_id: str, person_qq: str, *,
+        familiarity: float | None = None, affection: float | None = None,
+        now: float | None = None,
+    ) -> dict:
+        now = float(now or time.time())
+        rel = self.load_relation(persona_id, account_id, person_qq, now=now)
+        fam = rel["familiarity"] if familiarity is None else max(0.0, min(1.0, float(familiarity)))
+        aff = rel["affection"] if affection is None else max(0.0, min(1.0, float(affection)))
+        self.db.execute(
+            "UPDATE persona_relations SET familiarity=?, affection=?, updated_at=? "
+            "WHERE persona_id=? AND account_id=? AND person_qq=?",
+            [fam, aff, now, persona_id, account_id, person_qq],
+        )
+        return self.load_relation(persona_id, account_id, person_qq, now=now)
+
+    def relation_prompt(self, persona_id: str, account_id: str, person_qq: str) -> str:
+        if not person_qq:
+            return ""
+        rel = self.load_relation(persona_id, account_id, person_qq)
+        return (
+            f"【关系】对这个人熟悉度 {rel['familiarity']:.2f}，"
+            f"好感 {rel['affection']:.2f}。"
+        )
+
+    def sync_life_state(
+        self, persona_id: str, chat_id: str, *, energy: float, can_chat: bool,
+        phase: str = "", now: float | None = None, account_id: str = "",
+    ) -> RuntimeState:
+        """进入新生活阶段时精力直接刷到阶段值，之后按分钟向阶段值回归。"""
+        now = float(now or time.time())
+        st = self.load_state(persona_id, chat_id or "default")
+        target = max(0.0, min(1.0, float(energy)))
+        if not can_chat:
+            target = min(target, 0.3)
+        settings = self._settings_for(account_id) if account_id else self._settings_for("")
+        rate = float(settings.get("persona.energy_converge_per_min", 0.01) or 0.01) if settings else 0.01
+        row = self.db.query_one(
+            "SELECT * FROM persona_energy_state WHERE persona_id=? AND chat_id=?",
+            [persona_id, chat_id or "default"],
+        )
+        if row is None or str(row["phase"] or "") != str(phase or ""):
+            st.energy = target
+            self.db.execute(
+                "INSERT OR REPLACE INTO persona_energy_state "
+                "(persona_id, chat_id, target, phase, tick_at) VALUES (?,?,?,?,?)",
+                [persona_id, chat_id or "default", target, str(phase or ""), now],
+            )
+        else:
+            elapsed = max(0.0, (now - float(row["tick_at"] or now)) / 60.0)
+            step = max(0.0, rate) * elapsed
+            if st.energy < target:
+                st.energy = min(target, st.energy + step)
+            elif st.energy > target:
+                st.energy = max(target, st.energy - step)
+            self.db.execute(
+                "UPDATE persona_energy_state SET target=?, tick_at=? "
+                "WHERE persona_id=? AND chat_id=?",
+                [target, now, persona_id, chat_id or "default"],
+            )
+        st.energy = max(0.0, min(1.0, st.energy))
+        self.save_state(persona_id, chat_id or "default", st)
+        return st
+
+    def apply_interaction(
+        self, persona_id: str, chat_id: str, *, account_id: str, person_qq: str,
+        is_owner: bool, emotion: str = "neutral", valence: float = 0.0,
+        affection: str = "", now: float | None = None,
+    ) -> RuntimeState:
+        """更新这个人的熟悉度/好感，以及当前聊天的心情、耐心、精力。"""
+        now = float(now or time.time())
+        st = self.load_state(persona_id, chat_id or "default")
+        try:
+            v = max(-1.0, min(1.0, float(valence or 0.0)))
+        except (TypeError, ValueError):
+            v = 0.0
+        emo = str(emotion or "neutral").lower()
+        st.mood = max(-1.0, min(1.0, st.mood * 0.88 + v * 0.12))
+        if emo == "anger":
+            st.patience = max(0.0, st.patience - (0.05 if is_owner else 0.07))
+        elif v > 0.15:
+            st.patience = min(1.0, st.patience + 0.008)
+        else:
+            st.patience = min(1.0, st.patience + 0.003)
+        settings = self._settings_for(account_id)
+        fam_gain = float(settings.get("persona.familiarity_gain_per_reply", 0.01) or 0) if settings else 0.01
+        aff_gain = float(settings.get("persona.affection_gain_per_reply", 0.02) or 0) if settings else 0.02
+        rel = self.load_relation(persona_id, account_id, person_qq, now=now)
+        full_familiarity = bool(settings.get("persona.owner_full_familiarity", True)) if settings else True
+        fam = 1.0 if is_owner and full_familiarity else max(0.0, min(1.0, rel["familiarity"] + fam_gain))
+        aff = float(rel["affection"])
+        full_owner = bool(settings.get("persona.owner_full_affection", True)) if settings else True
+        if is_owner and full_owner:
+            aff = 1.0
+        else:
+            trend = str(affection or "").strip().lower()
+            if trend in {"up", "+1", "1", "increase", "positive"}:
+                direction = 1
+            elif trend in {"down", "-1", "decrease", "negative"}:
+                direction = -1
+            else:
+                direction = 1 if v >= 0.15 else (-1 if v <= -0.15 else 0)
+            aff = max(0.0, min(1.0, aff + direction * aff_gain))
+        self.db.execute(
+            "UPDATE persona_relations SET familiarity=?, affection=?, "
+            "last_interaction=?, last_decay_at=?, updated_at=? "
+            "WHERE persona_id=? AND account_id=? AND person_qq=?",
+            [fam, aff, now, now, now, persona_id, account_id, person_qq],
+        )
+        # 互动本身可以恢复精力；正面情绪更多，争吵/负面情绪消耗。
+        delta = 0.002 if is_owner else 0.001
+        delta += max(-0.012, min(0.012, v * 0.012))
+        if st.mood > 0.3:
+            delta += 0.002
+        elif st.mood < -0.3:
+            delta -= 0.003
+        if emo in {"joy", "surprise"}:
+            delta += 0.002
+        if emo == "anger":
+            delta -= 0.006
+        if st.patience < 0.3:
+            delta -= 0.002
+        st.energy = max(0.0, min(1.0, st.energy + delta))
+        self.db.execute(
+            "UPDATE persona_energy_state SET tick_at=? WHERE persona_id=? AND chat_id=?",
+            [now, persona_id, chat_id or "default"],
+        )
+        self.save_state(persona_id, chat_id or "default", st)
+        return st
 
     def tick_state(self, persona_id: str, chat_id: str, dt: float = 1.0) -> RuntimeState:
         """状态往基线回落。"""
@@ -314,7 +556,9 @@ class PersonaSystem:
             return
 
         if t == "style.emoji":
-            card.speech.emoji_level = _clamp(card.speech.emoji_level * (1 + eff.delta), 0, 1)
+            if hasattr(card.speech, "emoji_level"):
+                cur = float(card.speech.emoji_level)  # type: ignore[attr-defined]
+                card.speech.emoji_level = _clamp(cur * (1 + eff.delta), 0, 1)  # type: ignore[attr-defined]
             return
 
         if t.startswith("state."):
@@ -436,6 +680,9 @@ class PersonaSystem:
             )
             parts.append(f"说话范例：\n{ex}")
 
+        relation = self.relation_prompt(card.id, account_id, sender_qq)
+        if relation:
+            parts.append(relation)
         flavor = _state_flavor(state)
         if flavor:
             parts.append(flavor)
@@ -491,18 +738,20 @@ def _length_desc(length: str) -> str:
 
 
 def _state_flavor(st: RuntimeState) -> str:
-    bits: list[str] = []
+    bits: list[str] = [f"【当前状态】心情 {st.mood:+.2f}，精力 {st.energy:.2f}，耐心 {st.patience:.2f}"]
     if st.energy < 0.3:
-        bits.append("很累，句子要短，能一个字的不用两个字")
+        bits.append("精力低，动作慢，句子短，不主动开长话题")
     if st.patience < 0.3:
         bits.append("没耐心，别绕弯子，别客套")
     if st.mood < -0.4:
         bits.append("心情差，别装开心，可以冷淡")
+    elif st.mood < -0.15:
+        bits.append("心情有点闷，语气收敛一点")
     elif st.mood > 0.6:
         bits.append("心情不错，可以说得松一点")
-    if st.affection > 0.7:
-        bits.append("对这个人有好感，可以主动一点")
-    return "。".join(bits) + "。" if bits else ""
+    elif st.mood > 0.25:
+        bits.append("心情偏轻松，语气自然带点笑意")
+    return "。".join(bits) + "。"
 
 
 def _render_blocks(
@@ -561,7 +810,6 @@ def _row_to_card(row) -> PersonaCard:
         habits=sr.get("habits", []),
         forbidden=sr.get("forbidden", []),
         sass=float(sr.get("sass", 0.5)),
-        emoji_level=float(sr.get("emoji_level", 0.3)),
     )
 
     examples = []

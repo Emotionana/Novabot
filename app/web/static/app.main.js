@@ -2,22 +2,27 @@
    导航
    ============================================================ */
 const PAGES = [
-  { id: 'overview', name: '概览',   icon: 'overview', render: renderOverview },
-  { id: 'workbench', name: '工作台', icon: 'workbench', render: renderWorkbench },
-  { id: 'people',   name: '人物',   icon: 'people',   render: renderPeople },
-  { id: 'memory',   name: '记忆',   icon: 'memory',   render: renderMemory },
-  { id: 'persona',  name: '人格',   icon: 'persona',  render: renderPersona },
-  { id: 'chat',     name: '聊天',   icon: 'chat',     render: renderChat },
-  { id: 'proactive', name: '生活', icon: 'life', render: renderProactive },
-  { id: 'voice',    name: '语音',   icon: 'voice',    render: renderVoice },
-  { id: 'platform', name: '平台',   icon: 'platform', render: renderPlatform },
-  { id: 'modules',  name: '模块',   icon: 'modules',  render: renderModules },
-  { id: 'gateway',  name: '接入',   icon: 'gateway',  render: renderGateway },
-  { id: 'settings', name: '设置',   icon: 'settings', render: renderSettings },
-  { id: 'backup',   name: '备份',   icon: 'backup',   render: renderBackup },
+  { id: 'overview',    group: '监控与日常', name: '运行概览',     icon: 'overview',  desc: '全局总控、链路拓扑、统计与主动速览', render: renderOverview },
+  { id: 'workbench',   group: '监控与日常', name: '工作台',       icon: 'workbench', desc: '笔记、定时提醒、文档知识库与模块巡检', render: renderWorkbench },
+  { id: 'platform',    group: '智能与安全', name: '模型与联动',   icon: 'platform',  desc: 'DSH 底座、反重力功能替代与三场景对称策略表', render: renderPlatform },
+  { id: 'chat',        group: '智能与安全', name: '对话与行为',   icon: 'chat',      desc: '回复触发、拆条、真实性、互动行为与表情包', render: renderChat },
+  { id: 'permissions', group: '智能与安全', name: '权限与审批',   icon: 'shield',    desc: '主人与白名单、唯一权限档位、自动审批与隐私边界', render: renderPermissionsCenter },
+  { id: 'persona',     group: '角色与记忆', name: '人格与生活',   icon: 'persona',   desc: '人格卡、唤醒词、关系演化与一周作息主动私聊', render: renderPersona },
+  { id: 'voice',       group: '角色与记忆', name: '语音与媒体',   icon: 'voice',     desc: 'TTS 引擎与参考音库、视觉看图与 Whisper 语音转写', render: renderVoice },
+  { id: 'memory',      group: '角色与记忆', name: '记忆与人物',   icon: 'memory',    desc: '海马体原话、长期事实、人物画像与向量引擎', render: renderMemory },
+  { id: 'gateway',     group: '通道与系统', name: '账号与扩展',   icon: 'gateway',   desc: 'QQ 账号连接、协议插件下载与翻唱/B站/文件扩展', render: renderGateway },
+  { id: 'settings',    group: '通道与系统', name: '系统与参数总表', icon: 'settings', desc: '外观主题、全局安全、备份恢复与全量参数总表', render: renderSettings },
 ]
 
+const PAGE_ALIASES = {
+  people:    ['memory', 'people'],
+  proactive: ['persona', 'life'],
+  modules:   ['gateway', 'modules'],
+  backup:    ['settings', 'backup'],
+}
+
 let current = 'overview'
+let pendingSubTab = ''
 
 function accountQuery(prefix = '?') {
   return currentAccount ? `${prefix}account_id=${encodeURIComponent(currentAccount)}` : ''
@@ -26,28 +31,46 @@ function accountQuery(prefix = '?') {
 function buildNav() {
   const nav = $('#nav')
   nav.innerHTML = ''
+  let lastGroup = ''
   for (const p of PAGES) {
+    if (p.group && p.group !== lastGroup) {
+      lastGroup = p.group
+      nav.append(h('div', { class: 'nav-label' }, p.group))
+    }
     nav.append(h('button', {
       class: 'nav-item',
       'data-page': p.id,
-      title: p.name,
+      title: p.desc || p.name,
       'aria-label': p.name,
       onclick: () => go(p.id),
     }, icon(p.icon), h('span', {}, p.name)))
   }
 }
 
-function go(id) {
+let _navSeq = 0
+
+function go(id, subTab = '') {
+  if (PAGE_ALIASES[id]) {
+    const [targetPage, targetTab] = PAGE_ALIASES[id]
+    id = targetPage
+    if (!subTab) subTab = targetTab
+  }
   current = id
+  pendingSubTab = subTab || ''
+  const seq = ++_navSeq
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === id))
+  renderAccountSwitch()
   const main = $('#main')
   main.innerHTML = ''
   main.append(h('div', { class: 'main-inner' },
     h('div', { class: 'empty' },
       h('div', { class: 'skeleton', style: 'width:140px' }),
       h('div', { class: 'skeleton', style: 'width:220px;height:11px' }))))
-  const page = PAGES.find(p => p.id === id)
-  page.render().catch(e => {
+  const page = PAGES.find(p => p.id === id) || PAGES[0]
+  // 并行刷新覆盖摘要，不再阻塞页面主渲染
+  refreshOverridesSummary(currentAccount).catch(() => {})
+  Promise.resolve(page.render()).catch(e => {
+    if (seq !== _navSeq) return
     main.innerHTML = ''
     main.append(h('div', { class: 'main-inner' },
       emptyState('加载失败', e.message, 'info')))
@@ -125,6 +148,28 @@ function renderAccountSwitch() {
     tab.dataset.sortId = a.id
     box.append(tab)
   }
+  const scopeBar = $('#scope-bar')
+  if (scopeBar) {
+    scopeBar.innerHTML = ''
+    if (!currentAccount) {
+      const btn = h('button', {
+        type: 'button',
+        class: 'apply-all-pill' + (applyAllBots ? ' on' : ''),
+        title: applyAllBots
+          ? '开启中：在「全部」视图修改任意配置时，会同步应用到全部已启用 Bot 并清理旧的单号差异（不碰 QQ/端口/人格卡）'
+          : '仅改默认基准：只修改新 Bot 默认值，不覆盖各 Bot 已有的独立配置',
+        onclick: () => setApplyAllBots(!applyAllBots),
+      }, applyAllBots ? '⚡ 改即同步全部 Bot' : '🌐 仅改全局基准')
+      scopeBar.append(btn)
+    } else {
+      const curAcc = accountsCache.find(x => x.id === currentAccount)
+      scopeBar.append(h('span', {
+        class: 'scope-badge scoped',
+        title: '当前仅针对该 Bot 独立保存，不影响其他 Bot（带「系统全局」标签的项除外）',
+      }, `🤖 单号：${curAcc ? curAcc.name : currentAccount}`))
+    }
+  }
+  if (typeof refreshCollabTopbar === 'function') refreshCollabTopbar()
   makeSortable(box, '.acc-tab[data-sort-id]', async (ids) => {
     const byId = new Map(accountsCache.map(a => [a.id, a]))
     accountsCache = ids.map(id => byId.get(id)).filter(Boolean)
@@ -376,6 +421,7 @@ function openAccountEditModal(a) {
   const qq = h('input', { type: 'text', class: 'wide', value: a.bot_qq || '' })
   const url = h('input', { type: 'text', class: 'wide', value: a.url || '', placeholder: 'ws://127.0.0.1:6700' })
   const token = h('input', { type: 'password', class: 'wide', value: '', placeholder: a.token_set ? '已设置，留空不改' : '没有就留空' })
+  const clearToken = h('input', { type: 'checkbox' })
   const port = h('input', { type: 'number', value: a.onebot_port || 0, placeholder: '自动分配' })
   const enabled = h('div', { class: 'switch' + (a.enabled ? ' on' : '') })
   enabled.addEventListener('click', () => enabled.classList.toggle('on'))
@@ -391,7 +437,8 @@ function openAccountEditModal(a) {
       h('div', { class: 'form-row' }, h('label', {}, 'OneBot 端口'), port),
     ),
     h('div', { class: 'form-row' }, h('label', {}, '连接地址'), url),
-    h('div', { class: 'form-row' }, h('label', {}, 'Token'), token),
+    h('div', { class: 'form-row' }, h('label', {}, 'Token'), token,
+      a.token_set ? h('label', { style: 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px' }, clearToken, '清空已保存的 Token（改回无密码连接）') : null),
     h('div', { class: 'form-row' },
       h('label', { style: 'display:flex;align-items:center;gap:8px' }, enabled, '启用'),
       h('label', { style: 'display:flex;align-items:center;gap:8px;margin-left:14px' }, auto, '自动连接'),
@@ -428,7 +475,8 @@ function openAccountEditModal(a) {
     }
     if (!data.name) return toast('名字不能为空', 'err')
     if (!data.bot_qq) return toast('机器人 QQ 不能为空', 'err')
-    if (token.value) data.token = token.value
+    if (clearToken.checked) data.clear_token = true
+    else if (token.value) data.token = token.value
     try {
       const r = await api(`/api/accounts/${a.id}`, { method: 'PATCH', body: data })
       if (!r.ok) return toast(r.error || '保存失败', 'err')
@@ -499,42 +547,16 @@ const automatedBrowser = Boolean(navigator.webdriver) || /HeadlessChrome|Headles
 const desktopMode = new URLSearchParams(location.search).get('desktop') === '1'
 
 async function shutdownNovabot() {
-  if (!confirm('你确定关闭 Novabot 吗？\n\n关闭后回复立即停止，Python 进程会全部退出，不会残留后台。')) return
+  if (!confirm('确定关闭 Novabot 吗？\n\n仅关闭 Novabot 自身的窗口与后端进程（不会关闭独立运行的 DSH 或 Antigravity IDE）。')) return
   shuttingDown = true
   try {
     await api('/api/system/shutdown', { method: 'POST' })
   } catch {}
-  document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font:15px system-ui;color:#555">Novabot 正在关闭，进程停止后可以关闭窗口。</div>'
+  document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font:15px system-ui;color:#666">Novabot 正在安全退出并清理自身进程…</div>'
   setTimeout(() => { try { window.close() } catch {} }, 600)
 }
 
-if (!automatedBrowser && !desktopMode) {
-  window.addEventListener('beforeunload', (e) => {
-    if (shuttingDown) return
-    e.preventDefault()
-    e.returnValue = ''
-  })
-  window.addEventListener('pagehide', () => {
-    if (shuttingDown) return
-    try {
-      fetch('/api/system/pagehide', {
-        method: 'POST',
-        keepalive: true,
-        headers: panelToken ? { 'X-Panel-Token': panelToken } : {},
-      }).catch(() => {})
-    } catch {}
-  })
-}
-
-async function heartbeat() {
-  if (automatedBrowser || desktopMode) return
-  try {
-    await api('/api/system/heartbeat', { method: 'POST' })
-  } catch {}
-}
-
 (async function init() {
-  // 先恢复主题，避免闪一下
   try {
     const saved = localStorage.getItem('novabot-theme')
     if (saved) document.documentElement.dataset.theme = saved
@@ -543,11 +565,11 @@ async function heartbeat() {
   buildNav()
   await loadAccounts()
   checkStatus()
-  heartbeat()
-  setInterval(heartbeat, 1000)
+  if (typeof refreshCollabTopbar === 'function') refreshCollabTopbar()
   setInterval(async () => {
     await checkStatus()
     await loadAccounts()
+    if (typeof refreshCollabTopbar === 'function') refreshCollabTopbar()
   }, 15000)
   go('overview')
   try {

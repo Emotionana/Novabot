@@ -81,6 +81,7 @@ class OpenAICompatAdapter(BaseAdapter):
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        top_p: float | None = None,
         **kwargs,
     ) -> Reply:
         payload: dict[str, Any] = {
@@ -91,6 +92,8 @@ class OpenAICompatAdapter(BaseAdapter):
             payload["max_tokens"] = int(max_tokens)
         if temperature is not None:
             payload["temperature"] = float(temperature)
+        if top_p is not None:
+            payload["top_p"] = float(top_p)
         if tools:
             payload["tools"] = tools
 

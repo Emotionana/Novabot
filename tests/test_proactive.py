@@ -135,6 +135,18 @@ def test_account_toggle_is_enough_even_if_global_is_off(db, settings, mem):
 # ---------------------------------------------------------------------------
 
 
+def test_status_default_skips_candidate_scan(svc, monkeypatch):
+    svc, _ = svc
+    calls = []
+    monkeypatch.setattr(svc, "_collect", lambda *a, **k: calls.append(1) or [])
+
+    out = svc.status(account_id=ACC)
+
+    assert calls == []
+    assert out["accounts"][0]["candidates"] == []
+    assert out["accounts"][0]["candidates_loaded"] is False
+
+
 def test_habit_learns_evening_window(db):
     seed_person(db)
     profile = load_habit(db, ACC, QQ, now=NOW, tz=TZ, days=30, min_messages=1)
@@ -150,6 +162,19 @@ def test_quiet_hours_wrap_midnight():
     assert is_quiet(at(2), 23, 8, TZ) is True
     assert is_quiet(at(9), 23, 8, TZ) is False
     assert is_quiet(at(12), 23, 23, TZ) is False  # start == end 表示关闭
+    # 24 点和 0 点等价，但不能把 23:30 也算进 24–6 的安静时段
+    assert is_quiet(at(2), 24, 6, TZ) is True
+    assert is_quiet(at(2), 0, 6, TZ) is True
+    assert is_quiet(at(5, 59), 24, 6, TZ) is True
+    assert is_quiet(at(6), 24, 6, TZ) is False
+    assert is_quiet(at(23, 30), 24, 6, TZ) is False
+    assert is_quiet(at(12), 24, 0, TZ) is False
+    assert is_quiet(at(12), 0, 0, TZ) is False
+    assert is_quiet(at(12), 24, 24, TZ) is False
+    # 0~24 不是不静默，而是全天静默
+    assert is_quiet(at(0), 0, 24, TZ) is True
+    assert is_quiet(at(12), 0, 24, TZ) is True
+    assert is_quiet(at(23, 59), 0, 24, TZ) is True
 
 
 def test_cold_start_needs_enough_messages(db):
@@ -384,7 +409,7 @@ def test_response_rate_smoothing(db):
 def test_group_only_person_is_not_candidate(db, settings, mem):
     """只在群里说过话的人，不主动私聊。"""
     seed_person(db)
-    db.execute("UPDATE episodes SET chat_id = 'group:100001'")
+    db.execute("UPDATE episodes SET chat_id = 'group:573560374'")
     svc, manager = make_service(db, settings, mem)
 
     assert svc._collect(ACC, settings, NOW) == []

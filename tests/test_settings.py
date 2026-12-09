@@ -87,8 +87,8 @@ def main() -> int:
     # 列表
     print()
     print("=== 列表")
-    v = s.set("reply.wake_words", "小助手, 小助, 演示")
-    assert v == ["小助手", "小助", "演示"], v
+    v = s.set("reply.blacklist_words", "若娜瓦, 瓦瓦, 死执")
+    assert v == ["若娜瓦", "瓦瓦", "死执"], v
     print(f"  逗号分隔字符串 → {v}")
 
     # 恢复默认

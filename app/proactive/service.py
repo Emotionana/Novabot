@@ -171,8 +171,8 @@ class ProactiveService:
 
             quiet = is_quiet(
                 now,
-                int(self._setting(settings, "proactive.quiet_start", 23)),
-                int(self._setting(settings, "proactive.quiet_end", 8)),
+                int(self._setting(settings, "proactive.quiet_start", 0)),
+                int(self._setting(settings, "proactive.quiet_end", 6)),
                 self.tz,
             )
             if quiet:
@@ -488,7 +488,10 @@ class ProactiveService:
         return "\n".join(lines)
 
     def _clean_message(self, text: str, account_id: str, qq: str, settings) -> str:
-        text = (text or "").strip().strip('"“”').strip()
+        from ..social import extract_social_marker
+
+        text, _ = extract_social_marker(text or "")
+        text = text.replace("|||", " ").strip().strip('"“”').strip()
         text = text.splitlines()[0].strip() if text else ""
         for prefix in ("消息：", "消息:", "回复：", "回复:"):
             if text.startswith(prefix):
@@ -824,7 +827,7 @@ class ProactiveService:
             avg_per_day=0.0,
         )
 
-    def status(self, *, now: float | None = None, account_id: str = "") -> dict:
+    def status(self, *, now: float | None = None, account_id: str = "", with_candidates: bool = False) -> dict:
         now = float(now or self.clock())
         accounts = [account_id] if account_id else self._online_accounts()
         start, end = day_bounds(now, self.tz)
@@ -834,8 +837,8 @@ class ProactiveService:
             "enabled": self.enabled(account_id),
             "quiet_now": is_quiet(
                 now,
-                int(self._setting(status_settings, "proactive.quiet_start", 23)),
-                int(self._setting(status_settings, "proactive.quiet_end", 8)),
+                int(self._setting(status_settings, "proactive.quiet_start", 0)),
+                int(self._setting(status_settings, "proactive.quiet_end", 6)),
                 self.tz,
             ),
             "today_sent": self._today_sent(now),
@@ -844,7 +847,8 @@ class ProactiveService:
         }
         for acc in accounts:
             settings = self._settings_for(acc)
-            candidates = self._collect(acc, settings, now)
+            # 列表页默认只取计数，不在 /status 里遍历全部联系人算候选。
+            candidates = self._collect(acc, settings, now) if with_candidates else []
             row = self.db.query_one(
                 "SELECT COUNT(*) AS n FROM proactive_log "
                 "WHERE account_id = ? AND sent_at >= ? AND sent_at < ? AND status <> 'failed'",
@@ -854,6 +858,7 @@ class ProactiveService:
                 {
                     "id": acc,
                     "today_sent": int((row["n"] if row else 0) or 0),
+                    "candidates_loaded": bool(with_candidates),
                     "candidates": [
                         {
                             "qq": c.qq,
@@ -869,12 +874,16 @@ class ProactiveService:
                 }
             )
 
-        out["logs"] = [
-            dict(r)
-            for r in self.db.query(
+        if account_id:
+            log_rows = self.db.query(
+                "SELECT * FROM proactive_log WHERE account_id = ? ORDER BY id DESC LIMIT 10",
+                [account_id],
+            )
+        else:
+            log_rows = self.db.query(
                 "SELECT * FROM proactive_log ORDER BY id DESC LIMIT 10"
             )
-        ]
+        out["logs"] = [dict(r) for r in log_rows]
         return out
 
 

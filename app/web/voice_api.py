@@ -172,6 +172,21 @@ def engines(request: Request, account_id: str = ""):
     }
 
 
+async def _reload_all_voice_pools(request: Request) -> None:
+    try:
+        voice = _voice(request)
+        await voice.reload_engines()
+    except Exception as e:  # noqa: BLE001
+        log.warning("重建语音池失败：%s", e)
+    gw = getattr(request.app.state, "gateway", None)
+    if gw is not None:
+        for rt in getattr(gw, "accounts", {}).values():
+            p_voice = getattr(getattr(rt, "pipeline", None), "voice", None)
+            if p_voice is not None:
+                with contextlib.suppress(Exception):
+                    await p_voice.reload_engines()
+
+
 @router.post("/engines")
 async def save_engine_api(req: EngineIn, request: Request):
     db = _db(request)
@@ -185,22 +200,14 @@ async def save_engine_api(req: EngineIn, request: Request):
                 st.set("voice.engine_url", req.url)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    try:
-        voice = _voice(request)
-        await voice.reload_engines()
-    except Exception as e:  # noqa: BLE001
-        log.warning("重建语音池失败：%s", e)
+    await _reload_all_voice_pools(request)
     return {"ok": True, "engine": row}
 
 
 @router.delete("/engines/{engine_id}")
 async def delete_engine_api(request: Request, engine_id: str, account_id: str = ""):
     ok = delete_engine(_db(request), engine_id)
-    try:
-        voice = _voice(request)
-        await voice.reload_engines()
-    except Exception as e:  # noqa: BLE001
-        log.warning("重建语音池失败：%s", e)
+    await _reload_all_voice_pools(request)
     return {"ok": ok}
 
 

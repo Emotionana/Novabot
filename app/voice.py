@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import random
+import re
 import time
 
 from .adapters.tts.audio import normalize_wav
@@ -38,6 +39,18 @@ ASK_WORDS = (
     "念一下",
     "用声音",
 )
+
+
+def detect_tts_lang(text: str) -> str:
+    """给 GPT-SoVITS 选 text_lang/prompt_lang；日语假名优先，其次中文，再英语。"""
+    s = str(text or "")
+    if re.search(r"[\u3040-\u30ff]", s):
+        return "ja"
+    if re.search(r"[\u4e00-\u9fff]", s):
+        return "zh"
+    if re.search(r"[A-Za-z]", s):
+        return "en"
+    return "zh"
 
 
 def build_pool(cfg) -> TTSPool:
@@ -240,6 +253,7 @@ class VoiceService:
         if mode == "probability":
             # 旧模式已废弃；概率统一走 voice.convert_rate
             return False
+        return False
 
     def pick_ref(
         self,
@@ -288,6 +302,7 @@ class VoiceService:
         text: str,
         user_text: str = "",
         is_owner: bool = False,
+        emotion: str | None = None,
     ) -> bytes | None:
         """要发语音就返回 32k wav 字节；不发或失败返回 None。"""
         if not self.enabled():
@@ -320,6 +335,7 @@ class VoiceService:
             text=text,
             user_text=user_text,
             is_owner=is_owner,
+            emotion=emotion,
         )
         ref = selection.ref
         if ref is None:
@@ -330,11 +346,16 @@ class VoiceService:
             self.pool.names()[0] if self.pool.names() else ""
         )
         self.pool.allow_fallback = bool(self.settings.get("voice.allow_fallback"))
+        fb_engine = str(self.settings.get("voice.fallback_engine") or "").strip()
+        if self.pool.allow_fallback and fb_engine and fb_engine in self.pool.engines:
+            self.pool.fallback = [fb_engine] + [n for n in self.pool.fallback if n != fb_engine]
 
         params = TTSParams(
             text=text,
             ref_audio=ref.audio_path,
             prompt_text=ref.prompt_text or "",
+            text_lang=detect_tts_lang(text),
+            prompt_lang=detect_tts_lang(ref.prompt_text or ""),
             engine=engine,
             options=dict(ref.params or {}),
         )
@@ -415,6 +436,8 @@ class VoiceService:
                     text=text,
                     ref_audio=ref.audio_path,
                     prompt_text=ref.prompt_text or "",
+                    text_lang=detect_tts_lang(text),
+                    prompt_lang=detect_tts_lang(ref.prompt_text or ""),
                     engine=engine,
                     options=dict(ref.params or {}),
                 )

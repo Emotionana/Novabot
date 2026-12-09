@@ -14,11 +14,13 @@ class FakeLLM:
 
     def __init__(self):
         self.calls = 0
+        self.last_messages = []
 
     async def chat(self, system="", messages=None, **kw):
         from app.adapters.llm.base import Reply
 
         self.calls += 1
+        self.last_messages = list(messages or [])
         return Reply(text="好")
 
     def capabilities(self):
@@ -52,3 +54,4 @@ def test_debounce_only_replies_to_last_candidate(mem, settings):
     assert first.replied is False
     assert second.replied is True
     assert llm.calls == 1
+    assert any("第一句" in str(m.get("content") or "") for m in llm.last_messages)

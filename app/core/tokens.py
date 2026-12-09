@@ -80,6 +80,13 @@ class TokenMeter:
         self._records: list[CallRecord] = []
         self._today: dict[str, int] = defaultdict(int)
         self._day: str = _today_key()
+        self._persist_fn = None
+        self._last_persist_at: float = 0.0
+        self._persist_interval_sec: float = 30.0
+
+    def set_persister(self, fn, *, interval_sec: float = 30.0) -> None:
+        self._persist_fn = fn
+        self._persist_interval_sec = max(1.0, float(interval_sec))
 
     # -- 记录 ------------------------------------------------------------
 
@@ -108,6 +115,12 @@ class TokenMeter:
             rec.total,
             " ".join(f"{k}={v}" for k, v in rec.parts.items()) or "",
         )
+        if callable(self._persist_fn):
+            now = time.time()
+            if now - self._last_persist_at >= self._persist_interval_sec:
+                self._last_persist_at = now
+                with contextlib.suppress(Exception):
+                    self._persist_fn(self.snapshot_today())
 
     # -- 汇总 ------------------------------------------------------------
 

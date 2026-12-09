@@ -79,6 +79,7 @@ def parse_event(event: dict, *, impl: str = "snowluma") -> InboundMessage | None
         sender_card=card,
         sender_level=level,
         text=text,
+        wake_text=text,
         message_id=str(event.get("message_id") or ""),
         raw=event,
         msg_type=msg_type,
@@ -168,6 +169,18 @@ def _reply_message_id(message) -> str:
     return ""
 
 
+def _markdown_text(content: str) -> str:
+    """把 QQ markdown 消息还原成正文：保留 mention 名字，去掉通知链接。"""
+    text = str(content or "")
+    text = re.sub(r"\[([^\]]*)\]\((?:mqqapi|https?)://[^)]+\)", r"\1", text)
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith(">") and ("管理通知" in line or "inlinecmd" in line):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def _parse_segments(message) -> tuple[str, list[str], MsgType, list[MediaItem]]:
     """解析消息段，返回 (纯文本, @列表, 消息类型)。"""
     if message is None:
@@ -185,6 +198,8 @@ def _parse_segments(message) -> tuple[str, list[str], MsgType, list[MediaItem]]:
     has_voice = False
     has_video = False
     has_reply = False
+    has_markdown = False
+    markdown_texts: list[str] = []
 
     for seg in segs:
         if not isinstance(seg, dict):
@@ -194,6 +209,9 @@ def _parse_segments(message) -> tuple[str, list[str], MsgType, list[MediaItem]]:
 
         if t == "text":
             texts.append(str(data.get("text") or ""))
+        elif t == "markdown":
+            has_markdown = True
+            markdown_texts.append(_markdown_text(str(data.get("content") or data.get("text") or "")))
         elif t == "at":
             # @ 只进 at_list，不进正文
             # 正文里留着 "@123456" 会让模型以为是在念号码
@@ -225,7 +243,7 @@ def _parse_segments(message) -> tuple[str, list[str], MsgType, list[MediaItem]]:
             media.append(_media_item("file", data))
             texts.append("[文件]")
 
-    text = "".join(texts).strip()
+    text = "\n".join(markdown_texts).strip() if has_markdown else "".join(texts).strip()
 
     if has_voice:
         mt = MsgType.VOICE
@@ -403,28 +421,106 @@ def to_outbound(chat_id: str, text: str, **kw) -> OutboundMessage:
     return OutboundMessage(chat_id=chat_id, text=text, **kw)
 
 
+_PROTECT_PATTERNS = (
+    r"<!--.*?-->",          # 隐藏标记
+    r"<sticker:[^>]{0,40}>",  # 表情标记
+    r"<file:[^>]{0,200}>",   # 文件标记
+    r"```.*?```",            # 代码块
+    r"`[^`\n]{1,120}`",      # 行内代码
+)
+_PROTECT_OPEN = "\ue000"
+_PROTECT_CLOSE = "\ue001"
+
+# 断点优先级：越靠前越优先
+_STRONG_BREAKS = "。！？!?\n；;"
+_WEAK_BREAKS = "，,、…）)】」』"
+_SOFT_BREAKS = " \t"
+
+
+def _protect_spans(text: str) -> tuple[str, list[str]]:
+    """把标记/代码块换成占位符，切分时当原子处理。"""
+    spans: list[str] = []
+
+    def repl(match: re.Match) -> str:
+        spans.append(match.group(0))
+        return f"{_PROTECT_OPEN}{len(spans) - 1}{_PROTECT_CLOSE}"
+
+    out = text
+    for pattern in _PROTECT_PATTERNS:
+        out = re.sub(pattern, repl, out, flags=re.S | re.I)
+    return out, spans
+
+
+def _restore_spans(text: str, spans: list[str]) -> str:
+    def repl(match: re.Match) -> str:
+        idx = int(match.group(1))
+        return spans[idx] if 0 <= idx < len(spans) else ""
+
+    return re.sub(_PROTECT_OPEN + r"(\d+)" + _PROTECT_CLOSE, repl, text)
+
+
+def _placeholder_ranges(text: str) -> list[tuple[int, int]]:
+    """占位符在文本里的区间，切点不能落进去。"""
+    ranges: list[tuple[int, int]] = []
+    i = 0
+    while True:
+        start = text.find(_PROTECT_OPEN, i)
+        if start < 0:
+            break
+        end = text.find(_PROTECT_CLOSE, start)
+        if end < 0:
+            break
+        ranges.append((start, end + 1))
+        i = end + 1
+    return ranges
+
+
+def _inside(ranges: list[tuple[int, int]], pos: int) -> bool:
+    return any(start < pos < end for start, end in ranges)
+
+
 def split_message(text: str, *, max_chars: int = 500) -> list[str]:
     """QQ 单条消息有长度上限，长的要拆。
 
-    优先在句号、问号、感叹号处断。
+    规则：
+      1. 标记、代码块先占位，绝不在里面切；
+      2. 断点优先级 句末标点 > 换行/分号 > 逗号/收尾括号 > 空格；
+      3. 实在找不到断点才硬切，且切点不落在占位符或括号里。
     """
     text = (text or "").strip()
+    if not text:
+        return []
     if len(text) <= max_chars:
-        return [text] if text else []
+        return [text]
+
+    masked, spans = _protect_spans(text)
+    ranges = _placeholder_ranges(masked)
+
+    def pick_cut(start: int, limit: int) -> int:
+        window_end = min(len(masked), start + limit)
+        floor = start + max(limit // 3, 1)
+        for chars in (_STRONG_BREAKS, _WEAK_BREAKS, _SOFT_BREAKS):
+            for pos in range(window_end, floor, -1):
+                if masked[pos - 1 : pos] in chars and not _inside(ranges, pos):
+                    return pos
+        # 硬切：从窗口末端往回退，避开占位符内部
+        pos = window_end
+        while pos > floor and _inside(ranges, pos):
+            pos -= 1
+        return pos
 
     parts: list[str] = []
-    buf = ""
-    for ch in text:
-        buf += ch
-        if len(buf) >= max_chars:
-            # 找最后一个句末标点
-            cut = max(buf.rfind(c) for c in "。！？\n")
-            if cut > max_chars // 2:
-                parts.append(buf[: cut + 1].strip())
-                buf = buf[cut + 1 :]
-            else:
-                parts.append(buf.strip())
-                buf = ""
-    if buf.strip():
-        parts.append(buf.strip())
-    return [p for p in parts if p]
+    cursor = 0
+    total = len(masked)
+    while cursor < total:
+        remain = total - cursor
+        if remain <= max_chars:
+            parts.append(masked[cursor:].strip())
+            break
+        cut = pick_cut(cursor, max_chars)
+        if cut <= cursor:
+            cut = min(total, cursor + max_chars)
+        parts.append(masked[cursor:cut].strip())
+        cursor = cut
+
+    return [_restore_spans(p, spans).strip() for p in parts if p.strip()]

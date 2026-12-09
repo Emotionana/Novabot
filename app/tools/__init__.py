@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from . import builtin  # noqa: F401  注册内置工具
 from . import files as _files  # noqa: F401  注册文件工具
+from . import resources as _resources  # noqa: F401  注册网络资源搜索与分发工具
 from .base import REGISTRY, Tool, ToolContext
 from .reminders import ReminderService
 
@@ -29,11 +30,31 @@ def resolve_tz(settings):
         return datetime.now().astimezone().tzinfo
 
 
-def tool_specs(ctx: ToolContext, settings) -> list[dict]:
+_LAZY_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("笔记", "记一下", "备忘", "记录", "写下", "查笔记"), ("add_note", "search_notes", "list_notes", "delete_note")),
+    (("提醒", "闹钟", "几点", "叫我", "日程", "倒计时"), ("add_reminder", "list_reminders", "cancel_reminder", "current_time")),
+    (("文件", "发我", "发给", "目录", "沙箱", "上传", "附件"), ("list_files", "read_file", "send_file")),
+    (("搜", "查", "下载", "找图", "视频", "链接", "网页", "图片"), ("web_search", "send_resource")),
+    (("时间", "几点", "星期", "日期", "今天几号"), ("current_time",)),
+)
+
+
+def tool_specs(ctx: ToolContext, settings, *, query: str = "") -> list[dict]:
     if not settings.get("tools.enabled"):
         return []
     enabled = settings.get("tools.enabled_list") or []
-    return REGISTRY.specs(ctx, enabled)
+    avail = REGISTRY.available(ctx, enabled)
+    if query and settings.get("tools.lazy_select"):
+        picked_names: set[str] = set()
+        for kws, names in _LAZY_GROUPS:
+            if any(k in query for k in kws):
+                picked_names.update(names)
+        if picked_names:
+            picked_names.add("current_time")
+            filtered = [t for t in avail if t.name in picked_names]
+            if filtered:
+                return [t.schema() for t in filtered]
+    return [t.schema() for t in avail]
 
 
 def execute_tool(name: str, args: dict | None, ctx: ToolContext, settings) -> str:

@@ -1,5 +1,5 @@
 Novabot 使用指南
-版本：2026-11-08（schema v16）
+版本：2026-11-18（schema v17）
 适用：Windows，本机 127.0.0.1:19100
 维护约定：每次改功能、参数、命令、端口、数据库结构，必须同步更新本文件；测试会检查本文件是否覆盖当前 schema 版本。
 
@@ -194,7 +194,7 @@ Novabot 使用指南
 设置 → 接入：可填 SnowLuma 命令/工作目录/端口，Novabot 启动时端口没开就自动拉起。
 聊天 → 会话：每个私聊/群聊独立 DSH 会话，可设自动压缩/切换轮数。
 设置 → 模型 → 自动检测模型；启动时也会自动探测 DSH。
-人格卡在「人格」页新建/编辑；每个账号可以启用不同人格。
+三张人格卡已按当前 Aurabot 完整转移，人物页可直接查看/编辑。
 隐私只保护聊天原文；人物资料、昵称、别名和群聊谁是谁可以查。
 DSH Agent 支持联网搜索；聊天权限里可开关「联网搜索」，默认只有主人开。
 聊天权限跟账号走：主人在群里也保持主人档，也可按 QQ 设账号级档位。
@@ -282,6 +282,7 @@ B站翻唱：
 - 保存后可「启用」，写入 persona.current
 - 人格卡默认是空白，id、别名、标签、说话方式都由使用者自己定
 - 每张卡按账号隔离，切换顶部账号即可使用不同人格
+- 这三张卡是独立人格设定，和 Aurabot 没有从属关系
 - 关键词：点卡片「关键词」加规则
   关键词（逗号分隔）、匹配方式（任一/全部/正则）
   效果一行一个 `target|delta|duration`，如 `trait.傲娇|-0.4|300`
@@ -324,9 +325,9 @@ C. TRAE / CodeBuddy MCP
 {
   "mcpServers": {
     "novabot": {
-      "command": "C:\\path\\to\\Novabot\\.venv\\Scripts\\python.exe",
+      "command": "D:\\Novabot\\.venv\\Scripts\\python.exe",
       "args": ["-m", "app.mcp_server"],
-      "env": {"NOVABOT_DATABASE__PATH": "C:\\path\\to\\Novabot\\data\\novabot.db"}
+      "env": {"NOVABOT_DATABASE__PATH": "D:\\Novabot\\data\\novabot.db"}
     }
   }
 }
@@ -429,5 +430,5 @@ A: python -m scripts.cleanup_test_procs
 二十、维护约定
 ============================================================
 - 每次改功能/参数/端口/数据库结构/命令，同步更新本文件
-- 更新 README 与使用指南
+- 更新 README、design/优化方案、design/测试报告
 - 提交前跑 pytest + smoke_ui + check_modules

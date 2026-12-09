@@ -164,12 +164,34 @@ class Hippocampus:
              msg.event_at, msg.event_at],
         )
 
+    def _owner_qq(self, account_id: str) -> str:
+        for acc in (account_id, ""):
+            try:
+                row = self.db.query_one(
+                    "SELECT value FROM settings WHERE account_id=? AND key='security.owner_qq'",
+                    [acc],
+                )
+            except Exception:  # noqa: BLE001
+                row = None
+            if row is None:
+                continue
+            raw = row["value"]
+            try:
+                value = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:  # noqa: BLE001
+                value = raw
+            value = str(value or "").strip()
+            if value:
+                return value
+        return ""
+
     def _ensure_person(self, msg: InboundMessage, now: float) -> None:
         acc = msg.account_id or "default"
         row = self.db.query_one(
-            "SELECT name, nickname_hist, card_hist FROM people WHERE qq = ? AND account_id = ?",
+            "SELECT name, nickname_hist, card_hist, is_owner FROM people WHERE qq = ? AND account_id = ?",
             [msg.sender_qq, acc],
         )
+        is_owner = 1 if str(msg.sender_qq) == self._owner_qq(acc) else 0
         nick = msg.sender_nick
         card = msg.sender_card
 
@@ -178,18 +200,24 @@ class Hippocampus:
                 """
                 INSERT INTO people (
                   qq, account_id, platform, name, nickname_hist, card_hist,
-                  msg_count, first_seen, last_seen
-                ) VALUES (?,?,?,?,?,?,?,?,?)
+                  msg_count, first_seen, last_seen, is_owner
+                ) VALUES (?,?,?,?,?,?,?,?,?,?)
                 """,
                 [
                     msg.sender_qq, acc, msg.platform, nick,
                     json.dumps([{"name": nick, "from": msg.event_at, "to": None}], ensure_ascii=False) if nick else None,
                     json.dumps([{"card": card, "chat_id": msg.chat_id, "from": msg.event_at, "to": None}], ensure_ascii=False) if card else None,
-                    0, msg.event_at, msg.event_at,
+                    0, msg.event_at, msg.event_at, is_owner,
                 ],
             )
             self._remember_group_card(msg, card)
             return
+
+        if int(row["is_owner"] or 0) != is_owner:
+            self.db.execute(
+                "UPDATE people SET is_owner = ? WHERE qq = ? AND account_id = ?",
+                [is_owner, msg.sender_qq, acc],
+            )
 
         # 昵称变了记一笔
         if nick and nick != row["name"]:
@@ -375,18 +403,56 @@ class Hippocampus:
         min_age_sec: int = 60,
         max_attempts: int = 3,
     ) -> list[Episode]:
-        """该蒸馏但还没蒸的，跨会话捞一批。
+        """该蒸馏但还没蒸的，优先按单个 (account_id, chat_id) 整批捞最新未蒸消息。
 
-        留一点冷却时间（min_age_sec），避免半句话被蒸掉。
+        1. 避免多账号同群时把 20 条切碎成 6 个 3 条小碎片（浪费 6 倍模型调用且摘要零碎）。
+        2. 优先处理最新未蒸会话，即使存在历史积压也不会卡住今天的摘要。
+        3. 返回前按时间正序排列，保证模型读到连贯时间线。
         """
         cutoff = time.time() - min_age_sec
-        rows = self.db.query(
-            "SELECT * FROM episodes WHERE distilled = 0 AND gone = 0 "
-            "AND event_at <= ? AND distill_attempts < ? "
-            "ORDER BY event_at LIMIT ?",
-            [cutoff, max_attempts, limit],
-        )
-        return [_row_to_episode(r) for r in rows]
+        limit = max(1, int(limit or 20))
+        picked: list[Episode] = []
+        seen_groups: list[tuple[str, str]] = []
+
+        while len(picked) < limit:
+            exclude_sql = ""
+            params: list = [cutoff, max_attempts]
+            if seen_groups:
+                clauses = " OR ".join("(account_id = ? AND chat_id = ?)" for _ in seen_groups)
+                exclude_sql = f" AND NOT ({clauses})"
+                for acc, cid in seen_groups:
+                    params.extend([acc, cid])
+
+            grp = self.db.query_one(
+                "SELECT account_id, chat_id FROM episodes "
+                "WHERE distilled = 0 AND gone = 0 AND event_at <= ? AND distill_attempts < ?"
+                + exclude_sql
+                + " ORDER BY event_at DESC LIMIT 1",
+                params,
+            )
+            if grp is None:
+                break
+
+            acc, cid = str(grp["account_id"]), str(grp["chat_id"])
+            seen_groups.append((acc, cid))
+            remain = limit - len(picked)
+            rows = self.db.query(
+                "SELECT * FROM episodes "
+                "WHERE account_id = ? AND chat_id = ? AND distilled = 0 AND gone = 0 "
+                "AND event_at <= ? AND distill_attempts < ? "
+                "ORDER BY event_at DESC LIMIT ?",
+                [acc, cid, cutoff, max_attempts, remain],
+            )
+            if not rows:
+                continue
+            # 同一会话内恢复时间正序，便于模型连贯理解上下文
+            batch_eps = [_row_to_episode(r) for r in reversed(rows)]
+            picked.extend(batch_eps)
+            # 只要单会话凑满半批以上，就专注处理这一会话，避免混入碎片
+            if len(picked) >= max(1, limit // 2):
+                break
+
+        return picked
 
     def unprocessed(self, chat_id: str, limit: int = 20, min_age_sec: int = 60) -> list[Episode]:
         """某个会话里该蒸但还没蒸的。留一点冷却时间，避免半句被蒸掉。"""

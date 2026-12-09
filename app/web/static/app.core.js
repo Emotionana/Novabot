@@ -119,8 +119,9 @@ function makeSortable(container, itemSelector, onReorder, opts = {}) {
 }
 
 const ICONS = {
-  overview: '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
-  people:   '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2c2.6.3 4.5 1.9 5 4.3"/>',
+  overview:  '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>',
+  workbench: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>',
+  people:    '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6.5 6.5-6.5s6.5 2.9 6.5 6.5"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2c2.6.3 4.5 1.9 5 4.3"/>',
   memory:   '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M4 17.5h16"/>',
   trash:    '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>',
   persona:  '<path d="M12 3l2.2 5.6L20 10l-4.4 3.9L16.8 20 12 16.9 7.2 20l1.2-6.1L4 10l5.8-1.4z"/>',
@@ -133,8 +134,12 @@ const ICONS = {
   backup: '<path d="M4 5h16v14H4zM8 5v6h8V5M8 15h8"/>',
   gateway: '<path d="M4 6h16v12H4zM8 10l2 2-2 2M12 14h4"/>',
   music:    '<path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/>',
+  tv:       '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M8 3l4 3 4-3"/><path d="M10 21h4"/>',
+  mic:      '<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/>',
   file:     '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   chat:     '<path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-3.8-.9L3 21l1.9-5.1A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/>',
+  shield:   '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  sync:     '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   search:   '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
   chevron:  '<path d="M9 6l6 6-6 6"/>',
   plus:     '<path d="M12 5v14M5 12h14"/>',
@@ -169,21 +174,67 @@ function toast(msg, kind = '') {
   toastTimer = setTimeout(() => { t.className = 'toast ' + kind }, 2400)
 }
 
-/* 请求 */
+/* 请求（带静态 Schema 永存缓存 + 6 秒只读 GET 缓存 + 并发去重 + 写操作自动失效） */
+const _apiCache = new Map()
+const _apiInFlight = new Map()
+const _API_IMMUTABLE = ['/api/settings/schema']
+const _API_NOCACHE_PREFIX = ['/api/data/episodes', '/api/collab/approvals', '/api/proactive/preview', '/api/system/logs']
+const _API_GET_TTL_MS = 6000
+
+function invalidateApiCache(prefix = '') {
+  if (!prefix) {
+    for (const k of [..._apiCache.keys()]) {
+      if (!_API_IMMUTABLE.some(im => k.startsWith(im))) _apiCache.delete(k)
+    }
+    return
+  }
+  for (const k of [..._apiCache.keys()]) {
+    if (k.startsWith(prefix)) _apiCache.delete(k)
+  }
+}
+
 async function api(path, opts = {}) {
+  const method = String(opts.method || 'GET').toUpperCase()
+  const isGet = method === 'GET' && !opts.body
+  const isImmutable = isGet && _API_IMMUTABLE.some(im => path === im || path.startsWith(im + '?'))
+  const skipCache = Boolean(opts.noCache) || !isGet || (!isImmutable && _API_NOCACHE_PREFIX.some(p => path.startsWith(p)))
+
+  if (!skipCache) {
+    const hit = _apiCache.get(path)
+    if (hit && (isImmutable || (Date.now() - hit.ts) < _API_GET_TTL_MS)) {
+      return hit.data
+    }
+    const inflight = _apiInFlight.get(path)
+    if (inflight) return inflight
+  } else if (!isGet) {
+    // 任何写操作立即清掉只读短缓存，确保紧接着的刷新拿到最新值
+    invalidateApiCache()
+  }
+
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) }
   if (panelToken) headers['X-Panel-Token'] = panelToken
-  const r = await fetch(path, {
-    ...opts,
-    headers,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  })
-  if (r.status === 401) {
-    showLogin()
-    throw new Error('需要面板密码')
+  const fetchOpts = { ...opts, headers, body: opts.body ? JSON.stringify(opts.body) : undefined }
+  delete fetchOpts.noCache
+
+  const req = (async () => {
+    const r = await fetch(path, fetchOpts)
+    if (r.status === 401) {
+      showLogin()
+      throw new Error('需要面板密码')
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const data = await r.json()
+    if (!skipCache) {
+      _apiCache.set(path, { ts: Date.now(), data })
+    }
+    return data
+  })()
+
+  if (!skipCache) {
+    _apiInFlight.set(path, req)
+    req.finally(() => { if (_apiInFlight.get(path) === req) _apiInFlight.delete(path) })
   }
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return r.json()
+  return req
 }
 
 function showLogin() {
@@ -262,5 +313,318 @@ function emptyState(title, desc, iconName = 'inbox') {
     h('div', { class: 'empty-title' }, title),
     desc ? h('div', { class: 'empty-desc' }, desc) : null,
   )
+}
+
+/* ============================================================
+   V4.0 统一作用域感知 · 分段页签 · 统一表单组件库
+   ============================================================ */
+let applyAllBots = true
+try {
+  const savedApply = localStorage.getItem('novabot-apply-all')
+  if (savedApply !== null) applyAllBots = savedApply !== '0'
+} catch {}
+
+let overridesSummaryCache = {
+  accounts: [],
+  global_keys: new Set(),
+  identity_keys: new Set(),
+  global_custom: new Set(),
+  account_custom: new Set(),
+  by_key: {},
+}
+
+function setApplyAllBots(next) {
+  applyAllBots = Boolean(next)
+  try { localStorage.setItem('novabot-apply-all', applyAllBots ? '1' : '0') } catch {}
+  if (typeof renderAccountSwitch === 'function') renderAccountSwitch()
+}
+
+async function refreshOverridesSummary(accountId = '') {
+  try {
+    const q = accountId ? '?account_id=' + encodeURIComponent(accountId) : ''
+    const r = await api('/api/settings/overrides_summary' + q)
+    if (!r || !r.ok) return overridesSummaryCache
+    overridesSummaryCache = {
+      accounts: r.accounts || [],
+      global_keys: new Set(r.global_keys || []),
+      identity_keys: new Set(r.identity_keys || []),
+      global_custom: new Set(r.global_custom || []),
+      account_custom: new Set(r.account_custom || []),
+      by_key: r.by_key || {},
+    }
+    window.__customKeys = overridesSummaryCache.account_custom
+  } catch {}
+  return overridesSummaryCache
+}
+
+function isGlobalSettingKey(key) {
+  return overridesSummaryCache.global_keys.has(key)
+}
+
+async function saveSettingUnified(key, value, opts = {}) {
+  const acc = typeof currentAccount !== 'undefined' ? currentAccount : ''
+  const useAll = !acc && applyAllBots && !isGlobalSettingKey(key)
+  try {
+    const r = await api('/api/settings/set', {
+      method: 'POST',
+      body: { key, value, account_id: acc, apply_all: useAll },
+    })
+    if (!r.ok) {
+      toast(r.error || '保存失败', 'err')
+      return false
+    }
+    if (opts.values) opts.values[key] = r.value
+    if (typeof settingsCache !== 'undefined' && settingsCache?.values) {
+      settingsCache.values[key] = r.value
+    }
+    if (r.scope === 'global') toast('系统全局设置已保存', 'ok')
+    else if (r.cleared_overrides > 0) toast(`已同步应用到全部 Bot（统一 ${r.cleared_overrides} 项旧覆盖）`, 'ok')
+    else if (useAll) toast('已应用到全部 Bot', 'ok')
+    else toast('已保存', 'ok')
+    await refreshOverridesSummary(acc)
+    if (typeof refreshCollabTopbar === 'function') refreshCollabTopbar()
+    if (typeof opts.onAfter === 'function') opts.onAfter(r)
+    return true
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err')
+    return false
+  }
+}
+
+async function saveManyUnified(patch, opts = {}) {
+  const acc = typeof currentAccount !== 'undefined' ? currentAccount : ''
+  const useAll = !acc && applyAllBots
+  try {
+    const r = await api('/api/settings/set_many', {
+      method: 'POST',
+      body: { values: patch, account_id: acc, apply_all: useAll },
+    })
+    if (!r.ok) {
+      toast(r.error || '批量保存失败', 'err')
+      return false
+    }
+    if (opts.values) Object.assign(opts.values, r.applied || patch)
+    toast(useAll ? '预设已同步应用到全部 Bot' : (opts.message || '预设已应用'), 'ok')
+    await refreshOverridesSummary(acc)
+    if (typeof refreshCollabTopbar === 'function') refreshCollabTopbar()
+    if (typeof opts.onAfter === 'function') opts.onAfter(r)
+    return true
+  } catch (e) {
+    toast('批量保存失败：' + e.message, 'err')
+    return false
+  }
+}
+
+function openKeyDiffModal(key, label, onDone) {
+  const list = overridesSummaryCache.by_key[key] || []
+  const mask = h('div', { class: 'modal-mask' })
+  const rows = h('div', { class: 'wb-list' })
+  for (const item of list) {
+    rows.append(h('div', { class: 'wb-row' },
+      h('div', { class: 'wb-row-main' },
+        h('div', { class: 'wb-row-title' }, item.name || item.account_id),
+        h('div', { class: 'wb-row-sub mono-id' }, item.account_id)),
+      h('span', { class: 'tag accent' }, typeof item.value === 'object' ? JSON.stringify(item.value) : String(item.value))))
+  }
+  const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+  const modal = h('div', { class: 'modal', style: 'width:min(520px,92vw)' },
+    h('div', { class: 'modal-head' },
+      h('div', {},
+        h('div', { class: 'modal-title' }, `多 Bot 覆盖差异 · ${label || key}`),
+        h('div', { class: 'modal-subtitle' }, `参数 ${key} 在以下 Bot 上存在独立覆盖值，会优先于全局默认生效`))),
+    h('div', { class: 'modal-body' },
+      rows,
+      h('div', { class: 'hint', style: 'margin-top:10px' }, '点击「一键统一为全局默认」将清除上述单号覆盖，让全部 Bot 统一跟随全局基准。')),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'btn btn-ghost', onclick: close }, '关闭'),
+      h('button', {
+        class: 'btn btn-primary',
+        onclick: async () => {
+          const r = await api('/api/settings/unify', { method: 'POST', body: { key } }).catch(e => ({ ok: false, error: e.message }))
+          if (!r.ok) return toast(r.error || '统一失败', 'err')
+          toast('已清除单号差异，全部 Bot 统一跟随全局默认', 'ok')
+          await refreshOverridesSummary(typeof currentAccount !== 'undefined' ? currentAccount : '')
+          close()
+          if (typeof onDone === 'function') onDone()
+        },
+      }, '一键统一为全局默认')))
+  mask.append(modal)
+  mask.addEventListener('click', e => { if (e.target === mask) close() })
+  document.body.append(mask)
+  requestAnimationFrame(() => mask.classList.add('show'))
+}
+
+function renderScopeBadgeForKey(key, label = '', onAfterReset = null) {
+  if (!key) return null
+  if (isGlobalSettingKey(key)) {
+    return h('span', { class: 's-scope s-scope-global', title: '进程全局设置：对整个 Novabot 统一生效，不按 Bot 区分' }, '🌐 系统全局')
+  }
+  const acc = typeof currentAccount !== 'undefined' ? currentAccount : ''
+  if (acc) {
+    if (overridesSummaryCache.account_custom.has(key)) {
+      return h('button', {
+        type: 'button',
+        class: 's-scope s-scope-override',
+        title: '该项在当前 Bot 上有独立覆盖值，点击一键恢复跟随全局默认',
+        onclick: async (e) => {
+          e.stopPropagation()
+          await api(`/api/settings/reset?key=${encodeURIComponent(key)}&account_id=${encodeURIComponent(acc)}`, { method: 'POST' })
+          toast('已恢复跟随全局默认', 'ok')
+          await refreshOverridesSummary(acc)
+          if (typeof onAfterReset === 'function') onAfterReset()
+          else if (typeof go === 'function') go(current)
+        },
+      }, '📌 本号独立 · 恢复默认')
+    }
+    return h('span', { class: 's-scope s-scope-inherit', title: '当前继承全局默认基准；修改后仅对当前 Bot 生效' }, '🔗 跟随全局')
+  }
+  const diffs = overridesSummaryCache.by_key[key] || []
+  if (diffs.length) {
+    return h('button', {
+      type: 'button',
+      class: 's-scope s-scope-diff',
+      title: `有 ${diffs.length} 个 Bot 存在独立覆盖值，点击查看详情或一键统一`,
+      onclick: (e) => {
+        e.stopPropagation()
+        openKeyDiffModal(key, label, onAfterReset || (() => go(current)))
+      },
+    }, `⚠️ ${diffs.length} 号独立值`)
+  }
+  return h('span', { class: 's-scope s-scope-synced', title: '全部已启用 Bot 均一致跟随全局默认' }, '✓ 全员一致')
+}
+
+function segmentedTabs(items, activeId, onChange) {
+  return h('div', { class: 'seg-tabs', role: 'tablist' },
+    ...items.map(([id, label, badge]) => h('button', {
+      type: 'button',
+      role: 'tab',
+      class: 'seg-tab' + (activeId === id ? ' active' : ''),
+      onclick: () => { if (activeId !== id) onChange(id) },
+    }, label, badge != null && badge !== '' ? h('span', { class: 'seg-tab-badge' }, String(badge)) : null)))
+}
+
+function settingRow({ key = '', label, desc = '', control, unit = '', restart = false, onAfterReset = null, compact = false }) {
+  const row = h('div', { class: 's-row' + (compact ? ' s-row-compact' : '') },
+    h('div', { class: 's-row-info' },
+      h('div', { class: 's-row-title' },
+        label,
+        restart ? h('span', { class: 'tag warn' }, '⚠ 重启生效') : null,
+        key ? renderScopeBadgeForKey(key, label, onAfterReset) : null),
+      desc ? h('div', { class: 's-row-desc' }, desc) : null),
+    h('div', { class: 's-row-ctrl' },
+      control,
+      unit ? h('span', { class: 's-row-unit' }, unit) : null))
+  return row
+}
+
+function settingSwitchRow(key, label, desc, values, opts = {}) {
+  const on = values[key] === undefined ? Boolean(opts.def) : Boolean(values[key])
+  const sw = h('div', { class: 'switch' + (on ? ' on' : ''), role: 'switch', tabindex: '0' })
+  const toggle = async () => {
+    const nv = !sw.classList.contains('on')
+    sw.classList.toggle('on', nv)
+    const ok = await saveSettingUnified(key, nv, { values, onAfter: opts.onAfter })
+    if (!ok) sw.classList.toggle('on', !nv)
+  }
+  sw.addEventListener('click', toggle)
+  sw.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle() } })
+  return settingRow({ key, label, desc, control: sw, restart: opts.restart, onAfterReset: opts.onAfter })
+}
+
+function settingSelectRow(key, label, desc, options, values, opts = {}) {
+  const cur = String(values[key] ?? opts.def ?? '')
+  const sel = h('select', { class: 's-select' },
+    ...options.map(([v, txt]) => h('option', { value: v, selected: cur === String(v) || null }, txt)))
+  sel.addEventListener('change', () => saveSettingUnified(key, sel.value, { values, onAfter: opts.onAfter }))
+  return settingRow({ key, label, desc, control: sel, restart: opts.restart, onAfterReset: opts.onAfter })
+}
+
+function settingNumberRow(key, label, desc, values, opts = {}) {
+  const min = opts.min ?? 0
+  const max = opts.max ?? 99999
+  const step = opts.step ?? 1
+  const val = values[key] ?? opts.def ?? 0
+  const inp = h('input', { type: 'number', class: 's-num', min, max, step, value: String(val) })
+  inp.addEventListener('change', () => {
+    const n = Number(inp.value)
+    if (!Number.isFinite(n)) return toast('请输入有效数字', 'err')
+    const clamped = Math.max(min, Math.min(max, n))
+    inp.value = String(clamped)
+    saveSettingUnified(key, clamped, { values, onAfter: opts.onAfter })
+  })
+  return settingRow({ key, label, desc, control: inp, unit: opts.unit || '', restart: opts.restart, onAfterReset: opts.onAfter })
+}
+
+function settingTextRow(key, label, desc, values, opts = {}) {
+  const masked = opts.secret && values[key] === '••••••'
+  const inp = h('input', {
+    type: opts.secret ? 'password' : 'text',
+    class: 'wide s-text',
+    value: masked ? '' : String(values[key] ?? opts.def ?? ''),
+    placeholder: masked ? '已设置，留空不改' : (opts.placeholder || ''),
+  })
+  inp.addEventListener('change', () => {
+    if (opts.secret && !inp.value.trim() && masked) return
+    saveSettingUnified(key, inp.value.trim(), { values, onAfter: opts.onAfter })
+  })
+  return settingRow({ key, label, desc, control: inp, restart: opts.restart, onAfterReset: opts.onAfter })
+}
+
+async function openSectionSyncModal(groups, label) {
+  const acc = typeof currentAccount !== 'undefined' ? currentAccount : ''
+  if (!acc) return toast('当前在「全部 Bot」视图下，开启顶部「修改同步全部 Bot」即可直接统一生效', '')
+  const meta = await api('/api/settings/syncable?account_id=' + encodeURIComponent(acc)).catch(() => ({ targets: [] }))
+  const targets = meta.targets || []
+  if (!targets.length) return toast('没有其他已启用的 Bot 可同步', '')
+  const selected = new Set(targets.map(t => t.id))
+  const mask = h('div', { class: 'modal-mask' })
+  const list = h('div', { class: 'wb-list' })
+  for (const t of targets) {
+    const cb = h('input', { type: 'checkbox' })
+    cb.checked = true
+    cb.addEventListener('change', () => { if (cb.checked) selected.add(t.id); else selected.delete(t.id) })
+    list.append(h('label', { class: 'wb-row', style: 'cursor:pointer' },
+      h('div', { style: 'display:flex;align-items:center;gap:10px' }, cb, h('span', { class: 'wb-row-title' }, t.name || t.id)),
+      h('span', { class: 'mono-id' }, t.id)))
+  }
+  const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+  const modal = h('div', { class: 'modal', style: 'width:min(480px,92vw)' },
+    h('div', { class: 'modal-head' },
+      h('div', {},
+        h('div', { class: 'modal-title' }, `同步「${label}」到其他 Bot`),
+        h('div', { class: 'modal-subtitle' }, '仅复制当前分区规则，绝不覆盖各 Bot 的 QQ、端口、凭据和人格卡'))),
+    h('div', { class: 'modal-body' }, list),
+    h('div', { class: 'modal-foot' },
+      h('button', { class: 'btn btn-ghost', onclick: close }, '取消'),
+      h('button', {
+        class: 'btn btn-primary',
+        onclick: async () => {
+          const ids = [...selected]
+          if (!ids.length) return toast('请至少选择一个目标 Bot', 'err')
+          const r = await api('/api/settings/sync', {
+            method: 'POST',
+            body: { account_id: acc, groups, targets: ids },
+          }).catch(e => ({ ok: false, error: e.message }))
+          if (!r.ok) return toast(r.error || '同步失败', 'err')
+          toast(`已同步 ${r.key_count || 0} 项设置到 ${ids.length} 个 Bot`, 'ok')
+          await refreshOverridesSummary(acc)
+          close()
+        },
+      }, '确认同步')))
+  mask.append(modal)
+  mask.addEventListener('click', e => { if (e.target === mask) close() })
+  document.body.append(mask)
+  requestAnimationFrame(() => mask.classList.add('show'))
+}
+
+function sectionSyncButton(groups, label) {
+  const acc = typeof currentAccount !== 'undefined' ? currentAccount : ''
+  if (!acc) return null
+  return h('button', {
+    type: 'button',
+    class: 'btn btn-ghost btn-sm',
+    title: `把当前 Bot 的「${label}」配置复制到其他 Bot`,
+    onclick: () => openSectionSyncModal(groups, label),
+  }, icon('sync'), ` 同步「${label}」到其他 Bot`)
 }
 

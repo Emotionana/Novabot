@@ -189,10 +189,34 @@ class Amygdala:
 句子：
 %s"""
 
+    def _setting(self, key: str, default):
+        if self.settings is None:
+            return default
+        try:
+            v = self.settings.get(key)
+            return default if v is None else v
+        except Exception:  # noqa: BLE001
+            return default
+
+    def _rule_threshold(self) -> float:
+        return float(self._setting("memory.emotion_rule_threshold", 0.6))
+
+    def _batch_size(self) -> int:
+        return max(1, int(self._setting("memory.emotion_batch", 20)))
+
+    def _window_days(self) -> int:
+        return max(1, int(self._setting("memory.emotion_window_days", 30)))
+
     async def model_judge(self, llm, texts: list[str]) -> list[Judgment]:
-        """调模型批量判。一次最多 20 条。"""
+        """调模型批量判，按 memory.emotion_batch 分批。"""
         if not texts:
             return []
+        batch_n = self._batch_size()
+        if len(texts) > batch_n:
+            merged: list[Judgment] = []
+            for start in range(0, len(texts), batch_n):
+                merged.extend(await self.model_judge(llm, texts[start : start + batch_n]))
+            return merged
 
         numbered = "\n".join(f"{i}. {t[:100]}" for i, t in enumerate(texts))
         prompt = self.JUDGE_PROMPT % numbered
@@ -258,6 +282,28 @@ class Amygdala:
     # 落库
     # ==================================================================
 
+    def record_model(
+        self, ep_id: int, qq: str, chat_id: str, data: dict,
+    ) -> Judgment | None:
+        """模型给出的最终情绪判断；规则只作为参考，模型为主。"""
+        if not ep_id:
+            return None
+        emotion = str(data.get("emotion") or "").strip().lower()
+        if emotion not in {"joy", "anger", "sadness", "fear", "surprise", "disgust", "neutral"}:
+            return None
+        try:
+            valence = max(-1.0, min(1.0, float(data.get("valence", 0.0))))
+            arousal = max(0.0, min(1.0, float(data.get("arousal", 0.4))))
+        except (TypeError, ValueError):
+            return None
+        j = Judgment(
+            emotion=emotion, valence=valence, arousal=arousal,
+            confidence=max(0.5, min(1.0, float(data.get("confidence", 0.8) or 0.8))),
+            source="model",
+        )
+        self._save(ep_id, qq, chat_id, j)
+        return j
+
     def judge_episode(self, ep: Episode) -> Judgment:
         """判一条 episode（只走规则，同步）。"""
         j = self.rule_judge(ep.text or "")
@@ -303,8 +349,49 @@ class Amygdala:
     # 画像与基线
     # ==================================================================
 
-    def baseline(self, qq: str, days: int = 30) -> tuple[float, float, int]:
+    def current_affect(
+        self, qq: str, account_id: str = "", chat_id: str = "",
+        *, days: int = 7, limit: int = 20,
+    ) -> dict:
+        """当前对象的情绪均值；用于事实召回打分，不替代模型判断。"""
+        where = ["e.sender_qq = ?", "e.created_at > ?"]
+        params: list = [qq, time.time() - days * 86400]
+        if account_id:
+            where.append("ep.account_id = ?")
+            params.append(account_id)
+        if chat_id:
+            where.append("ep.chat_id = ?")
+            params.append(chat_id)
+        params.append(max(1, min(100, int(limit))))
+        rows = self.db.query(
+            "SELECT e.valence, e.arousal, e.confidence, e.created_at "
+            "FROM emotions e JOIN episodes ep ON ep.id = e.episode_id "
+            f"WHERE {' AND '.join(where)} ORDER BY e.created_at DESC LIMIT ?",
+            params,
+        )
+        if not rows:
+            return {"valence": 0.0, "arousal": 0.3, "mood": "neutral", "samples": 0}
+        now = time.time()
+        total_w = 0.0
+        valence = 0.0
+        arousal = 0.0
+        for row in rows:
+            age_h = max(0.0, (now - float(row["created_at"] or now)) / 3600)
+            weight = max(0.15, float(row["confidence"] or 0.5)) * (0.5 ** (age_h / 72))
+            total_w += weight
+            valence += float(row["valence"] or 0) * weight
+            arousal += float(row["arousal"] or 0.3) * weight
+        valence = max(-1.0, min(1.0, valence / total_w if total_w else 0.0))
+        arousal = max(0.0, min(1.0, arousal / total_w if total_w else 0.3))
+        mood = "good" if valence > 0.15 else ("bad" if valence < -0.15 else "neutral")
+        return {
+            "valence": round(valence, 3), "arousal": round(arousal, 3),
+            "mood": mood, "samples": len(rows),
+        }
+
+    def baseline(self, qq: str, days: int | None = None) -> tuple[float, float, int]:
         """这个人的情绪常态：(平均 valence, 平均 arousal, 样本数)。"""
+        days = self._window_days() if days is None else days
         row = self.db.query_one(
             """
             SELECT AVG(valence) AS v, AVG(arousal) AS a, COUNT(*) AS n
@@ -317,8 +404,9 @@ class Amygdala:
             return 0.0, 0.3, 0
         return row["v"] or 0.0, row["a"] or 0.3, row["n"]
 
-    def update_baseline(self, qq: str, days: int = 30) -> None:
+    def update_baseline(self, qq: str, days: int | None = None) -> None:
         """更新基线表。每天跑一次。"""
+        days = self._window_days() if days is None else days
         v, a, n = self.baseline(qq, days)
         if n < 10:
             return
@@ -327,6 +415,27 @@ class Amygdala:
             "VALUES (?,?,?,?,?)",
             [qq, v, a, n, time.time()],
         )
+
+    def update_all_baselines(self, days: int | None = None) -> int:
+        """批量更新所有近期有情绪记录联系人的情绪基线。"""
+        days = self._window_days() if days is None else days
+        cutoff = time.time() - days * 86400
+        rows = self.db.query(
+            "SELECT sender_qq, AVG(valence) AS v, AVG(arousal) AS a, COUNT(*) AS n "
+            "FROM emotions WHERE created_at > ? AND sender_qq IS NOT NULL AND sender_qq != '' "
+            "GROUP BY sender_qq HAVING COUNT(*) >= 10",
+            [cutoff],
+        )
+        now = time.time()
+        count = 0
+        for row in rows:
+            self.db.execute(
+                "INSERT OR REPLACE INTO emotion_baseline (sender_qq, avg_valence, avg_arousal, sample_count, updated_at) "
+                "VALUES (?,?,?,?,?)",
+                [row["sender_qq"], float(row["v"] or 0.0), float(row["a"] or 0.3), int(row["n"] or 0), now],
+            )
+            count += 1
+        return count
 
     def mood_shift(self, qq: str, days: int = 7) -> float:
         """跟基线比偏了多少。-1 到 1，负=比平时差。"""
@@ -345,8 +454,9 @@ class Amygdala:
             return 0.0
         return max(-1.0, min(1.0, recent["v"] - base_v))
 
-    def profile(self, qq: str, days: int = 30) -> dict:
+    def profile(self, qq: str, days: int | None = None) -> dict:
         """情绪画像。"""
+        days = self._window_days() if days is None else days
         rows = self.db.query(
             """
             SELECT emotion, COUNT(*) AS n FROM emotions

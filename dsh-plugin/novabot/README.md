@@ -63,7 +63,7 @@
 
 - 不再只镜像消息：通过 `agent.followup` 在 DSH 会话里跑真实回合
 - 使用 DSH 自带工具（文件读写/删除等），DSH 界面能看到真实对话和工具调用
-- workspaceRoot 默认 ~/Novabot/workspaces、sharedWorkspace=false，每个 bot 独立工作区
+- workspaceRoot 默认 D:/Novabot/workspaces、sharedWorkspace=false，每个 bot 独立工作区
 - agentTimeoutMs 默认 300000，给工具审批留时间
 - 失败才回退到直连 llm.stream
 

@@ -16,81 +16,24 @@ from app.settings import all_params
 
 APP_DIR = pathlib.Path(__file__).resolve().parent.parent / "app"
 
-# 读参数的两种写法都要认：
-#   settings.get("xxx")
-#   _setting(settings, "xxx", default)
+# 读参数的常见写法都要认：
+#   settings.get("a.b") / st.get("a.b") / _setting(..., "a.b", ...) / _val("a.b", ...)
 PATTERNS = (
-    re.compile(r'settings\.get\(\s*["\']([\w.]+)["\']'),
-    re.compile(r'_setting\(\s*[^,]+,\s*["\']([\w.]+)["\']'),
+    re.compile(r'(?:settings|st|auth_settings|acc_st)\.get\(\s*["\']([\w]+\.[\w.]+)["\']'),
+    re.compile(r'(?:_setting|_val|_on)\(\s*(?:[^,]+,\s*)?["\']([\w]+\.[\w.]+)["\']'),
 )
 
 # 还没接线的参数。每接上一个就删一行；不接也行，但别再加新的。
 KNOWN_UNWIRED = {
-    "debug.decision_log",
-    "debug.log_retention_days",
-    "debug.memory_log",
-    "debug.token_log",
-    "gateway.heartbeat_sec",
     "gateway.msg_buffer",
     "gateway.onebot_token",
     "gateway.onebot_url",
     "gateway.platform",
-    "gateway.reconnect_sec",
-    "llm.cheap",
-    "llm.history_chars",
-    "llm.top_p",
-    "memory.emotion_batch",
-    "memory.emotion_enabled",
-    "memory.emotion_rule_threshold",
-    "memory.emotion_window_days",
-    "memory.enabled",
-    "memory.episode_retention_days",
-    "memory.fact_retention_days",
-    "memory.facts_limit",
-    "memory.graph_enabled",
-    "memory.profile_chars",
-    "memory.prune_enabled",
-    "memory.recall_chars",
-    "memory.recent_count",
-    "memory.recent_days",
-    "memory.vector_enabled",
-    "memory.vector_sim_threshold",
-    "memory.walk_decay",
-    "memory.walk_depth",
-    "memory.walk_min_weight",
-    "output.clean_markdown",
-    "output.filter_words",
-    "output.sticker_enabled",
-    "output.typing_delay",
-    "persona.switch_cooldown",
     "reply.min_gap_sec",
     "reply.max_per_min",
     "reply.owner_max_per_min",
     "security.danger_confirm",
-    "security.group_whitelist",
-    "security.panel_password",
-    "security.panel_remote",
-    "security.private_whitelist",
-    "security.rate_limit",
-    "server.host",
-    "server.log_level",
-    "server.port",
-    "server.timezone",
     "tools.danger_confirm",
-    "tools.enabled",
-    "tools.enabled_list",
-    "tools.lazy_select",
-    "tools.max_per_call",
-    "tools.timeout_sec",
-    "voice.allow_fallback",
-    "voice.default_engine",
-    "voice.enabled",
-    "voice.fallback_engine",
-    "voice.log_enabled",
-    "voice.max_chars",
-    "voice.min_chars",
-    "voice.sticky_on_emotion",
-    "voice.trigger_mode",
 }
 
 
@@ -118,3 +61,62 @@ def test_read_keys_are_registered():
     """代码里读的 key 必须已注册，否则 Settings.get 会抛 KeyError。"""
     unknown = sorted(_read_keys() - set(all_params()))
     assert not unknown, f"代码读了没注册的参数，运行时会 KeyError：{unknown}"
+
+
+def test_newly_wired_params_take_effect(db, mem, settings):
+    """抽验本轮新接线的关键参数确实在运行时生效。"""
+    import asyncio
+
+    from app.adapters.llm.base import Capabilities, Reply
+    from app.core.pipeline import Pipeline
+    from app.models import Fact
+    from app.tools import ToolContext, tool_specs
+    from tests.helpers import private_msg
+
+    # 1. memory.vector_sim_threshold
+    settings.set("memory.vector_sim_threshold", 0.95)
+    mem.graph.vector_link("a1", "fact", "f1", "f2", 0.90)
+    assert db.scalar("SELECT COUNT(*) FROM edges", default=0) == 0
+    mem.graph.vector_link("a1", "fact", "f1", "f2", 0.96)
+    assert db.scalar("SELECT COUNT(*) FROM edges", default=0) == 1
+
+    # 2. memory.facts_limit
+    for i in range(6):
+        mem.cortex.write_fact(
+            Fact(account_id="a1", subject_id="20001", predicate=f"p{i}", object=f"v{i}", text=f"事实{i}", confidence=0.9)
+        )
+    settings.set("memory.facts_limit", 2)
+    ctx_small = mem.recaller.build_context(account_id="a1", chat_id="private:20001", sender_qq="20001", text="你好")
+    assert len(ctx_small.facts) <= 2
+
+    # 3. tools.lazy_select
+    settings.set("tools.enabled", True)
+    settings.set("tools.lazy_select", True)
+    tctx = ToolContext(db=db, account_id="a1", chat_id="private:20001", person_qq="20001", is_owner=True)
+    specs_note = tool_specs(tctx, settings, query="帮我记一下笔记")
+    names_note = {s["function"]["name"] for s in specs_note}
+    assert "add_note" in names_note and "send_file" not in names_note
+
+    # 4. llm.top_p & debug.token_log
+    class CapLLM:
+        name = "cap"
+
+        def __init__(self):
+            self.seen_top_p = None
+
+        def capabilities(self):
+            return Capabilities(tools=False)
+
+        async def chat(self, **kw):
+            self.seen_top_p = kw.get("top_p")
+            return Reply(text="ok")
+
+    settings.set("llm.top_p", 0.75)
+    settings.set("debug.token_log", False)
+    settings.set("reply.cooldown_sec", 0)
+    llm = CapLLM()
+    pipe = Pipeline(settings=settings, memory=mem, llm=llm, owner_qq="10001")
+    before_calls = len(pipe.meter._records)
+    asyncio.run(pipe.handle(private_msg("测试")))
+    assert llm.seen_top_p == 0.75
+    assert len(pipe.meter._records) == before_calls

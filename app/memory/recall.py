@@ -28,11 +28,10 @@ log = logging.getLogger(__name__)
 
 INTENT_PATTERNS = {
     "profile": r"(他是谁|什么人|什么性格|怎么样的人|怎么应付|这个人)",
-    "recent": r"(最近|这几天|今天|刚才|现在在|这几天)",
+    "recent": r"(最近|近来|近况|近日|这几天|这两天|这阵子|这段时间|今天|刚才|现在在|目前)",
     "episode": r"(上次|之前|以前|那次|说过|提过|聊过)",
     "promise": r"(答应|说好|约好|承诺|保证|约定)",
     "relation": r"(跟谁|和谁|什么关系|认识|认识吗)",
-    "self": r"(你|你自己|你怎么想|你喜欢|你觉得)",
     "history": r"(以前|过去|变过|改过|原来)",
 }
 
@@ -94,7 +93,7 @@ class Explanation:
 class Recall:
     def __init__(
         self, db: Database, hippo, cortex, graph=None, amygdala=None,
-        settings=None, profiles=None,
+        settings=None, profiles=None, vectors=None,
     ):
         self.db = db
         self.hippo = hippo
@@ -103,6 +102,7 @@ class Recall:
         self.amygdala = amygdala
         self.settings = settings
         self.profiles = profiles
+        self.vectors = vectors
         self._cfg = None
 
     @property
@@ -113,9 +113,36 @@ class Recall:
             self._cfg = config.get().memory
         return self._cfg
 
+    def _settings_for(self, account_id: str = ""):
+        if account_id:
+            from ..settings import Settings
+
+            return Settings(self.db, account_id=account_id)
+        return self.settings
+
+    def _setting(self, key: str, default, account_id: str = ""):
+        st = self._settings_for(account_id)
+        if st is None:
+            return default
+        try:
+            v = st.get(key)
+            return default if v is None else v
+        except Exception:  # noqa: BLE001
+            return default
+
     # ==================================================================
     # 主入口
     # ==================================================================
+
+    @staticmethod
+    def _fact_allowed(fact, allowed_chat_ids, allow_unknown_facts: bool, sender_qq: str) -> bool:
+        if allowed_chat_ids is None:
+            return True
+        source = str(getattr(fact, "source_chat", "") or "")
+        return source in allowed_chat_ids or bool(
+            allow_unknown_facts and not source
+            and str(getattr(fact, "subject_id", "")) == str(sender_qq)
+        )
 
     def build_context(
         self,
@@ -124,17 +151,24 @@ class Recall:
         chat_id: str,
         sender_qq: str,
         text: str = "",
+        routes: set[str] | None = None,
         max_chars: int | None = None,
         mood: str | None = None,
+        valence: float | None = None,
+        arousal: float | None = None,
         exclude_id: int | None = None,
         allowed_chat_ids: set[str] | None = None,
         profile_detail: bool = True,
         allow_related: bool = True,
         allow_unknown_facts: bool = False,
+        vector_hits: list[dict] | None = None,
     ) -> Context:
         """拼一段给模型的记忆上下文。"""
-        max_chars = max_chars or self.cfg.recall_chars
-        routes = classify_intent(text)
+        max_chars = max_chars or int(self._setting("memory.recall_chars", self.cfg.recall_chars, account_id) or self.cfg.recall_chars)
+        facts_limit = max(1, int(self._setting("memory.facts_limit", self.cfg.facts_limit or 6, account_id) or 6))
+        recent_days = max(1, int(self._setting("memory.recent_days", self.cfg.recent_days or 7, account_id) or 7))
+        recent_count = max(1, int(self._setting("memory.recent_count", 5, account_id) or 5))
+        routes = set(routes) if routes is not None else classify_intent(text)
         ctx = Context(routes=routes)
 
         # 一级：人物画像（永远第一）
@@ -142,32 +176,91 @@ class Recall:
         if profile:
             ctx.parts.append(("profile", profile))
 
+        # 新皮层：事实优先，不再等剩余预算；只取当前发送者最相关的几条。
+        if sender_qq:
+            facts = self.cortex.recall(
+                sender_qq, account_id,
+                limit=facts_limit,
+                mood=mood,
+                valence=valence,
+                arousal=arousal,
+                min_confidence=0.5,
+            )
+            facts = [
+                f for f in facts
+                if self._fact_allowed(f, allowed_chat_ids, allow_unknown_facts, sender_qq)
+            ]
+            # 向量召回补一些关键词没捞到的事实（只保留当前发送者）。
+            fact_hits = None
+            if vector_hits is not None:
+                fact_hits = [h for h in vector_hits if h.get("kind") == "fact"]
+            elif self.vectors is not None and text and self.vectors.enabled():
+                fact_hits = self.vectors.search(account_id, text, kinds=("fact",), limit=8)
+            if fact_hits is not None:
+                seen = {f.id for f in facts}
+                for hit in fact_hits:
+                    try:
+                        extra = self.cortex.get_fact(int(hit["ref_id"]))
+                    except Exception:  # noqa: BLE001
+                        extra = None
+                    if extra is None or extra.gone or extra.subject_id != sender_qq:
+                        continue
+                    if not self._fact_allowed(extra, allowed_chat_ids, allow_unknown_facts, sender_qq):
+                        continue
+                    if extra.id in seen:
+                        continue
+                    facts.append(extra)
+                    seen.add(extra.id)
+                    if len(facts) >= facts_limit:
+                        break
+            ctx.facts = facts
+            if facts:
+                line = "· 记得：" + "；".join(f.text[:30] for f in facts[:facts_limit])
+                ctx.parts.append(("fact", line))
+
+        # 新皮层摘要：当前聊天最近的蒸馏结果。
+        if chat_id:
+            try:
+                gists = self.cortex.gists_of(
+                    chat_id=chat_id, account_id=account_id, limit=2,
+                )
+            except Exception:  # noqa: BLE001
+                gists = []
+            if allowed_chat_ids is not None:
+                gists = [g for g in gists if (g.get("chat_id") or "") in allowed_chat_ids]
+            gist_hits = None
+            if vector_hits is not None:
+                gist_hits = [h for h in vector_hits if h.get("kind") == "gist"]
+            elif self.vectors is not None and text and self.vectors.enabled():
+                gist_hits = self.vectors.search(account_id, text, kinds=("gist",), limit=6)
+            if gist_hits is not None:
+                seen = {str(g.get("id")) for g in gists}
+                for hit in gist_hits:
+                    if hit["ref_id"] in seen:
+                        continue
+                    row = self.db.query_one(
+                        "SELECT * FROM gists WHERE id=? AND account_id=? AND gone=0",
+                        [int(hit["ref_id"]), account_id],
+                    )
+                    if row is None or (allowed_chat_ids is not None and (row["chat_id"] or "") not in allowed_chat_ids):
+                        continue
+                    gists.append(dict(row))
+                    seen.add(hit["ref_id"])
+                    if len(gists) >= 4:
+                        break
+            texts = [str(g.get("text") or "").strip()[:50] for g in gists]
+            texts = [x for x in texts if x]
+            if texts:
+                ctx.parts.append(("gist", "· 最近：" + "；".join(texts[:2])))
+
         # 二级：最近的话
         if "recent" in routes or "episode" in routes:
             recent = self._recent_line(
-                sender_qq, account_id, days=self.cfg.recent_days, exclude_id=exclude_id,
-                chat_id=chat_id,
+                sender_qq, account_id, days=recent_days, limit=recent_count,
+                exclude_id=exclude_id, chat_id=chat_id,
             )
             if recent:
                 ctx.parts.append(("recent", recent))
-
-        # 三级：事实（预算够才带）
-        used = self._used_chars(ctx.parts)
-        if used < max_chars * 0.6:
-            facts = self.cortex.recall(
-                sender_qq, account_id, limit=self.cfg.facts_limit, mood=mood
-            )
-            if allowed_chat_ids is not None:
-                facts = [
-                    f for f in facts
-                    if (getattr(f, "source_chat", "") or "") in allowed_chat_ids
-                    or (allow_unknown_facts and not getattr(f, "source_chat", "")
-                        and getattr(f, "subject_id", "") == sender_qq)
-                ]
-            ctx.facts = facts
-            if facts:
-                line = "· 记得：" + "；".join(f.text[:30] for f in facts[:5])
-                ctx.parts.append(("fact", line))
 
         # 三级半：变化史
         if "history" in routes and allowed_chat_ids is None:
@@ -191,13 +284,23 @@ class Recall:
     # 各级拼装
     # ==================================================================
 
+    async def abuild_context(self, **kwargs) -> Context:
+        """异步版本：先算查询向量，再走同步拼装。"""
+        hits = None
+        account_id = str(kwargs.get("account_id") or "")
+        text = str(kwargs.get("text") or "")
+        if self.vectors is not None and text and self.vectors.enabled():
+            try:
+                hits = await self.vectors.asearch(account_id, text, limit=10)
+            except Exception:  # noqa: BLE001
+                hits = None
+        return self.build_context(**kwargs, vector_hits=hits)
+
     def _profile_line(self, qq: str, account_id: str, *, detail: bool = True) -> str:
         """一级：人名 + 关键特征，一行。有画像就用画像。"""
         if self.profiles is not None:
             try:
-                budget = 200
-                if self.settings is not None:
-                    budget = int(self.settings.get("memory.profile_chars") or 200)
+                budget = int(self._setting("memory.profile_chars", 200, account_id) or 200)
                 rich = self.profiles.format_for_prompt(qq, account_id, budget=budget)
                 if rich:
                     return rich
@@ -278,7 +381,12 @@ class Recall:
         if node is None:
             return ""
 
-        results = self.graph.walk(node.id, depth=2, limit=limit + 1)
+        depth = max(1, int(self._setting("memory.walk_depth", 2, account_id) or 2))
+        decay = float(self._setting("memory.walk_decay", 0.6, account_id) or 0.6)
+        min_w = float(self._setting("memory.walk_min_weight", 0.15, account_id) or 0.15)
+        results = self.graph.walk(
+            node.id, depth=depth, decay=decay, min_weight=min_w, limit=limit + 1
+        )
         labels = []
         for r in results:
             if r.via in ("said", "mentioned", "replied_to"):

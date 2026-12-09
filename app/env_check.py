@@ -1,0 +1,493 @@
+"""新设备环境自检、自动补装与安装状态汇总。
+
+供 Web 帮助中心 (/api/help/*)、CLI 脚本 (scripts/setup_env.py) 与 AI 自动安装共用。
+只允许安装白名单内的受控依赖，绝不执行任意外部命令。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib.util
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+TSINGHUA_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
+
+CORE_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("fastapi", "fastapi"),
+    ("uvicorn", "uvicorn"),
+    ("httpx", "httpx"),
+    ("websockets", "websockets"),
+    ("PIL", "Pillow"),
+    ("numpy", "numpy"),
+    ("soundfile", "soundfile"),
+    ("pypdf", "pypdf"),
+    ("docx", "python-docx"),
+    ("segno", "segno"),
+    ("multipart", "python-multipart"),
+)
+
+OPTIONAL_MODULES: tuple[tuple[str, str, str, str], ...] = (
+    ("webview", "pywebview", "桌面窗口 (WebView2)", "desktop"),
+    ("sounddevice", "sounddevice", "直播本机/虚拟声卡音频", "live_extras"),
+    ("imageio_ffmpeg", "imageio-ffmpeg", "内置便携 ffmpeg", "live_extras"),
+)
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+_INSTALL_JOB: dict[str, Any] = {
+    "status": "idle",  # idle | running | done | error
+    "targets": [],
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "logs": [],
+    "results": {},
+    "error": "",
+}
+
+
+def _has_module(mod: str) -> bool:
+    try:
+        return importlib.util.find_spec(mod) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _which_tool(name: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    py_dir = Path(sys.executable).parent
+    for cand in (name, f"{name}.exe"):
+        p = py_dir / cand
+        if p.is_file():
+            return str(p)
+    return ""
+
+
+def _find_ffmpeg() -> str:
+    direct = _which_tool("ffmpeg")
+    if direct:
+        return direct
+    if _has_module("imageio_ffmpeg"):
+        try:
+            import imageio_ffmpeg  # type: ignore[import-not-found]
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return str(exe)
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
+
+
+def _in_venv() -> bool:
+    return getattr(sys, "base_prefix", sys.prefix) != sys.prefix
+
+
+def inspect_environment(db=None, account_id: str = "") -> dict[str, Any]:
+    """检查当前设备的运行环境、依赖与新手引导完成度。"""
+    py_ver = sys.version_info
+    py_ok = py_ver >= (3, 11)
+    venv_ok = _in_venv() or (ROOT / ".venv").is_dir()
+
+    missing_core = [pkg for mod, pkg in CORE_PACKAGES if not _has_module(mod)]
+    has_tzdata = True if os.name != "nt" else _has_module("tzdata")
+    if not has_tzdata:
+        missing_core.append("tzdata")
+
+    has_webview = _has_module("webview")
+    ffmpeg_path = _find_ffmpeg()
+    ytdlp_path = _which_tool("yt-dlp")
+    has_live = _has_module("sounddevice") and bool(ffmpeg_path)
+    has_local_toml = (ROOT / "config" / "local.toml").is_file()
+    has_default_toml = (ROOT / "config" / "default.toml").is_file()
+    has_winget = bool(shutil.which("winget")) if os.name == "nt" else False
+
+    items: list[dict[str, Any]] = [
+        {
+            "id": "python",
+            "name": "Python 3.11+ 运行时",
+            "required": True,
+            "status": "ok" if py_ok else "missing",
+            "detail": f"Python {py_ver.major}.{py_ver.minor}.{py_ver.micro} ({sys.executable})",
+            "installable": False,
+            "install_target": "",
+            "hint": "" if py_ok else "请安装 Python 3.11+（Windows 可运行 winget install Python.Python.3.12）",
+        },
+        {
+            "id": "venv",
+            "name": "独立虚拟环境 (.venv)",
+            "required": False,
+            "status": "ok" if venv_ok else "warn",
+            "detail": str(Path(sys.prefix)) if _in_venv() else "当前使用系统 Python（建议用 .venv 隔离依赖）",
+            "installable": False,
+            "install_target": "",
+            "hint": "运行启动脚本或 python -m venv .venv 自动创建",
+        },
+        {
+            "id": "core",
+            "name": "Novabot 核心依赖包",
+            "required": True,
+            "status": "ok" if not missing_core else "missing",
+            "detail": "全部 11 项核心依赖已就绪" if not missing_core else f"缺少：{', '.join(missing_core)}",
+            "installable": bool(missing_core),
+            "install_target": "core",
+            "hint": "一键执行 pip install -e .（自动带国内镜像回退）",
+        },
+        {
+            "id": "desktop",
+            "name": "桌面窗口支持 (pywebview)",
+            "required": False,
+            "status": "ok" if has_webview else "warn",
+            "detail": "已安装，支持独立桌面窗口" if has_webview else "未安装，仍可通过浏览器访问 http://127.0.0.1:19100",
+            "installable": not has_webview,
+            "install_target": "desktop",
+            "hint": "pip install pywebview",
+        },
+        {
+            "id": "local_toml",
+            "name": "本地配置文件 (config/local.toml)",
+            "required": False,
+            "status": "ok" if has_local_toml else "warn",
+            "detail": "已存在 config/local.toml" if has_local_toml else "尚未生成（当前沿用 default.toml 默认预设）",
+            "installable": (not has_local_toml) and has_default_toml,
+            "install_target": "local_toml",
+            "hint": "从 config/default.toml 复制一份作为本地配置",
+        },
+        {
+            "id": "ffmpeg",
+            "name": "音视频处理工具 (ffmpeg)",
+            "required": False,
+            "status": "ok" if ffmpeg_path else "warn",
+            "detail": ffmpeg_path if ffmpeg_path else "未检测到（影响视频看图抽帧、本地语音转写与直播推流）",
+            "installable": not ffmpeg_path,
+            "install_target": "ffmpeg",
+            "hint": "优先安装便携 imageio-ffmpeg（免配置 PATH），或使用 winget install Gyan.FFmpeg",
+        },
+        {
+            "id": "ytdlp",
+            "name": "视频资源下载工具 (yt-dlp)",
+            "required": False,
+            "status": "ok" if ytdlp_path else "warn",
+            "detail": ytdlp_path if ytdlp_path else "未安装（仅影响 B 站/油管等视频站直接下载，直链图片与文件不受影响）",
+            "installable": not ytdlp_path,
+            "install_target": "media_ytdlp",
+            "hint": "pip install yt-dlp",
+        },
+        {
+            "id": "live_extras",
+            "name": "B 站直播音频扩展 (sounddevice + ffmpeg)",
+            "required": False,
+            "status": "ok" if has_live else "warn",
+            "detail": "已就绪" if has_live else "按需安装（仅在开启 B 站直播虚拟声卡/独立推流时需要）",
+            "installable": not has_live,
+            "install_target": "live_extras",
+            "hint": "pip install sounddevice imageio-ffmpeg",
+        },
+    ]
+
+    # 若提供 db，补充应用层新手配置检查清单
+    checklist = _build_onboarding_checklist(db, account_id, core_ready=(py_ok and not missing_core))
+
+    req_items = [x for x in items if x["required"]]
+    opt_items = [x for x in items if not x["required"]]
+    return {
+        "ok": True,
+        "os": platform.system(),
+        "os_release": platform.release(),
+        "python": f"{py_ver.major}.{py_ver.minor}.{py_ver.micro}",
+        "root": str(ROOT),
+        "has_winget": has_winget,
+        "ready": all(x["status"] == "ok" for x in req_items),
+        "summary": {
+            "required_ok": sum(1 for x in req_items if x["status"] == "ok"),
+            "required_total": len(req_items),
+            "optional_ok": sum(1 for x in opt_items if x["status"] == "ok"),
+            "optional_total": len(opt_items),
+        },
+        "items": items,
+        "checklist": checklist,
+    }
+
+
+def _build_onboarding_checklist(db, account_id: str, *, core_ready: bool) -> list[dict[str, Any]]:
+    owner_ok = False
+    model_ok = False
+    account_ok = False
+    persona_ok = False
+    dry_run = True
+
+    if db is not None:
+        with contextlib.suppress(Exception):
+            from . import config
+            from .settings import Settings
+
+            st = Settings(db, account_id=account_id or "")
+            owner_ok = bool(str(st.get("security.owner_qq") or "").strip())
+            dry_run = bool(st.get("runtime.dry_run"))
+            agent_on = bool(st.get("llm.agent_enabled"))
+            agent_type = str(st.get("llm.agent_type") or "dsh").strip().lower()
+            agent_ep = str(st.get("llm.agent_endpoint") or "").strip()
+            cfg = config.get()
+            bridge_on = bool(st.get("llm.bridge_router_enabled"))
+            model_ok = bool(
+                (agent_on and (agent_ep or agent_type == "antigravity"))
+                or bridge_on
+                or str(st.get("llm.default") or cfg.llm.default or "").strip()
+            )
+            acc_row = db.query_one("SELECT COUNT(*) AS n FROM accounts WHERE id != 'default'")
+            account_ok = bool(acc_row and int(acc_row["n"] or 0) > 0)
+            p_row = db.query_one("SELECT COUNT(*) AS n FROM persona_cards")
+            persona_ok = bool(p_row and int(p_row["n"] or 0) > 0)
+
+    return [
+        {
+            "step": 1,
+            "id": "env",
+            "title": "运行环境与核心依赖就绪",
+            "done": core_ready,
+            "desc": "Python 3.11+、核心包与数据库自动初始化",
+            "action_label": "检查并补装" if not core_ready else "已就绪",
+            "page": "",
+            "sub_tab": "",
+        },
+        {
+            "step": 2,
+            "id": "owner",
+            "title": "设置主人 QQ 与安全边界",
+            "done": owner_ok,
+            "desc": "确定谁拥有最高权限、私聊与白名单边界",
+            "action_label": "去权限与审批",
+            "page": "permissions",
+            "sub_tab": "",
+        },
+        {
+            "step": 3,
+            "id": "model",
+            "title": "连接大模型底座（API / DSH / 反重力 / Ollama）",
+            "done": model_ok,
+            "desc": "配置聊天模型并点击连通性测试，确认能够正常回复",
+            "action_label": "去模型与联动",
+            "page": "platform",
+            "sub_tab": "",
+        },
+        {
+            "step": 4,
+            "id": "account",
+            "title": "添加 QQ 账号并连接 OneBot 协议端",
+            "done": account_ok,
+            "desc": "下载/启动 SnowLuma 或 NapCat，填入 WebSocket 地址与机器人 QQ",
+            "action_label": "去账号与扩展",
+            "page": "gateway",
+            "sub_tab": "",
+        },
+        {
+            "step": 5,
+            "id": "persona",
+            "title": "创建人格卡并关闭试运行开始对话",
+            "done": persona_ok and not dry_run,
+            "desc": "编写角色身份、说话风格与唤醒词；确认无误后在概览页关闭「试运行」",
+            "action_label": "去人格与生活",
+            "page": "persona",
+            "sub_tab": "",
+        },
+    ]
+
+
+def get_install_job() -> dict[str, Any]:
+    return dict(_INSTALL_JOB)
+
+
+def _run_cmd_sync(args: list[str], *, cwd: Path | None = None, timeout: int = 300) -> tuple[int, str]:
+    proc = subprocess.run(
+        args,
+        cwd=str(cwd or ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        creationflags=_NO_WINDOW,
+    )
+    return proc.returncode, (proc.stdout or "")[-2000:]
+
+
+def _pip_install_sync(packages: list[str], *, editable: bool = False, use_mirror: bool = False) -> tuple[bool, str]:
+    base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+    cmd = [*base, "-e", "."] if editable else [*base, *packages]
+    if use_mirror:
+        cmd += ["-i", TSINGHUA_MIRROR, "--trusted-host", "pypi.tuna.tsinghua.edu.cn"]
+    rc, out = _run_cmd_sync(cmd, timeout=420)
+    if rc == 0:
+        return True, out
+    if not use_mirror:
+        # 自动回退国内清华镜像，避免新设备网络直连 PyPI 超时失败
+        mirror_cmd = [*cmd, "-i", TSINGHUA_MIRROR, "--trusted-host", "pypi.tuna.tsinghua.edu.cn"]
+        rc2, out2 = _run_cmd_sync(mirror_cmd, timeout=420)
+        return rc2 == 0, out2
+    return False, out
+
+
+def install_targets_sync(targets: list[str], *, use_mirror: bool = False, log_cb=None) -> dict[str, Any]:
+    """同步执行白名单目标补装，供 CLI 与后台线程共用。"""
+    allowed = {"core", "desktop", "local_toml", "ffmpeg", "media_ytdlp", "live_extras"}
+    clean = [t for t in targets if t in allowed]
+    if not clean:
+        return {"ok": False, "error": "没有可安装的有效目标", "results": {}}
+
+    results: dict[str, dict[str, Any]] = {}
+
+    def emit(msg: str) -> None:
+        if callable(log_cb):
+            log_cb(msg)
+
+    for t in clean:
+        emit(f"[开始] 安装 {t} ...")
+        try:
+            if t == "local_toml":
+                src = ROOT / "config" / "default.toml"
+                dst = ROOT / "config" / "local.toml"
+                if dst.is_file():
+                    results[t] = {"ok": True, "message": "config/local.toml 已存在，保持原样"}
+                elif src.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    results[t] = {"ok": True, "message": "已从 default.toml 生成 config/local.toml"}
+                else:
+                    results[t] = {"ok": False, "error": "找不到 config/default.toml"}
+            elif t == "core":
+                ok, out = _pip_install_sync([], editable=True, use_mirror=use_mirror)
+                results[t] = {"ok": ok, "message": "核心依赖安装完成" if ok else out[-400:]}
+            elif t == "desktop":
+                ok, out = _pip_install_sync(["pywebview>=6.2"], use_mirror=use_mirror)
+                results[t] = {"ok": ok, "message": "pywebview 安装完成" if ok else out[-400:]}
+            elif t == "ffmpeg":
+                ok, out = _pip_install_sync(["imageio-ffmpeg>=0.5"], use_mirror=use_mirror)
+                results[t] = {"ok": ok, "message": "便携 ffmpeg (imageio-ffmpeg) 安装完成" if ok else out[-400:]}
+            elif t == "media_ytdlp":
+                ok, out = _pip_install_sync(["yt-dlp"], use_mirror=use_mirror)
+                results[t] = {"ok": ok, "message": "yt-dlp 安装完成" if ok else out[-400:]}
+            elif t == "live_extras":
+                ok, out = _pip_install_sync(["sounddevice>=0.5", "imageio-ffmpeg>=0.5"], use_mirror=use_mirror)
+                results[t] = {"ok": ok, "message": "直播音频扩展安装完成" if ok else out[-400:]}
+        except Exception as e:  # noqa: BLE001
+            results[t] = {"ok": False, "error": str(e)[:300]}
+        st_txt = "成功" if results[t].get("ok") else f"失败：{results[t].get('error') or results[t].get('message', '')}"
+        emit(f"[完成] {t}: {st_txt}")
+
+    all_ok = all(bool(v.get("ok")) for v in results.values())
+    return {"ok": all_ok, "results": results}
+
+
+def start_install_job(targets: list[str], *, use_mirror: bool = False) -> dict[str, Any]:
+    """在后台异步启动依赖补装任务（单实例互斥，不阻塞 Web 服务）。"""
+    if _INSTALL_JOB.get("status") == "running":
+        return {"ok": True, "already_running": True, "job": get_install_job()}
+
+    _INSTALL_JOB.update({
+        "status": "running",
+        "targets": list(targets),
+        "started_at": time.time(),
+        "finished_at": 0.0,
+        "logs": [f"准备安装：{', '.join(targets)}"],
+        "results": {},
+        "error": "",
+    })
+
+    def append_log(line: str) -> None:
+        logs = _INSTALL_JOB["logs"]
+        logs.append(f"[{time.strftime('%H:%M:%S')}] {line}")
+        if len(logs) > 80:
+            del logs[:-80]
+
+    async def _runner() -> None:
+        try:
+            res = await asyncio.to_thread(install_targets_sync, list(targets), use_mirror=use_mirror, log_cb=append_log)
+            _INSTALL_JOB["results"] = res.get("results") or {}
+            _INSTALL_JOB["status"] = "done" if res.get("ok") else "error"
+            _INSTALL_JOB["error"] = "" if res.get("ok") else (res.get("error") or "部分组件安装失败，请查看日志")
+        except Exception as e:  # noqa: BLE001
+            _INSTALL_JOB["status"] = "error"
+            _INSTALL_JOB["error"] = str(e)[:300]
+            append_log(f"安装异常：{e}")
+        finally:
+            _INSTALL_JOB["finished_at"] = time.time()
+
+    asyncio.create_task(_runner(), name="novabot-env-install")
+    return {"ok": True, "job": get_install_job()}
+
+
+def migrate_from_old(src_root: Path | str, *, dst_root: Path | None = None, force: bool = False) -> dict[str, Any]:
+    """将旧版本 Novabot 目录的数据与本地配置安全迁移到当前版本（不破坏旧目录）。"""
+    import sqlite3
+
+    src = Path(src_root).resolve()
+    dst = Path(dst_root or ROOT).resolve()
+    if src == dst:
+        return {"ok": False, "error": "源目录与当前目录相同，无需迁移"}
+    src_db = src / "data" / "novabot.db"
+    if not src_db.is_file():
+        return {"ok": False, "error": f"旧目录里找不到数据库：{src_db}"}
+
+    dst_data = dst / "data"
+    dst_data.mkdir(parents=True, exist_ok=True)
+    dst_db = dst_data / "novabot.db"
+    if dst_db.is_file() and dst_db.stat().st_size > 65536 and not force:
+        return {
+            "ok": False,
+            "error": "当前版本目录已有非空数据库；如需覆盖请传入 --force（原库会先自动备份）",
+        }
+    if dst_db.is_file():
+        bak = dst_data / "backups" / f"pre-migrate-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        bak.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dst_db, bak)
+
+    # 使用 SQLite 在线 backup() 拷贝，即使旧版仍在运行也能拿到一致性快照
+    tmp_db = dst_data / ".migrate-tmp.db"
+    try:
+        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
+        dst_con = sqlite3.connect(str(tmp_db))
+        try:
+            src_con.backup(dst_con)
+        finally:
+            dst_con.close()
+            src_con.close()
+        for suf in ("-wal", "-shm"):
+            (dst_data / f"novabot.db{suf}").unlink(missing_ok=True)
+        tmp_db.replace(dst_db)
+    finally:
+        tmp_db.unlink(missing_ok=True)
+
+    copied_dirs: list[str] = []
+    for dname in ("personas", "stickers", "permissions", "modules", "voice", "files", "media"):
+        sdir = src / "data" / dname
+        if not sdir.is_dir():
+            continue
+        shutil.copytree(sdir, dst_data / dname, dirs_exist_ok=True)
+        copied_dirs.append(dname)
+
+    copied_cfg = False
+    src_toml = src / "config" / "local.toml"
+    if src_toml.is_file():
+        (dst / "config").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_toml, dst / "config" / "local.toml")
+        copied_cfg = True
+
+    return {
+        "ok": True,
+        "source": str(src),
+        "target": str(dst),
+        "db_bytes": dst_db.stat().st_size,
+        "dirs": copied_dirs,
+        "local_toml": copied_cfg,
+    }

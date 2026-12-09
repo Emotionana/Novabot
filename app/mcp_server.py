@@ -75,7 +75,7 @@ class McpServer:
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "novabot", "version": "0.1.0"},
+                    "serverInfo": {"name": "novabot", "version": "0.2.0"},
                 },
             }
         if method == "notifications/initialized":

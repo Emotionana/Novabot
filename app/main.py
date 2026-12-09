@@ -82,6 +82,12 @@ async def lifespan(app: FastAPI):
     from .memory.system import get_memory
 
     init_schema(d)
+    settings = Settings(d)
+    try:
+        lvl = str(settings.get("server.log_level") or cfg.server.log_level or "info").upper()
+        logging.getLogger().setLevel(getattr(logging, lvl, logging.INFO))
+    except Exception:  # noqa: BLE001
+        pass
     log.info("数据库就绪：%s", {k: v for k, v in table_counts(d).items() if v})
 
     app.state.db = d
@@ -94,8 +100,26 @@ async def lifespan(app: FastAPI):
             app.state.meter.restore_today(json.loads(row["v"]))
     except Exception as e:  # noqa: BLE001
         log.debug("恢复用量失败：%s", e)
-    settings = Settings(d)
+
+    def _persist_tokens(snap: dict) -> None:
+        d.execute(
+            "INSERT OR REPLACE INTO meta (k, v, updated_at) VALUES ('tokens.today', ?, ?)",
+            [json.dumps(snap), time.time()],
+        )
+
+    app.state.meter.set_persister(_persist_tokens, interval_sec=30.0)
     _mirror_config(settings, cfg)
+    # 按日志保留天数自动清理过期日志文件
+    try:
+        keep_days = max(1, int(settings.get("debug.log_retention_days") or 7))
+        logs_dir = cfg.db_path().parent / "logs"
+        if logs_dir.is_dir():
+            cutoff = time.time() - keep_days * 86400
+            for lf in logs_dir.iterdir():
+                if lf.is_file() and lf.stat().st_mtime < cutoff and lf.suffix in (".1", ".old", ".bak"):
+                    lf.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
     # 老库已经有账号，视为已完成首次设置；全新空库才弹向导
     try:
         n = d.query_one("SELECT COUNT(*) AS n FROM accounts")
@@ -144,6 +168,28 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001
         log.warning("翻唱模块没起来：%s", e)
 
+    # 额外模块：B 站（默认关闭；关闭时不起 worker、不发请求）
+    bili_hub = None
+    try:
+        from .bilibili import BiliHub
+
+        bili_hub = BiliHub(d, persona, cfg)
+        app.state.bili = bili_hub
+        await bili_hub.start()
+    except Exception as e:  # noqa: BLE001
+        log.warning("B 站模块没起来：%s", e)
+
+    # 额外模块：B 站直播（默认关闭；关着时不连弹幕、不占设备）
+    live_hub = None
+    try:
+        from .bililive import LiveHub
+
+        live_hub = LiveHub(d, persona, cfg, voice=getattr(app.state, "voice", None))
+        app.state.live = live_hub
+        await live_hub.start()
+    except Exception as e:  # noqa: BLE001
+        log.warning("直播模块没起来：%s", e)
+
     # 权限分级（主人私聊 / 三档 / 每聊天覆盖）
     try:
         from .permissions import PermissionService
@@ -168,15 +214,31 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001
         log.warning("插件下载器没起来：%s", e)
 
-    # 平台插件探测（DSH 桥接）；每 N 秒一次，健康时自动接上
+    # 平台插件探测（统一收口为单一无感探测循环：探测 DSH 健康并同步刷新账号模型适配器）
     try:
+        from .model_detect import detect_and_apply
         from .platform_probe import probe
 
         async def _platform_probe_loop():
             while True:
                 try:
-                    result = await probe(d, Settings(d))
+                    st_now = Settings(d)
+                    result = await probe(d, st_now)
                     app.state.platform_probe = result
+                    gw_now = getattr(app.state, "gateway", None)
+                    if result.get("dsh", {}).get("healthy") and bool(st_now.get("llm.agent_auto")):
+                        async def _refresh_models(_gw=gw_now):
+                            if _gw is None:
+                                return
+                            for rt in getattr(_gw, "accounts", {}).values():
+                                with contextlib.suppress(Exception):
+                                    await _gw._ensure_llm(rt)
+
+                        await detect_and_apply(d, refresh=_refresh_models)
+                    elif gw_now is not None:
+                        for rt in getattr(gw_now, "accounts", {}).values():
+                            with contextlib.suppress(Exception):
+                                await gw_now._ensure_llm(rt)
                 except Exception as e:  # noqa: BLE001
                     log.debug("平台探测失败：%s", e)
                 interval = int(settings.get("platform.probe_interval_sec") or 30)
@@ -283,6 +345,10 @@ async def lifespan(app: FastAPI):
                 log.info("已把配置文件里的 %d 个账号导入数据库", len(db_accounts))
 
             if db_accounts and gateway_on:
+                valid_ids = {str(acc["id"]) for acc in db_accounts}
+                if "default" not in valid_ids:
+                    with contextlib.suppress(Exception):
+                        d.execute("DELETE FROM settings WHERE account_id = 'default'")
                 for acc in db_accounts:
                     if not acc.get("enabled") or not acc.get("auto_start"):
                         continue
@@ -300,21 +366,23 @@ async def lifespan(app: FastAPI):
             log.warning("账号加载出错，退回配置文件：%s", e)
             await gw.start_all()
         log.info("网关已启动：%s", gw.summary())
-        try:
-            from .model_detect import probe_loop
-
-            async def _refresh_models():
-                for rt in getattr(gw, "accounts", {}).values():
-                    with contextlib.suppress(Exception):
-                        await gw._ensure_llm(rt)
-
-            app.state.model_probe_task = asyncio.create_task(
-                probe_loop(d, refresh=_refresh_models), name="model-probe"
-            )
-        except Exception as e:  # noqa: BLE001
-            log.warning("模型自动探测任务没起来：%s", e)
     except Exception as e:
         log.warning("网关没起来：%s", e)
+
+    # QQ 收藏表情同步：每个账号独立状态，默认开
+    qq_sync_task = None
+    try:
+        gw = getattr(app.state, "gateway", None)
+        if gw is not None:
+            from .stickers_sync import qq_sync_loop
+
+            qq_sync_task = asyncio.create_task(
+                qq_sync_loop(gw, d), name="qq-sticker-sync"
+            )
+            app.state.qq_sync_task = qq_sync_task
+            log.info("QQ 收藏同步循环已启动")
+    except Exception as e:  # noqa: BLE001
+        log.warning("QQ 收藏同步循环没起来：%s", e)
 
     # 主动私聊
     proactive = None
@@ -360,28 +428,32 @@ async def lifespan(app: FastAPI):
     # 蒸馏（把原话压成事实）：没模型就不起
     distill_llm = None
     distill_task = None
+    embedding_task = None
     try:
-        # 蒸馏是后台 token 大户：配了 llm.cheap 就用便宜的
-        cheap = ""
-        try:
-            cheap = settings.get("llm.cheap") or ""
-        except Exception:  # noqa: BLE001
+        def _build_distill_llm():
             cheap = ""
-        distill_llm = build_llm(cfg, settings, model_name=cheap) if cheap else None
-        if distill_llm is None:
-            distill_llm = build_llm(cfg, settings)
-        if distill_llm is None:
-            log.info("蒸馏未启用：没有可用模型")
-        elif not settings.get("memory.distill_enabled"):
-            log.info("蒸馏未启用：memory.distill_enabled 关着")
-        else:
-            from .memory.distill import Distiller
+            try:
+                cheap = settings.get("llm.cheap") or ""
+            except Exception:  # noqa: BLE001
+                cheap = ""
+            cand = build_llm(cfg, settings, model_name=cheap) if cheap else None
+            return cand if cand is not None else build_llm(cfg, settings)
 
-            app.state.distiller = Distiller(get_memory(), distill_llm, settings)
-            distill_task = asyncio.create_task(
-                app.state.distiller.run_forever(), name="distiller"
-            )
-            app.state.distill_task = distill_task
+        distill_llm = _build_distill_llm()
+        from .memory.distill import Distiller
+
+        app.state.distiller = Distiller(
+            get_memory(), distill_llm, settings, llm_provider=_build_distill_llm
+        )
+        distill_task = asyncio.create_task(
+            app.state.distiller.run_forever(), name="distiller"
+        )
+        app.state.distill_task = distill_task
+        if distill_llm is None:
+            log.info("蒸馏循环已待命（配置模型后自动生效）")
+        elif not settings.get("memory.distill_enabled"):
+            log.info("蒸馏循环已待命（memory.distill_enabled 打开后自动生效）")
+        else:
             log.info(
                 "蒸馏已启用，每 %s 秒一轮，一次最多 %s 条",
                 settings.get("memory.distill_interval_sec"),
@@ -389,6 +461,17 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         log.warning("蒸馏没起来：%s", e)
+
+    # 向量索引：外部 embedding 后台补队列，失败不影响聊天
+    try:
+        from .memory.embedding_worker import EmbeddingWorker
+
+        worker = EmbeddingWorker(get_memory(), settings)
+        embedding_task = asyncio.create_task(worker.run_forever(), name="embedding-worker")
+        app.state.embedding_worker = worker
+        log.info("向量索引 worker 已启动")
+    except Exception as e:
+        log.warning("向量索引 worker 没起来：%s", e)
 
     yield
 
@@ -403,6 +486,11 @@ async def lifespan(app: FastAPI):
         reminder_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await reminder_task
+    qq_sync_task = getattr(app.state, "qq_sync_task", None)
+    if qq_sync_task is not None:
+        qq_sync_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await qq_sync_task
     probe_task = getattr(app.state, "platform_probe_task", None)
     if probe_task is not None:
         probe_task.cancel()
@@ -420,10 +508,23 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             log.warning("停网关出错：%s", e)
 
+    if embedding_task is not None:
+        embedding_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await embedding_task
+
     if distill_task is not None:
         distill_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await distill_task
+
+    if bili_hub is not None:
+        with contextlib.suppress(Exception):
+            await bili_hub.stop()
+
+    if live_hub is not None:
+        with contextlib.suppress(Exception):
+            await live_hub.stop()
 
     # 关掉预览用的语音引擎
     voice = getattr(app.state, "voice", None)
@@ -451,6 +552,8 @@ async def lifespan(app: FastAPI):
         log.debug("保存用量失败：%s", e)
 
     d.close()
+    if db._db is d:
+        db.reset_db(None)
 
 
 def _setup_logging(cfg) -> None:
@@ -479,16 +582,36 @@ def create_app() -> FastAPI:
     )
     app.state.cfg = cfg
     auth_settings = Settings(db.get_db())
+    rate_buckets: dict[str, list[float]] = {}
 
     @app.middleware("http")
     async def _auth_middleware(request, call_next):
-        """面板密码/平台令牌。密码为空时完全不拦，和以前一样。"""
+        """面板密码/平台令牌与 API 速率限制。密码为空时完全不拦鉴权。"""
         path = request.url.path
         if not path.startswith("/api/"):
-            return await call_next(request)
+            response = await call_next(request)
+            if path == "/" or path.startswith("/static/"):
+                response.headers["Cache-Control"] = "no-store, max-age=0"
+            return response
         # DSH 工具进度回调没有浏览器 Origin/CSRF，用一次性 token 在接口内校验
         if path == "/api/internal/progress":
             return await call_next(request)
+        try:
+            limit = int(auth_settings.get("security.rate_limit") or 0)
+            if limit > 0:
+                host_ip = str(request.client.host if request.client else "local")
+                now_ts = time.time()
+                win = [t for t in rate_buckets.get(host_ip, []) if now_ts - t < 60.0]
+                if len(win) >= limit:
+                    rate_buckets[host_ip] = win
+                    return JSONResponse(
+                        {"detail": "请求过于频繁", "reason": f"超过每分钟 {limit} 次限流"},
+                        status_code=429,
+                    )
+                win.append(now_ts)
+                rate_buckets[host_ip] = win
+        except Exception:  # noqa: BLE001
+            pass
         try:
             from .web.auth import check_request
             from .web.panel_guard import check_panel_request
@@ -524,7 +647,11 @@ def create_app() -> FastAPI:
 
     @app.get("/healthz")
     async def healthz():
-        return {"ok": True, "version": __version__}
+        return {
+            "ok": True,
+            "version": __version__,
+            "root": str(Path(__file__).resolve().parent.parent),
+        }
 
     @app.get("/api/info")
     async def info(account_id: str = ""):
@@ -546,10 +673,13 @@ def create_app() -> FastAPI:
             agent_endpoint = str(st.get("llm.agent_endpoint") or "").strip()
             agent_type = str(st.get("llm.agent_type") or "dsh").upper()
             persona_id = st.get("persona.current") or c.persona.default or None
+            voice_on = bool(st.get("voice.enabled")) or bool(c.voice.enabled)
         except Exception:  # noqa: BLE001
-            agent_on, agent_endpoint, agent_type, persona_id = False, "", "DSH", c.persona.default or None
+            agent_on, agent_endpoint, agent_type, persona_id, voice_on = False, "", "DSH", c.persona.default or None, bool(c.voice.enabled)
         if agent_on and agent_endpoint:
             model_label = f"{agent_type} Agent · {agent_endpoint.split('//')[-1]}"
+        elif agent_on and agent_type == "ANTIGRAVITY":
+            model_label = "Antigravity CLI"
         elif agent_on:
             model_label = f"{agent_type} Agent · 未填地址"
         else:
@@ -560,9 +690,9 @@ def create_app() -> FastAPI:
             "version": __version__,
             "db": db_display,
             "llm_default": model_label,
-            "model_kind": "agent" if agent_on and agent_endpoint else ("api" if c.llm.default else ""),
+            "model_kind": "agent" if agent_on and (agent_endpoint or agent_type == "ANTIGRAVITY") else ("api" if c.llm.default else ""),
             "persona_default": persona_id,
-            "voice_enabled": c.voice.enabled,
+            "voice_enabled": voice_on,
             "gateway_enabled": gateway_on,
         }
 
@@ -588,10 +718,15 @@ def create_app() -> FastAPI:
         ("文档", ".web.knowledge_api", "router"),
         ("人格", ".web.persona_api", "router"),
         ("模块", ".web.modules_api", "router"),
+        ("B 站模块", ".web.bili_api", "router"),
+        ("B 站直播", ".web.live_api", "router"),
         ("插件下载", ".web.plugins_api", "router"),
         ("文件", ".web.files_api", "router"),
+        ("资源搜索分发", ".web.resources_api", "router"),
         ("权限", ".web.permissions_api", "router"),
+        ("联动与审批", ".web.collab_api", "router"),
         ("表情", ".web.stickers_api", "router"),
+        ("帮助", ".web.help_api", "router"),
     ):
         try:
             import importlib
@@ -642,17 +777,28 @@ def cli() -> None:
         pass
 
     cfg = config.get()
+    host, port, log_level = cfg.server.host, cfg.server.port, cfg.server.log_level
+    try:
+        st = Settings(db.get_db())
+        if st.is_custom("server.host") and st.get("server.host"):
+            host = str(st.get("server.host"))
+        if st.is_custom("server.port") and st.get("server.port"):
+            port = int(st.get("server.port"))
+        if st.is_custom("server.log_level") and st.get("server.log_level"):
+            log_level = str(st.get("server.log_level"))
+    except Exception:  # noqa: BLE001
+        pass
     logging.basicConfig(
-        level=getattr(logging, cfg.server.log_level.upper(), logging.INFO),
+        level=getattr(logging, log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
         datefmt="%H:%M:%S",
     )
     uvicorn.run(
         "app.main:app",
-        host=cfg.server.host,
-        port=cfg.server.port,
+        host=host,
+        port=port,
         reload=cfg.server.reload,
-        log_level=cfg.server.log_level,
+        log_level=log_level,
     )
 
 

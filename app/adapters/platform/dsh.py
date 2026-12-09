@@ -161,17 +161,39 @@ class PlatformProvider:
         account_id: str = "",
         max_chars: int = 300,
     ) -> str:
-        """给平台一段记忆上下文。"""
-        chat_id = self.lookup(platform, external_id)
+        """给平台一段记忆上下文（强制套用 PrivacyGuard 隐私隔离边界）。"""
+        raw_ext = str(external_id or "").strip()
+        chat_id = raw_ext if raw_ext.startswith(("group:", "private:")) else self.lookup(platform, external_id)
         if self.memory is None:
             return ""
         try:
+            from ...privacy import PrivacyGuard
+            from ...settings import Settings
+
+            st = Settings(self.db, account_id=account_id or "")
+            owner_qq = str(st.get("security.owner_qq") or "")
+            is_group = chat_id.startswith("group:")
+            probe_msg = InboundMessage(
+                platform=platform,
+                account_id=account_id or "default",
+                chat_id=chat_id,
+                chat_type=ChatType.GROUP if is_group else ChatType.PRIVATE,
+                group_id=chat_id[6:] if is_group else "",
+                sender_qq=str(sender_qq or ""),
+                text=text or "",
+            )
+            policy = PrivacyGuard(self.db, st).policy(probe_msg, owner_qq)
             ctx = self.memory.build_context(
                 chat_id=chat_id,
                 sender_qq=sender_qq,
                 account_id=account_id,
                 text=text,
                 max_chars=max_chars,
+                allowed_chat_ids=policy.allowed_chats if policy.enabled else None,
+                profile_detail=policy.profile_detail if policy.enabled else True,
+                allow_related=not policy.enabled,
+                allow_unknown_facts=policy.allow_unknown_facts if policy.enabled else True,
+                allow_documents=policy.allow_documents if policy.enabled else True,
             )
             if hasattr(ctx, "text"):
                 return ctx.text
@@ -213,7 +235,7 @@ class PlatformProvider:
             return None
 
     def persona_prompt(
-        self, *, persona_id: str = "", chat_id: str = "", sender_qq: str = "", text: str = ""
+        self, *, persona_id: str = "", chat_id: str = "", sender_qq: str = "", text: str = "", account_id: str = ""
     ) -> str:
         """取人格 prompt。"""
         if self.persona is None:
@@ -224,6 +246,7 @@ class PlatformProvider:
                 chat_id=chat_id,
                 sender_qq=sender_qq,
                 text=text,
+                account_id=account_id or None,
             )
         except Exception as e:
             log.warning("platform persona 失败：%s", e)

@@ -1,256 +1,186 @@
-/* 聊天中心：隐私 / 权限 / 表情包 / 白名单 / 真实性 / 回复 */
-async function renderChat() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
-  let tab = 'overview'
-  const account = () => currentAccount || ''
-  const q = (s) => encodeURIComponent(account())
-  const settingsValues = async () => (await api('/api/settings/values?account_id=' + q()).catch(() => ({ values: {} }))).values || {}
+/* ============================================================
+   V4.0 对话与行为（4 标签） · 独立权限与审批中心（4 标签） · 复用视图片段
+   ============================================================ */
 
-  const tabs = (v = {}) => {
-    const names = [['overview', '概览'], ['privacy', '隐私'], ['voice', '语音'], ['media', '媒体'], ['session', '会话'], ['permissions', '聊天权限'], ['stickers', '表情包'], ['whitelist', '白名单'], ['truth', '真实性'], ['reply', '回复']]
-      .filter(([id]) => id === 'voice' ? v['voice.enabled'] !== false : id === 'media' ? v['media.enabled'] !== false : id === 'stickers' ? v['stickers.enabled'] !== false : true)
-    return h('div', { class: 'chat-tabs' }, ...names.map(([id, label]) =>
-      h('button', { class: 'btn ' + (tab === id ? 'btn-primary' : 'btn-ghost') + ' btn-sm', onclick: () => { tab = id; draw() } }, label)))
+let chatActiveTab = 'reply'
+let permActiveTab = 'whitelist'
+
+/* ---------- 复用的白名单列表编辑器 ---------- */
+function buildWhitelistEditor(key, label, values, onAfter) {
+  let items = [...(values[key] || [])]
+  const list = h('div', { class: 'whitelist-list' })
+  const count = h('span', { class: 'badge' }, String(items.length))
+  const details = h('details', { class: 'whitelist-details' })
+  const input = h('input', { type: 'text', class: 'wide', placeholder: '输入 QQ / 群号，可一次粘贴多个（逗号或空格分隔）' })
+  const addBtn = h('button', { class: 'btn btn-ghost btn-sm', type: 'button' }, '添加')
+
+  const refresh = () => {
+    list.innerHTML = ''
+    count.textContent = String(items.length)
+    if (!items.length) list.append(h('div', { class: 'muted', style: 'padding:8px 0' }, '还没有条目，添加后会出现在这里。'))
+    for (const item of items) {
+      const row = h('div', { class: 'whitelist-row' },
+        h('span', { class: 'whitelist-value' }, item),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          type: 'button',
+          onclick: async () => {
+            const next = items.filter(x => x !== item)
+            if (!await saveSettingUnified(key, next, { values, onAfter })) return
+            items = next
+            refresh()
+          },
+        }, '移除'))
+      row.dataset.sortId = item
+      list.append(row)
+    }
   }
-
-  const drawOverview = async () => {
-    const [st, perms, stickers, vals] = await Promise.all([
-      api('/api/gateway/status').catch(() => ({ accounts: [] })),
-      api('/api/permissions' + accountQuery()).catch(() => ({})),
-      api('/api/stickers/status?account_id=' + q()).catch(() => ({})),
-      settingsValues(),
-    ])
-    const row = (st.accounts || []).find(a => a.id === account()) || (st.accounts || [])[0] || {}
-    wrap.append(h('div', { class: 'chat-hero' },
-      h('div', {}, h('div', { class: 'chat-hero-title' }, '聊天中心'), h('div', { class: 'muted' }, '所有会改变“她怎么和你聊天”的设置，集中在这里。')),
-      h('div', { class: 'chat-hero-state' }, h('span', { class: 'dot ' + (row.connected ? 'on' : 'off') }), row.connected ? '账号在线' : '账号离线')))
-    wrap.append(h('div', { class: 'stat-grid' },
-      stat('隐私隔离', vals['privacy.enabled'] ? '开' : '关'),
-      stat('默认权限', perms.default_tier || 'tier1'),
-      stat('表情库', String(stickers.count || 0)),
-      stat('自动表情', stickers.auto_send ? '开' : '关')))
-    const quick = h('div', { class: 'chat-quick' })
-    for (const [id, title, desc] of [
-      ['privacy', '隐私隔离', '私聊、群聊、资料、文档的边界'],
-      ['permissions', '聊天权限', '主人权限 + 三档 + 每聊天覆盖'],
-      ['stickers', '表情包', '收藏、上传、发送和自动配图'],
-      ['whitelist', '白名单', '谁可以私聊、哪些群可以接入'],
-      ['truth', '真实性', '不知道就说不知道，工作不谎报'],
-      ['reply', '回复方式', '群里怎么回、拆条和生活主动'],
-    ]) quick.append(h('button', { class: 'chat-quick-card', onclick: () => { tab = id; draw() } },
-      h('div', { class: 'chat-quick-title' }, title), h('div', { class: 'muted' }, desc)))
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '常用'), quick))
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '模块开关'),
-      toggleRow('voice.enabled', '语音', '关闭后隐藏语音设置页签', vals['voice.enabled']),
-      toggleRow('stickers.enabled', '表情包', '关闭后隐藏表情包页签', vals['stickers.enabled']),
-      toggleRow('media.enabled', '媒体识别', '关闭后隐藏媒体页签', vals['media.enabled'])))
-    const adv = await advancedPanel(['聊天', '输出'], '聊天与输出高级参数')
-    if (adv) wrap.append(adv)
+  const add = async () => {
+    const nextItems = input.value.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean)
+    if (!nextItems.length) return
+    const merged = [...items]
+    for (const item of nextItems) if (!merged.includes(item)) merged.push(item)
+    if (merged.length === items.length) return toast('已经在白名单里了', 'err')
+    if (!await saveSettingUnified(key, merged, { values, onAfter })) return
+    items = merged
+    input.value = ''
+    refresh()
+    details.open = true
   }
+  addBtn.addEventListener('click', add)
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') add() })
 
-  const saveSetting = async (key, value) => {
-    const r = await api('/api/settings/set', { method: 'POST', body: { key, value, account_id: account() } })
+  const summary = h('summary', {},
+    h('span', {}, label),
+    count,
+    renderScopeBadgeForKey(key, label, onAfter),
+    h('span', { class: 'whitelist-toggle' }, '展开'))
+  details.append(summary, h('div', { class: 'whitelist-body' }, list, h('div', { class: 'whitelist-add' }, input, addBtn)))
+  details.open = items.length === 0
+  const updateToggle = () => {
+    const el = details.querySelector('.whitelist-toggle')
+    if (el) el.textContent = details.open ? '收起' : '展开'
+  }
+  updateToggle()
+  details.addEventListener('toggle', updateToggle)
+  refresh()
+  makeSortable(list, '.whitelist-row', async (order) => {
+    if (!await saveSettingUnified(key, order, { values, onAfter })) { refresh(); return }
+    items = [...order]
+    refresh()
+  })
+  return details
+}
+
+/* ---------- 复用的唤醒词卡片（供「人格与生活」Tab 1 使用） ---------- */
+async function buildWakeWordsCard(redraw) {
+  const q = encodeURIComponent(currentAccount || '')
+  const wake = await api('/api/persona/wake-words?account_id=' + q).catch(() => ({ ok: false }))
+  if (!wake.ok) {
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '唤醒词（与当前人格卡同步）'),
+      h('div', { class: 'hint' }, wake.error || '当前没有激活的人格卡。'))
+  }
+  let aliases = [...(wake.alias || [])]
+  const nameInput = h('input', { type: 'text', class: 'wide', value: wake.name || '' })
+  const aliasList = h('div', { class: 'whitelist-list' })
+  const addInput = h('input', { type: 'text', class: 'wide', placeholder: '新增唤醒别名，如小名/简称' })
+
+  const saveWake = async () => {
+    const r = await api('/api/persona/wake-words?account_id=' + q, {
+      method: 'POST',
+      body: { name: nameInput.value.trim(), alias: aliases },
+    }).catch(e => ({ ok: false, error: e.message }))
     if (!r.ok) { toast(r.error || '保存失败', 'err'); return false }
-    toast('已保存', 'ok'); return true
+    aliases = [...(r.alias || [])]
+    nameInput.value = r.name || nameInput.value
+    renderAliases()
+    toast('唤醒词已同步到人格卡', 'ok')
+    return true
   }
-  const chatSyncCard = async () => {
-    const meta = await api('/api/settings/syncable' + accountQuery()).catch(() => ({ targets: [] }))
-    const targets = meta.targets || []
-    const selected = new Set(targets.map(t => t.id))
-    const checks = new Map()
-    const all = h('input', { type: 'checkbox' })
-    all.checked = targets.length > 0
-    const box = h('div', { class: 'card', style: 'margin-top:10px' },
-      h('div', { class: 'card-title' }, '同步到哪些 bot'),
-      h('label', { class: 'perm-row' }, all, h('span', {}, '全选'),
-        h('span', { class: 'muted', style: 'margin-left:auto' }, `${targets.length} 个其他 bot`)))
-    const syncAll = () => { all.checked = targets.length > 0 && selected.size === targets.length }
-    all.addEventListener('change', () => {
-      selected.clear()
-      if (all.checked) for (const t of targets) selected.add(t.id)
-      for (const [id, cb] of checks) cb.checked = selected.has(id)
+  const renderAliases = () => {
+    aliasList.innerHTML = ''
+    if (!aliases.length) aliasList.append(h('div', { class: 'hint' }, '还没有别名，可在下方添加。'))
+    aliases.forEach((a, i) => {
+      const inp = h('input', { type: 'text', class: 'wide', value: a })
+      inp.addEventListener('change', async () => { aliases[i] = inp.value.trim(); await saveWake() })
+      aliasList.append(h('div', { class: 'perm-row' }, inp,
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => { aliases.splice(i, 1); await saveWake() } }, '删除')))
     })
-    for (const target of targets) {
-      const cb = h('input', { type: 'checkbox' })
-      cb.checked = selected.has(target.id)
-      cb.addEventListener('change', () => {
-        if (cb.checked) selected.add(target.id)
-        else selected.delete(target.id)
-        syncAll()
-      })
-      checks.set(target.id, cb)
-      box.append(h('label', { class: 'perm-row' }, cb,
-        h('span', {}, target.name || target.id),
-        h('span', { class: 'muted', style: 'margin-left:auto;font-family:var(--font-mono);font-size:10px' }, target.id)))
+  }
+  renderAliases()
+  nameInput.addEventListener('change', async () => { if (!(await saveWake())) nameInput.value = wake.name || '' })
+  const addBtn = h('button', {
+    class: 'btn btn-primary btn-sm',
+    onclick: async () => {
+      const v2 = addInput.value.trim()
+      if (!v2) return
+      aliases.push(v2); addInput.value = ''; await saveWake()
+    },
+  }, '添加')
+  addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addBtn.click() })
+
+  return h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '唤醒词（与当前人格卡自动同步）'),
+    h('div', { class: 'hint', style: 'margin-bottom:8px' }, '群里提到主名字或任意别名即算唤醒；切换人格卡时自动切换对应唤醒词。'),
+    settingRow({ label: '主名字', desc: '来自当前启用人格卡，不可为空', control: nameInput }),
+    h('div', { class: 'card-subtitle', style: 'margin:10px 0 6px' }, '唤醒别名'),
+    aliasList,
+    h('div', { class: 'perm-row' }, addInput, addBtn))
+}
+
+/* ---------- 复用的关系演化卡片（供「人格与生活」Tab 2 使用） ---------- */
+function buildRelationsSettingsView(v, redraw) {
+  return h('div', { class: 'card' },
+    h('div', { class: 'wb-card-head' },
+      h('div', {},
+        h('div', { class: 'card-title', style: 'margin:0' }, '好感、熟悉度与人格状态演化'),
+        h('div', { class: 'hint', style: 'margin-top:3px' }, '熟悉度与好感度按人独立记录，此处定义演化规则与初始基线。')),
+      sectionSyncButton(['关系'], '关系规则')),
+    settingSwitchRow('persona.owner_full_affection', '主人默认满好感', '关闭后主人也按聊天内容动态增减', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('persona.owner_full_familiarity', '主人默认满熟悉度', '关闭后主人也按互动累积和衰减', v, { def: true, onAfter: redraw }),
+    settingNumberRow('persona.familiarity_gain_per_reply', '每次回复增加熟悉度', '每互动一轮的增长量', v, { min: 0, max: 1, step: 0.005, def: 0.01, unit: '点', onAfter: redraw }),
+    settingNumberRow('persona.familiarity_decay_per_day', '熟悉度每天自然衰减', '长时间不聊天时缓慢下降', v, { min: 0, max: 1, step: 0.005, def: 0.02, unit: '点', onAfter: redraw }),
+    settingNumberRow('persona.affection_gain_per_reply', '单次好感变动幅度', '模型判断 up/down 时的单次变化', v, { min: 0, max: 1, step: 0.005, def: 0.01, unit: '点', onAfter: redraw }),
+    settingNumberRow('persona.energy_converge_per_min', '精力每分钟回归速率', '无互动时向当前生活阶段精力值靠拢', v, { min: 0, max: 1, step: 0.005, def: 0.01, unit: '点', onAfter: redraw }),
+    settingSwitchRow('persona.keyword_enabled', '启用人格关键词触发器', '聊天命中人格卡关键词规则时临时调整性格权重', v, { def: true, onAfter: redraw }),
+    settingNumberRow('persona.raw_budget_chars', '手写区字数预算', '注入 system prompt 的手写补充段上限', v, { min: 100, max: 6000, def: 1200, unit: '字', onAfter: redraw }),
+  )
+}
+
+/* ---------- 复用的视觉与听觉媒体视图（供「语音与媒体」Tab 2 使用） ---------- */
+async function buildMediaSettingsView(v, redraw) {
+  const frag = document.createDocumentFragment()
+  frag.append(h('div', { class: 'card' },
+    h('div', { class: 'wb-card-head' },
+      h('div', { class: 'card-title', style: 'margin:0' }, '媒体理解总开关'),
+      sectionSyncButton(['媒体'], '媒体理解')),
+    settingSwitchRow('media.enabled', '启用媒体理解（图片 / 语音条 / 视频）', '关闭后所有非文本消息均不解析', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.image_enabled', '识别图片与表情包', '优先由 DSH 直接看图，失败回退本地视觉模型', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.voice_enabled', '转写 QQ 语音条', '先用 Whisper 转成文字再交给聊天模型', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.video_enabled', '识别短视频', 'ffmpeg 抽帧 + 视觉模型看图 + 音轨转写', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.analyze_ambient', '未唤醒也解析群内媒体', '关闭时仅在需要回复时才解析，省算力', v, { def: false, onAfter: redraw }),
+    settingSwitchRow('media.vision_auto', '自动探测本地视觉模型', '自动发现本机 Ollama / LM Studio 视觉模型', v, { def: true, onAfter: redraw })))
+
+  let detectedModels = []
+  const saveModel = async (kind, value) => {
+    let item = {}
+    try { item = JSON.parse(value) } catch {}
+    const mode = String(item.mode || 'dsh')
+    const patch = {
+      [`media.${kind}_vision_mode`]: mode,
+      [`media.${kind}_vision_base_url`]: mode === 'custom' ? (item.base_url || '') : '',
+      [`media.${kind}_vision_model`]: mode === 'custom' ? (item.model || '') : '',
     }
-    const btn = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-      const ids = [...selected]
-      if (!ids.length) return toast('先勾选要同步的 bot', 'err')
-      const names = targets.filter(t => selected.has(t.id)).map(t => t.name || t.id).join('、')
-      if (!confirm(`把当前 bot 的聊天设置同步到：${names}？\n只同步回复、表情、媒体、隐私、文件、聊天、输出和生活行为，不会同步接口、端口、凭据和 TTS。`)) return
-      btn.disabled = true
-      const r = await api('/api/settings/sync', { method: 'POST', body: {
-        account_id: account(), targets: ids,
-        groups: ['回复', '表情', '真实', '媒体', '文件', '隐私', '聊天', '输出', '生活'],
-      } }).catch(e => ({ ok: false, error: e.message }))
-      btn.disabled = false
-      if (!r.ok) return toast(r.error || '同步失败', 'err')
-      toast(`已同步 ${r.key_count || 0} 项到 ${(r.targets || []).length} 个 bot`, 'ok')
-    } }, '同步到其他 bot')
-    return h('div', { class: 'card chat-sync-card' },
-      h('div', { class: 'card-title' }, '设置同步',
-        h('span', { class: 'badge' }, `${targets.length} 个目标`)),
-      h('div', { class: 'hint' }, '把当前账号的聊天行为复制到其他 bot；不会复制接口地址、端口、凭据、TTS 和人格卡。'),
-      h('div', { class: 'plugin-actions' }, btn),
-      box)
-  }
-  const toggleRow = (key, label, desc, checked) => {
-    const cb = h('input', { type: 'checkbox' }); cb.checked = Boolean(checked)
-    cb.addEventListener('change', async () => { if (await saveSetting(key, cb.checked)) draw() })
-    return h('label', { class: 'perm-row' }, cb, h('span', {}, label),
-      h('span', { class: 'muted', style: 'margin-left:auto;font-size:10px' }, desc))
-  }
-  const selectRow = (key, label, value, options) => {
-    const sel = h('select', {})
-    for (const [v, text] of options) sel.append(h('option', { value: v, selected: value === v || null }, text))
-    sel.addEventListener('change', () => saveSetting(key, sel.value))
-    return h('label', { class: 'perm-row' }, h('span', { style: 'min-width:110px' }, label), sel)
-  }
-  const numberRow = (key, label, desc, value, min, max, step = 1, unit = '秒') => {
-    const input = h('input', { type: 'number', class: 'wide', min, max, step, value: value ?? '' , style: 'width:110px' })
-    input.addEventListener('change', async () => {
-      const n = Math.max(min, Math.min(max, Number(input.value) || 0))
-      input.value = n
-      if (await saveSetting(key, n)) draw()
-    })
-    return h('label', { class: 'perm-row' }, h('span', {}, label),
-      h('span', { class: 'muted', style: 'margin-left:auto;font-size:10px' }, desc),
-      input, h('span', { class: 'muted' }, unit))
-  }
-  const advancedPanel = async (groups, title = '高级参数', exclude = []) => {
-    const [schema, values] = await Promise.all([
-      api('/api/settings/schema').catch(() => ({ groups: [] })),
-      settingsValues(),
-    ])
-    const skip = new Set(exclude)
-    const blocks = []
-    for (const g of (schema.groups || [])) {
-      if (!groups.includes(g.name)) continue
-      const adv = (g.params || []).filter(p => p.level === 'advanced' && !skip.has(p.key))
-      if (!adv.length) continue
-      blocks.push(h('div', { class: 'advanced-group-name' }, g.name), ...adv.map(p => renderField(p, values)))
-    }
-    if (!blocks.length) return null
-    const head = h('div', { class: 'collapse-head' }, icon('chevron'), h('span', {}, title))
-    const body = h('div', { class: 'collapse-body' }, blocks)
-    head.addEventListener('click', () => {
-      head.classList.toggle('open')
-      body.classList.toggle('open')
-    })
-    return h('div', { class: 'advanced-panel' }, head, body)
+    await saveManyUnified(patch, { values: v, message: kind === 'image' ? '图片视觉模型已更新' : '视频视觉模型已更新', onAfter: redraw })
   }
 
-  const drawPrivacy = async () => {
-    const v = await settingsValues()
-    const box = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '隐私隔离'),
-      toggleRow('privacy.enabled', '启用隐私隔离', '群聊/别人私聊读不到主人私聊内容', v['privacy.enabled']),
-      toggleRow('privacy.cross_private', '允许同一个人跨私聊回忆', '默认关；只限同一个人自己的私聊', v['privacy.cross_private']),
-      toggleRow('privacy.profile_detail', '群聊带人物资料', '允许查昵称/别名/公开画像；不包含聊天原文', v['privacy.profile_detail']),
-      toggleRow('privacy.documents', '带知识文档', '默认关；文档没有会话来源', v['privacy.documents']),
-      toggleRow('privacy.block_contacts', '拦截联系方式', '手机号/邮箱等', v['privacy.block_contacts']),
-      selectRow('privacy.leak_action', '检测到泄露', v['privacy.leak_action'] || 'refuse', [['refuse', '改成拒绝回答'], ['off', '只记录不拦']]),
-      h('div', { class: 'hint' }, '这些开关直接作用于当前账号，保存即生效。'))
-    const adv = await advancedPanel(['隐私'])
-    if (adv) box.append(adv)
-    wrap.append(box)
-  }
-
-  const drawVoice = async () => {
-    const v = await settingsValues()
-    const min = h('input', { type: 'number', min: '1', max: '100', value: String(Number(v['voice.min_chars'] || 1)) })
-    min.addEventListener('change', () => saveSetting('voice.min_chars', Math.max(1, Number(min.value) || 1)))
-    const max = h('input', { type: 'number', min: '10', max: '500', value: String(Number(v['voice.max_chars'] || 80)) })
-    max.addEventListener('change', () => saveSetting('voice.max_chars', Math.max(10, Number(max.value) || 80)))
-    const budget = h('input', { type: 'number', min: '0', max: '120', step: '0.5', value: String(Number(v['voice.reply_budget_sec'] || 10)) })
-    budget.addEventListener('change', () => saveSetting('voice.reply_budget_sec', Math.max(0, Number(budget.value) || 0)))
-    const card = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '语音发送'),
-      toggleRow('voice.enabled', '启用语音', '当前账号独立开关', v['voice.enabled']),
-      selectRow('voice.reply_mode', '发送方式', v['voice.reply_mode'] || 'both', [
-        ['both', '语音+文字一起发'], ['voice', '只发语音'], ['mixed', '多条里部分转语音']]),
-      h('label', { class: 'perm-row' }, h('span', { style: 'min-width:110px' }, '转换概率'), h('b', { style: 'color:var(--accent)' }, String(Number(v['voice.convert_rate'] ?? 100)) + '%'), h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('voice') }, '去语音页调整')),
-      selectRow('voice.trigger_mode', '什么时候允许语音', v['voice.trigger_mode'] || 'asked', [
-        ['asked', '对方要求时'], ['always', '每条都考虑'], ['boss_only', '只对主人'], ['never', '从不']]),
-      h('div', { class: 'form-grid' }, h('label', {}, '最少字数 ', min), h('label', {}, '最多字数 ', max), h('label', {}, '合成预算（秒）', budget)),
-      h('div', { class: 'hint' }, '转换概率在「语音」页调整；对方明确要语音时优先发语音。当前引擎：' + (v['voice.engine_url'] || '按语音页配置')),
-      h('button', { class: 'btn btn-primary btn-sm', onclick: () => go('voice') }, '打开语音库 / 参考音'))
-    const adv = await advancedPanel(['语音'])
-    if (adv) card.append(adv)
-    wrap.append(card)
-  }
-
-  const drawMedia = async () => {
-    const v = await settingsValues()
-    const textRow = (key, label, hint = "", placeholder = "") => {
-      const inp = h('input', { type: 'text', class: 'wide', value: String(v[key] ?? ''), placeholder })
-      inp.addEventListener('change', () => saveSetting(key, inp.value.trim()))
-      return h('div', { class: 'persona-field' }, h('label', {}, label), inp, hint ? h('div', { class: 'hint' }, hint) : null)
-    }
-    const secretRow = (key, label, hint = "") => {
-      const masked = v[key] === '••••••'
-      const inp = h('input', { type: 'password', class: 'wide', value: masked ? '' : String(v[key] ?? ''), placeholder: masked ? '已设置，留空不改' : '' })
-      inp.addEventListener('change', () => { if (inp.value.trim() || !masked) saveSetting(key, inp.value.trim()) })
-      return h('div', { class: 'persona-field' }, h('label', {}, label), inp, hint ? h('div', { class: 'hint' }, hint) : null)
-    }
-    const numberRow = (key, label, hint = "", min = 0, max = 999) => {
-      const inp = h('input', { type: 'number', value: String(Number(v[key] ?? 0)), min, max })
-      inp.addEventListener('change', () => saveSetting(key, Math.max(min, Math.min(max, Number(inp.value) || 0))))
-      return h('label', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, label), inp, hint ? h('span', { class: 'muted' }, hint) : null)
-    }
-
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '媒体理解'),
-      toggleRow('media.enabled', '总开关', '关掉后图片/视频/语音条都不读', v['media.enabled']),
-      toggleRow('media.image_enabled', '读图片 / 表情包', 'DSH 模型直接分析，失败自动回退', v['media.image_enabled']),
-      toggleRow('media.voice_enabled', '读语音条', '先转文字再交给聊天模型', v['media.voice_enabled']),
-      toggleRow('media.video_enabled', '识别视频', '抽帧 + 音轨转写', v['media.video_enabled']),
-      toggleRow('media.vision_auto', '自动检索视觉模型', '打开媒体页时自动检索本机 Ollama/LM Studio 模型', v['media.vision_auto']),
-      h('div', { class: 'hint' }, '这些开关按当前账号保存。')))
-
-    let detectedModels = []
-    if (v['media.vision_auto'] !== false) {
-      try {
-        const found = await api('/api/system/media/models')
-        detectedModels = found.models || []
-      } catch {}
-    }
-
-    const saveModel = async (kind, value) => {
-      let item = {}
-      try { item = JSON.parse(value) } catch {}
-      const mode = String(item.mode || 'dsh')
-      const pairs = [[`media.${kind}_vision_mode`, mode]]
-      if (mode === 'custom') {
-        pairs.push([`media.${kind}_vision_base_url`, item.base_url || ''])
-        pairs.push([`media.${kind}_vision_model`, item.model || ''])
-      } else {
-        pairs.push([`media.${kind}_vision_base_url`, ''])
-        pairs.push([`media.${kind}_vision_model`, ''])
-      }
-      for (const [key, val] of pairs) {
-        const r = await api('/api/settings/set', { method: 'POST', body: { key, value: val, account_id: account() } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err')
-      }
-      toast(kind === 'image' ? '图片模型已更新' : '视频模型已更新', 'ok')
-      draw()
-    }
-
-    const modelSelect = (kind, label, mode, base, model) => {
-      const options = [{ mode: 'dsh', label: 'DSH 当前模型（直接看图）' }, { mode: 'chat', label: '跟聊天模型一样' }]
-      for (const m of detectedModels) {
-        options.push({ mode: 'custom', base_url: m.base_url, model: m.model, label: m.label })
-      }
+  const selectFillers = []
+  const modelSelect = (kind, label, mode, base, model) => {
+    const sel = h('select', { class: 's-select' })
+    const fill = (models) => {
+      const options = [{ mode: 'dsh', label: '当前 DSH 聊天模型（直接看图）' }, { mode: 'chat', label: '跟随聊天模型' }]
+      for (const m of (models || [])) options.push({ mode: 'custom', base_url: m.base_url, model: m.model, label: m.label })
       options.push({ mode: 'off', label: kind === 'image' ? '不分析图片' : '不分析视频画面' })
       const curMode = String(mode || 'dsh')
       const curBase = String(base || '')
@@ -261,518 +191,766 @@ async function renderChat() {
         options.push(matched)
       }
       if (!matched) matched = options[0]
-      const sel = h('select', { style: 'min-width:260px' },
-        ...options.map(o => h('option', { value: JSON.stringify(o), selected: o === matched || null }, o.label)))
+      sel.innerHTML = ''
+      for (const o of options) sel.append(h('option', { value: JSON.stringify(o), selected: o === matched || null }, o.label))
       sel.value = JSON.stringify(matched)
-      sel.addEventListener('change', () => saveModel(kind, sel.value))
-      return h('label', { class: 'perm-row' },
-        h('span', { style: 'min-width:120px' }, label), sel)
     }
+    fill(detectedModels)
+    selectFillers.push(fill)
+    sel.addEventListener('change', () => saveModel(kind, sel.value))
+    return settingRow({ key: `media.${kind}_vision_mode`, label, desc: '选 DSH 直接走当前聊天模型，失败才走下方回退接口', control: sel, onAfterReset: redraw })
+  }
 
-    const detectBtn = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
+  const modelBadge = h('span', { class: 'badge' }, v['media.vision_auto'] !== false ? '检索本地模型中…' : 'DSH 可用')
+  const refreshModelsAsync = async (force = false) => {
+    try {
+      const r = await api('/api/system/media/models', force ? { noCache: true } : {})
+      detectedModels = (r && r.models) || []
+      for (const f of selectFillers) f(detectedModels)
+      modelBadge.textContent = detectedModels.length ? `发现 ${detectedModels.length} 个本地模型` : 'DSH 可用'
+      return r
+    } catch (e) {
+      modelBadge.textContent = 'DSH 可用'
+      return { ok: false, error: e.message }
+    }
+  }
+
+  const detectBtn = h('button', {
+    class: 'btn btn-ghost btn-sm',
+    onclick: async () => {
       detectBtn.disabled = true
-      const r = await api('/api/system/media/models').catch(e => ({ ok: false, error: e.message }))
+      const r = await refreshModelsAsync(true)
       detectBtn.disabled = false
       if (!r.ok) return toast(r.error || '检索失败', 'err')
       toast(`检索到 ${(r.models || []).length} 个本地视觉模型`, 'ok')
-      draw()
-    } }, '重新检索模型')
+    },
+  }, '重新检索本地视觉模型')
+
+  frag.append(h('div', { class: 'card' },
+    h('div', { class: 'wb-card-head' },
+      h('div', { class: 'card-title', style: 'margin:0' }, '图片 / 视频视觉模型', modelBadge),
+      detectBtn),
+    modelSelect('image', '图片分析模型', v['media.image_vision_mode'] || v['media.vision_mode'] || 'dsh', v['media.image_vision_base_url'] || v['media.vision_base_url'] || '', v['media.image_vision_model'] || v['media.vision_model'] || ''),
+    modelSelect('video', '视频画面模型', v['media.video_vision_mode'] || v['media.vision_mode'] || 'dsh', v['media.video_vision_base_url'] || v['media.vision_base_url'] || '', v['media.video_vision_model'] || v['media.vision_model'] || ''),
+    settingTextRow('media.vision_base_url', '视觉回退接口地址', 'DSH 失败或未单独配置时使用', v, { placeholder: 'http://127.0.0.1:11434/v1', onAfter: redraw }),
+    settingTextRow('media.vision_model', '视觉回退模型名', '如 qwen2.5vl:3b-16k', v, { placeholder: 'qwen2.5vl:3b-16k', onAfter: redraw }),
+    settingTextRow('media.vision_api_key', '视觉回退 API Key', '本地 Ollama 留空', v, { secret: true, onAfter: redraw })))
+
+  // 后台异步探测本地视觉模型，不再阻塞页面 3 秒首屏渲染
+  if (v['media.vision_auto'] !== false) {
+    refreshModelsAsync(false)
+  }
+
+  frag.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '语音条转文字（Whisper ASR）与视频抽帧'),
+    settingTextRow('media.asr_base_url', 'Whisper 兼容接口地址', '留空则回落使用下方本机 faster-whisper', v, { placeholder: 'http://127.0.0.1:8000/v1', onAfter: redraw }),
+    settingTextRow('media.asr_model', '语音识别模型名', '', v, { placeholder: 'whisper-1', onAfter: redraw }),
+    settingTextRow('media.asr_language', '识别语言', '中文填 zh', v, { placeholder: 'zh', onAfter: redraw }),
+    settingTextRow('media.asr_api_key', '语音识别密钥', '无鉴权留空', v, { secret: true, onAfter: redraw }),
+    settingTextRow('media.asr_local_python', '本机 faster-whisper Python', '可选：离线语音识别解释器路径', v, { placeholder: 'D:\\...\\python.exe', onAfter: redraw }),
+    settingTextRow('media.asr_local_script', '本机语音识别脚本', '接收音频路径输出文本的脚本', v, { placeholder: 'D:\\...\\asr_whisper.py', onAfter: redraw }),
+    settingTextRow('media.ffmpeg_path', 'ffmpeg 路径', '视频抽帧与提取音轨必需', v, { placeholder: 'ffmpeg', onAfter: redraw }),
+    settingNumberRow('media.video_frames', '视频抽帧张数', '1～6 张', v, { min: 1, max: 6, def: 3, unit: '张', onAfter: redraw }),
+    settingNumberRow('media.max_mb', '媒体单文件体积上限', '', v, { min: 1, max: 200, def: 20, unit: 'MB', onAfter: redraw })))
+  return frag
+}
+
+/* ============================================================
+   页面 4：对话与行为（4 个纯粹页签：回复与拆条 / 真实性与语种 / 互动行为 / 表情包与工具）
+   ============================================================ */
+async function renderChat() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['reply', 'truth', 'behavior', 'stickers'].includes(pendingSubTab)) {
+    chatActiveTab = pendingSubTab
+    pendingSubTab = ''
+  }
+
+  const q = () => encodeURIComponent(currentAccount || '')
+  const v = (await api('/api/settings/values?account_id=' + q()).catch(() => ({ values: {} }))).values || {}
+  if (mySeq !== _navSeq) return
+  const main = $('#main')
+  main.innerHTML = ''
+  const wrap = h('div', { class: 'main-inner' })
+  main.append(wrap)
+
+  const syncGroupMap = {
+    reply: [['回复', '输出'], '回复与拆条'],
+    truth: [['真实', '聊天', '输出'], '真实性与语种'],
+    behavior: [['行为'], '互动行为'],
+    stickers: [['表情', '工具'], '表情包与工具'],
+  }
+  const [syncGroups, syncLabel] = syncGroupMap[chatActiveTab] || [['回复'], '对话设置']
+
+  wrap.append(pageHead(
+    '对话与行为',
+    `控制什么时候回、怎么拆条、互动表情与表情包 · ${accountLabel()}`,
+    sectionSyncButton(syncGroups, syncLabel),
+    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('permissions') }, '前往权限与审批 →'),
+  ))
+
+  wrap.append(segmentedTabs([
+    ['reply', '① 回复触发与拆条'],
+    ['truth', '② 真实性与语种输出'],
+    ['behavior', '③ 互动行为（戳一戳 / 贴表情）'],
+    ['stickers', '④ 表情包库与内置工具'],
+  ], chatActiveTab, (next) => {
+    chatActiveTab = next
+    renderChat()
+  }))
+
+  /* --- Tab 1: 回复触发与拆条 --- */
+  if (chatActiveTab === 'reply') {
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '基础回复触发'),
+      settingSwitchRow('reply.enabled', '回复总开关', '关闭后只记入记忆库，不对外回复', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.owner_always', '主人必回', '主人在任何场合发消息都直接回复，不受群聊限流影响', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.private_always', '私聊必回', '关闭后私聊也要走群聊触发规则', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.poke_wake', '戳一戳算唤醒', '被人戳一戳时触发回复并告知模型', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.at_all_wake', '@所有人也算唤醒', '关闭时只 @全体成员 不会触发回复', v, { def: false, onAfter: renderChat }),
+      settingSwitchRow('reply.recall_cancels', '撤回原消息取消思考', '对方撤回时立即终止生成并清理进度', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('reply.cooldown_sec', '消息防抖等待', '连发多条消息时等 N 秒合并只回最后一条', v, { min: 0, max: 300, step: 0.5, def: 2, unit: '秒', onAfter: renderChat }),
+      settingNumberRow('reply.context_messages', '上下文参考消息数', '回复前附带最近多少条聊天记录；0=不带', v, { min: 0, max: 100, def: 20, unit: '条', onAfter: renderChat }),
+      settingSelectRow('reply.long_task_mode', '长任务分段轮次', '达到单轮时间上限后的续跑方式', [
+        ['off', '不开启'], ['manual', '手动轮次（等你确认继续）'], ['auto', '自动轮次（自动续跑）'],
+      ], v, { def: 'manual', onAfter: renderChat }),
+      settingNumberRow('reply.long_task_max_rounds', '自动续跑最大轮次', '仅在「自动轮次」模式生效', v, { min: 1, max: 10, def: 3, unit: '轮', onAfter: renderChat }),
+      settingSwitchRow('reply.thinking_progress', '转发 DSH 中间说明', '只转发 DSH 真实生成的阶段说明，不发固定假文案', v, { def: false, onAfter: renderChat }),
+    ))
 
     wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '图片 / 视频分析模型'),
-      modelSelect('image', '图片分析模型',
-        v['media.image_vision_mode'] || v['media.vision_mode'] || 'dsh',
-        v['media.image_vision_base_url'] || v['media.vision_base_url'] || '',
-        v['media.image_vision_model'] || v['media.vision_model'] || ''),
-      modelSelect('video', '视频画面模型',
-        v['media.video_vision_mode'] || v['media.vision_mode'] || 'dsh',
-        v['media.video_vision_base_url'] || v['media.vision_base_url'] || '',
-        v['media.video_vision_model'] || v['media.vision_model'] || ''),
-      h('div', { class: 'hint' }, detectedModels.length
-        ? `已检索到 ${detectedModels.length} 个本地视觉模型；DSH 始终可用。`
-        : '没有检索到本地视觉模型；仍可用 DSH。'),
-      h('div', { class: 'plugin-actions' }, detectBtn),
-      h('div', { class: 'hint' }, '图片和视频可以分别选模型；选 DSH 就直接交给当前 DSH 模型，失败才回退到本地接口。'),
-      textRow('media.vision_base_url', '回退接口地址', 'DSH 模式不用填；图片/视频没有单独配置时使用这个回退接口', 'http://127.0.0.1:8000/v1'),
-      textRow('media.vision_model', '回退模型名', '图片/视频没有单独配置时使用', '例如 qwen2.5-vl-7b-instruct'),
-      secretRow('media.vision_api_key', '回退接口密钥', '留空表示不需要')))
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '语音条转文字（Whisper）'),
-      textRow('media.asr_base_url', '语音识别接口', 'OpenAI Whisper 兼容 base_url；留空则用本机 faster-whisper', 'http://127.0.0.1:8000/v1'),
-      textRow('media.asr_local_python', '本地识别 Python', '本机 faster-whisper 的 python.exe', 'D:\\...\\runtime\\python.exe'),
-      textRow('media.asr_local_script', '本地识别脚本', '接收音频路径、输出文字的脚本', 'D:\\...\\asr_whisper.py'),
-      textRow('media.asr_model', '语音识别模型', '', 'whisper-1'),
-      textRow('media.asr_language', '识别语言', '中文一般填 zh', 'zh'),
-      secretRow('media.asr_api_key', '语音识别密钥', '留空表示不需要'),
-      h('div', { class: 'hint' }, '语音条先转成文字，再作为「语音转写」附在消息里。接口留空时使用上面的本机 faster-whisper。')))
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '视频 / 文件'),
-      textRow('media.ffmpeg_path', 'ffmpeg 路径', '没装 ffmpeg 就填绝对路径', 'ffmpeg'),
-      numberRow('media.video_frames', '视频抽帧数', '1–6 张', 1, 6),
-      numberRow('media.max_mb', '单文件上限（MB）', '', 1, 200),
-      h('div', { class: 'hint' }, '视频识别 = ffmpeg 抽帧 + 视觉模型看图 + 音轨 Whisper 转写；任一接口没配就会在回复里说明。')))
-    const adv = await advancedPanel(['媒体', '文件'], '媒体与文件高级参数')
-    if (adv) wrap.append(adv)
+      h('div', { class: 'card-title' }, '群聊触发与频率控制'),
+      settingSelectRow('reply.group_mode', '群聊回复模式', '默认仅回应 @ 与唤醒词，最不容易刷屏', [
+        ['mention', '只回应 @ / 唤醒词'], ['smart', '判相关性决定'], ['random', '按概率随机'], ['always', '每条都回'], ['never', '从不主动回'],
+      ], v, { def: 'mention', onAfter: renderChat }),
+      settingSwitchRow('reply.ignore_other_bots', '忽略群里其他 Bot', '关闭后多个 Bot 可自然接话，受下方窗口上限约束', v, { def: false, onAfter: renderChat }),
+      settingNumberRow('reply.group_rate_window_sec', '每人频率时间窗口', '同一群成员在该窗口内的计数周期', v, { min: 1, max: 3600, def: 60, unit: '秒', onAfter: renderChat }),
+      settingNumberRow('reply.group_rate_max_msgs', '窗口内每人最多回', '0 = 不限制；按 Bot + 群 + 发送者独立计数', v, { min: 0, max: 500, def: 5, unit: '条', onAfter: renderChat }),
+      settingNumberRow('reply.followup_sec', '唤醒后接话保持时间', '一次 @/唤醒词后短时间内无需再次 @', v, { min: 0, max: 120, def: 8, unit: '秒', onAfter: renderChat }),
+      settingSwitchRow('reply.followup_sender_only', '接话窗口仅接唤醒者', '开启后窗口内其他群友只进上下文，不单独触发', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.ignore_stickers', '忽略纯表情消息', '只发表情包不触发回复', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('reply.ignore_links_only', '忽略纯链接消息', '只发链接不触发回复', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('reply.ignore_min_chars', '过短消息忽略阈值', '少于此字数不主动接话', v, { min: 0, max: 20, def: 2, unit: '字', onAfter: renderChat }),
+    ))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '长回复拆条与发送节奏'),
+      settingSwitchRow('output.split_enabled', '启用长回复自然拆条', '按句子/换行自然拆成多条，更像真人打字', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('output.split_chars', '私聊单条字数上限', '超过该字数开始拆条', v, { min: 10, max: 500, def: 42, unit: '字', onAfter: renderChat }),
+      settingNumberRow('output.split_max', '私聊最多拆几条', '避免刷屏', v, { min: 1, max: 20, def: 4, unit: '条', onAfter: renderChat }),
+      settingNumberRow('output.group_split_chars', '群聊单条字数上限', '只影响群聊，私聊不受影响', v, { min: 10, max: 500, def: 50, unit: '字', onAfter: renderChat }),
+      settingNumberRow('output.group_split_max', '群聊最多拆几条', '防止群内刷屏', v, { min: 1, max: 20, def: 3, unit: '条', onAfter: renderChat }),
+      settingNumberRow('output.part_delay_min', '拆条最小间隔', '', v, { min: 0, max: 5, step: 0.05, def: 0.25, unit: '秒', onAfter: renderChat }),
+      settingNumberRow('output.part_delay_max', '拆条最大间隔', '', v, { min: 0, max: 5, step: 0.05, def: 0.7, unit: '秒', onAfter: renderChat }),
+      settingSwitchRow('output.typing_delay', '模拟真人打字延迟', '按本条字数略微等待后再发出', v, { def: false, onAfter: renderChat }),
+    ))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, 'QQ 斜杠指令速查'),
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, '群聊不带 @ 对全部 Bot 生效；@ 单个 Bot 只对该 Bot 生效；仅主人/管理员可用。'),
+      h('dl', { class: 'kv-grid' },
+        h('dt', {}, '/reply on | off | status'), h('dd', {}, '开启/关闭或查看当前聊天的回复状态'),
+        h('dt', {}, '/mode mention|smart|random|always|never'), h('dd', {}, '即时切换群聊触发模式'),
+        h('dt', {}, '/approve <编号> · /reject <编号>'), h('dd', {}, '主人远程批准或拒绝待审批请求'),
+        h('dt', {}, '/status · /help'), h('dd', {}, '查看当前状态与指令列表'))))
+    return
   }
 
-  const drawSession = async () => {
-    const v = await settingsValues()
-    const numInput = (key, def, min, max) => {
-      const inp = h('input', { type: 'number', min: String(min), max: String(max), value: String(Number(v[key] ?? def)) })
-      inp.addEventListener('change', () => saveSetting(key, Math.max(min, Math.min(max, Number(inp.value) || 0))))
-      return inp
+  /* --- Tab 2: 真实性与语种输出 --- */
+  if (chatActiveTab === 'truth') {
+    const langPick = (label, boolKey, targetKey) => {
+      const sel = h('select', { class: 's-select' },
+        ...[['off', '不转换（保持原文）'], ['zh', '汉语'], ['en', 'English'], ['ja', '日本語']].map(([val, txt]) => h('option', { value: val }, txt)))
+      sel.value = v[boolKey] ? (v[targetKey] || 'zh') : 'off'
+      sel.addEventListener('change', async () => {
+        const val = sel.value
+        await saveManyUnified({
+          [boolKey]: val !== 'off',
+          [targetKey]: val === 'off' ? (v[targetKey] || 'zh') : val,
+        }, { values: v, message: '语种设置已更新', onAfter: renderChat })
+      })
+      return settingRow({ key: boolKey, label, desc: '两项独立配置；选「不转换」即保持模型原始语言', control: sel, onAfterReset: renderChat })
     }
-    const pc = numInput('llm.private_session_compact_turns', 30, 0, 500)
-    const pr = numInput('llm.private_session_rotate_turns', 0, 0, 1000)
-    const gc = numInput('llm.group_session_compact_turns', 0, 0, 500)
-    const gr = numInput('llm.group_session_rotate_turns', 20, 0, 1000)
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'DSH 会话策略'),
-      h('div', { class: 'muted' }, '私聊和群聊分开设置；每个私聊、每个群聊各用独立 DSH 会话。'),
-      h('div', { class: 'card-subtitle', style: 'margin:12px 0 4px' }, '私聊'),
-      h('label', { class: 'perm-row' }, h('span', { style: 'min-width:170px' }, '多少轮自动压缩'), pc, h('span', {}, '轮'),
-        h('span', { class: 'muted' }, '0 = 关闭')),
-      h('label', { class: 'perm-row' }, h('span', { style: 'min-width:170px' }, '多少轮自动换会话'), pr, h('span', {}, '轮'),
-        h('span', { class: 'muted' }, '默认 0，不换会话；0 = 关闭')),
-      h('div', { class: 'card-subtitle', style: 'margin:14px 0 4px' }, '群聊'),
-      h('label', { class: 'perm-row' }, h('span', { style: 'min-width:170px' }, '多少轮自动压缩'), gc, h('span', {}, '轮'),
-        h('span', { class: 'muted' }, '0 = 关闭')),
-      h('label', { class: 'perm-row' }, h('span', { style: 'min-width:170px' }, '多少轮自动换会话'), gr, h('span', {}, '轮'),
-        h('span', { class: 'muted' }, '0 = 关闭')),
-      h('div', { class: 'hint' }, '长期记忆仍由 Novabot 保存，不依赖 DSH 会话。')))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '真实性与工作防幻觉'),
+      settingSwitchRow('truth.enabled', '真实性优先', '不知道就直说，不允许编造不存在的事实或执行结果', v, { def: true, onAfter: renderChat }),
+      settingSelectRow('truth.work_mode', '工作话题严格模式', '工作/代码/文件类话题强制只讲可验证结果', [
+        ['auto', '主人私聊自动识别'], ['always', '始终严格'], ['off', '关闭工作模式'],
+      ], v, { def: 'auto', onAfter: renderChat }),
+      settingSwitchRow('truth.strict_unknown', '无依据时明确说不确定', '', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('truth.allow_roleplay', '允许社交玩笑与角色扮演', '保留人设语气，但不以编造事实撑人设', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('truth.guard_actions', '拦截“假称已完成”', '无真实工具调用证据却声称已修改/删除时自动拦截纠正', v, { def: true, onAfter: renderChat }),
+    ))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '输出语种与内容清洗'),
+      langPick('文字回复语种转换', 'chat.text_convert_language', 'chat.text_target_language'),
+      langPick('语音合成语种转换', 'voice.language_convert', 'voice.target_language'),
+      settingSwitchRow('output.clean_markdown', '自动去除 Markdown 符号', 'QQ 不渲染 **加粗** 等语法，清理后更自然', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('output.sticker_enabled', '允许在输出中附带表情包', '关闭后不发手动或自动配图表情包', v, { def: true, onAfter: renderChat }),
+    ))
+    return
   }
 
-  const drawPermissions = async () => {
-    const data = await api('/api/permissions' + accountQuery()).catch(() => ({}))
+  /* --- Tab 3: 互动行为（戳一戳 & 贴表情） --- */
+  if (chatActiveTab === 'behavior') {
+    const emojiOptions = [
+      ['qq_smile', '微笑', '无语、礼貌性冷笑、阴阳怪气', '/static/emoji/qq/14.png'],
+      ['qq_tease', '调皮', '开玩笑、逗人、不正经', '/static/emoji/qq/12.png'],
+      ['qq_laugh', '笑哭', '爆笑、绷不住、觉得离谱', '/static/emoji/qq/182.png'],
+      ['qq_eat_candy', '吃糖', '吃糖、甜、围观吃瓜式看戏', '/static/emoji/qq/324.png'],
+      ['qq_cover', '捂脸', '没眼看、害羞、替人尴尬', '/static/emoji/qq/264.png'],
+      ['qq_peek', '暗中观察', '潜水偷看、悄悄围观', '/static/emoji/qq/269.png'],
+      ['qq_melon', '吃瓜', '看热闹、吃瓜围观', '/static/emoji/qq/271.png'],
+      ['qq_like', '点赞', '认可、赞同、点个赞', '/static/emoji/qq/201.png'],
+      ['qq_heart', '爱心', '喜欢、示好、比心', '/static/emoji/qq/66.png'],
+      ['qq_broken', '心碎', '破防、难过、心碎', '/static/emoji/qq/67.png'],
+      ['qq_angry', '发怒', '生气、警告、不爽', '/static/emoji/qq/11.png'],
+      ['qq_roll', '嫌弃', '嫌弃、白眼、无语', '/static/emoji/qq/323.png'],
+      ['qq_cry', '快哭了', '委屈、快哭了、破防边缘', '/static/emoji/qq/107.png'],
+      ['qq_wronged', '委屈', '委屈、可怜巴巴', '/static/emoji/qq/106.png'],
+      ['qq_shock', '惊恐', '震惊、害怕、被吓到', '/static/emoji/qq/26.png'],
+      ['qq_cool', '酷', '耍帅、认可、酷', '/static/emoji/qq/16.png'],
+      ['qq_thumb', '赞', '点赞、赞许', '/static/emoji/qq/76.png'],
+      ['qq_clap', '鼓掌', '鼓掌、喝彩，也常用来反讽', '/static/emoji/qq/99.png'],
+      ['qq_bow', '抱拳', '感谢、承让、告辞', '/static/emoji/qq/118.png'],
+      ['qq_ok', 'OK', '收到、同意、没问题', '/static/emoji/qq/124.png'],
+      ['qq_touchfish', '摸鱼', '摸鱼、偷懒、划水', '/static/emoji/qq/285.png'],
+      ['qq_crack', '裂开', '裂开、崩溃、受不了', '/static/emoji/qq/357.png'],
+      ['qq_doge', '汪汪', '狗头、自嘲、单身狗', '/static/emoji/qq/277.png'],
+      ['qq_salute', '敬礼', '敬礼、收到、尊敬', '/static/emoji/qq/282.png'],
+      ['qq_sweat', '流汗', '流汗、尴尬、无语', '/static/emoji/qq/27.png'],
+      ['qq_sleep', '睡', '困、无聊、不想理', '/static/emoji/qq/8.png'],
+      ['qq_sad', '难过', '失落、难过', '/static/emoji/qq/15.png'],
+      ['qq_rose', '玫瑰', '感谢、示好、送花', '/static/emoji/qq/63.png'],
+      ['qq_question', '疑问', '疑惑、不解、质疑', '/static/emoji/qq/32.png'],
+      ['qq_shh', '嘘', '保密、安静、别声张', '/static/emoji/qq/33.png'],
+      ['qq_goodbye', '再见', '无语到不想聊、生气告别', '/static/emoji/qq/39.png'],
+      ['qq_awkward', '尴尬', '尴尬、社死、不好意思', '/static/emoji/qq/10.png'],
+      ['qq_cute', '可爱', '可爱、撒娇、夸奖', '/static/emoji/qq/21.png'],
+      ['lollipop', '棒棒糖', '哄人、给糖、甜头', '/static/emoji/qq/147.png'],
+      ['candy', '🍬', '糖、哄人、甜头', ''],
+      ['bolt', '⚡', '电、雷、吐槽、被击中', ''],
+    ]
+    const defaultHints = Object.fromEntries(emojiOptions.map(([id, , hint]) => [id, hint]))
+    const allowed = new Set(v['behavior.emojis'] || [])
+    let customHints = {}
+    try { customHints = JSON.parse(v['behavior.emoji_hints'] || '{}') || {} } catch {}
+    const hintText = (id) => customHints[id] || defaultHints[id] || '点击填写含义'
+    const saveHints = () => saveSettingUnified('behavior.emoji_hints', JSON.stringify(customHints), { values: v })
+
+    const editHint = (id, span) => {
+      if (span.querySelector('input')) return
+      const input = h('input', { type: 'text', value: customHints[id] || defaultHints[id] || '', style: 'width:180px;font-size:11px' })
+      span.textContent = ''
+      span.append(input)
+      input.focus(); input.select()
+      let done = false
+      const finish = async (ok) => {
+        if (done) return; done = true
+        if (ok) {
+          const val = input.value.trim()
+          if (val) customHints[id] = val; else delete customHints[id]
+          await saveHints()
+        }
+        span.textContent = hintText(id)
+      }
+      input.addEventListener('click', ev => ev.stopPropagation())
+      input.addEventListener('keydown', ev => {
+        ev.stopPropagation()
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(true) }
+        if (ev.key === 'Escape') { ev.preventDefault(); finish(false) }
+      })
+      input.addEventListener('blur', () => finish(true))
+    }
+
+    const emojiBoxes = []
+    const emojiAll = h('input', { type: 'checkbox' })
+    const emojiGrid = h('div', { class: 'form-grid' })
+    const syncEmojiAll = () => { emojiAll.checked = emojiOptions.every(([id]) => allowed.has(id)) }
+    emojiAll.addEventListener('change', async () => {
+      allowed.clear()
+      if (emojiAll.checked) for (const [id] of emojiOptions) allowed.add(id)
+      for (const cb of emojiBoxes) cb.checked = emojiAll.checked
+      syncEmojiAll()
+      await saveSettingUnified('behavior.emojis', [...allowed], { values: v })
+    })
+    for (const [id, face, , iconSrc] of emojiOptions) {
+      const cb = h('input', { type: 'checkbox' }); cb.checked = allowed.has(id)
+      cb.addEventListener('change', async () => {
+        if (cb.checked) allowed.add(id); else allowed.delete(id)
+        syncEmojiAll()
+        await saveSettingUnified('behavior.emojis', [...allowed], { values: v })
+      })
+      emojiBoxes.push(cb)
+      const hintSpan = h('span', { class: 'muted', style: 'margin-left:8px;font-size:10.5px;cursor:pointer;text-decoration:underline dotted', title: '点击自定义这个表情的含义（全局共用）' }, hintText(id))
+      hintSpan.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); editHint(id, hintSpan) })
+      emojiGrid.append(h('label', { class: 'perm-row' }, cb,
+        h('span', {}, iconSrc ? h('img', { src: iconSrc, style: 'width:22px;height:22px;vertical-align:middle;margin-right:5px' }) : null, face, hintSpan)))
+    }
+    syncEmojiAll()
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '戳一戳与群贴表情策略'),
+      settingSwitchRow('behavior.enabled', '启用互动行为总开关', '戳一戳回戳与给群消息贴表情均受此开关控制', v, { def: true, onAfter: renderChat }),
+      settingSwitchRow('behavior.poke_enabled', '被戳时回戳', '关闭后只正常文字回复，不戳回去', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('behavior.poke_back_rate', '回戳概率', '避免每次都机械回戳', v, { min: 0, max: 100, def: 35, unit: '%', onAfter: renderChat }),
+      settingSwitchRow('behavior.poke_stranger', '允许回戳非主人/管理员', '', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('behavior.poke_cooldown_sec', '同一人回戳冷却', '', v, { min: 0, max: 3600, def: 60, unit: '秒', onAfter: renderChat }),
+      settingSwitchRow('behavior.react_enabled', '给群消息贴 QQ 表情回应', '仅在群聊生效', v, { def: true, onAfter: renderChat }),
+      settingNumberRow('behavior.react_reply_rate', '贴表情触发概率', '0 = 不提供选项，100 = 每轮都由模型决定是否贴', v, { min: 0, max: 100, def: 30, unit: '%', onAfter: renderChat }),
+      settingNumberRow('behavior.react_cooldown_sec', '贴表情冷却', '', v, { min: 0, max: 3600, def: 10, unit: '秒', onAfter: renderChat }),
+      settingNumberRow('behavior.max_per_hour', '每小时互动总上限', '', v, { min: 1, max: 200, def: 10, unit: '次', onAfter: renderChat }),
+    ))
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'wb-card-head' },
+        h('div', { class: 'card-title', style: 'margin:0' }, '允许贴出的 QQ 表情', h('span', { class: 'badge' }, `${emojiOptions.length} 个`)),
+        h('label', { style: 'display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer' }, emojiAll, '全选')),
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, '点击每个表情后面的灰色含义文字可直接修改（所有 Bot 共用同一份含义词典）。'),
+      emojiGrid))
+    return
+  }
+
+  /* --- Tab 4: 表情包库与内置工具 --- */
+  const st = await api('/api/stickers/status?account_id=' + q()).catch(() => ({}))
+  let qtext = '', scope = '', renderSeq = 0
+  const grid = h('div', { class: 'sticker-grid' })
+
+  const openStickerEdit = (it) => {
+    const mask = h('div', { class: 'modal-mask' })
+    const name = h('input', { type: 'text', class: 'wide', maxlength: '12', value: it.name || '' })
+    const tags = h('input', { type: 'text', class: 'wide', placeholder: '逗号分隔', value: (it.tags || []).join(', ') })
+    const scopeSel = h('select')
+    for (const [key, label] of Object.entries(st.scopes || {})) scopeSel.append(h('option', { value: key }, label))
+    scopeSel.value = it.scope || 'owner_only'
+    const enabled = h('input', { type: 'checkbox' }); enabled.checked = it.enabled !== false
+    const description = h('textarea', { rows: '3' }); description.value = it.description || ''
+    const text = h('textarea', { rows: '2' }); text.value = it.text || ''
+    const emotion = h('input', { type: 'text', class: 'wide', maxlength: '20', value: it.emotion || '' })
+    const meaning = h('textarea', { rows: '3' }); meaning.value = it.meaning || ''
+    const useWhen = h('textarea', { rows: '2' }); useWhen.value = it.use_when || ''
+    const avoidWhen = h('textarea', { rows: '2' }); avoidWhen.value = it.avoid_when || ''
+    const manualHint = h('textarea', { rows: '2', placeholder: '人工描述会作为最高优先级' }); manualHint.value = it.analysis_hint || ''
+    const preview = h('img', { src: '/api/stickers/image/' + it.md5 + '?account_id=' + q(), style: 'max-width:110px;max-height:110px;border-radius:8px;display:block;margin-bottom:10px' })
+    const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+    mask.addEventListener('click', (e) => { if (e.target === mask) close() })
+
+    const analyzeBtn = h('button', {
+      class: 'btn btn-ghost',
+      onclick: async () => {
+        analyzeBtn.disabled = true; analyzeBtn.textContent = '理解中…'
+        try {
+          const r = await api('/api/stickers/' + it.md5 + '/analyze?account_id=' + q(), { method: 'POST', body: { hint: manualHint.value } })
+          if (!r.ok) toast(r.error || '理解失败', 'err')
+          else {
+            const x = r.item || {}
+            description.value = x.description || ''; text.value = x.text || ''; emotion.value = x.emotion || ''
+            meaning.value = x.meaning || ''; useWhen.value = x.use_when || ''; avoidWhen.value = x.avoid_when || ''
+            tags.value = (x.tags || []).join(', ')
+            toast('模型已重新理解，可修改后保存', 'ok')
+          }
+        } catch (e) { toast(e.message, 'err') }
+        finally { analyzeBtn.disabled = false; analyzeBtn.textContent = '重新理解' }
+      },
+    }, '重新理解')
+
+    const field = (lbl, ctl) => h('div', { class: 'form-row' }, h('label', {}, lbl), ctl)
+    mask.append(h('div', { class: 'modal', style: 'width:min(660px,94vw)' },
+      h('div', { class: 'modal-head' }, h('div', { class: 'modal-title' }, '编辑表情')),
+      h('div', { class: 'modal-body', style: 'max-height:68vh;overflow:auto' },
+        preview,
+        h('div', { class: 'form-grid' }, field('名字', name), field('标签', tags), field('适用范围', scopeSel), field('启用', enabled)),
+        field('画面描述', description), field('图中文字', text), field('主要情绪', emotion),
+        field('含义', meaning), field('适合场景', useWhen), field('不适合场景', avoidWhen), field('人工描述（优先参考）', manualHint)),
+      h('div', { class: 'modal-foot' },
+        h('button', { class: 'btn btn-ghost', onclick: close }, '取消'),
+        analyzeBtn,
+        h('button', {
+          class: 'btn btn-primary',
+          onclick: async () => {
+            const r = await api('/api/stickers/' + it.md5 + '/update', {
+              method: 'POST',
+              body: {
+                account_id: currentAccount || '', name: name.value.trim(),
+                tags: tags.value.split(/[,，]/).map(x => x.trim()).filter(Boolean),
+                scope: scopeSel.value || 'owner_only', enabled: enabled.checked,
+                description: description.value, text: text.value, analysis_hint: manualHint.value,
+                emotion: emotion.value, meaning: meaning.value, use_when: useWhen.value, avoid_when: avoidWhen.value,
+              },
+            }).catch(e => ({ ok: false, error: e.message }))
+            if (!r.ok) return toast(r.error || '保存失败', 'err')
+            close(); loadGrid()
+          },
+        }, '保存'))))
+    document.body.append(mask)
+    requestAnimationFrame(() => mask.classList.add('show'))
+  }
+
+  let curItems = [], drawn = 0, observer = null, imgObserver = null, sentinel = null
+  const stickerCard = (it) => {
+    const img = h('img', { 'data-src': '/api/stickers/image/' + it.md5 + '?account_id=' + q(), alt: it.name || '', loading: 'lazy', decoding: 'async' })
+    imgObserver?.observe(img)
+    return h('div', { class: 'sticker-card' },
+      img,
+      h('div', { class: 'sticker-name' }, it.name || '未命名'),
+      h('div', { class: 'muted' }, (it.tags || []).map(x => '#' + x).join(' ')),
+      h('div', { class: 'sticker-meaning' }, it.meaning || it.description || '还没理解含义'),
+      h('div', { class: 'sticker-actions' },
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openStickerEdit(it) }, '编辑'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => { if (!confirm('删掉这张表情？')) return; await api('/api/stickers/' + it.md5 + '?account_id=' + q(), { method: 'DELETE' }); loadGrid() } }, '删除')))
+  }
+  const drawNext = (n = 24) => {
+    const frag = document.createDocumentFragment()
+    const end = Math.min(drawn + n, curItems.length)
+    for (; drawn < end; drawn++) frag.append(stickerCard(curItems[drawn]))
+    if (sentinel) grid.insertBefore(frag, sentinel); else grid.append(frag)
+    if (drawn >= curItems.length && sentinel) { observer?.unobserve(sentinel); sentinel.remove(); sentinel = null }
+    else if (sentinel) sentinel.textContent = `已显示 ${drawn}/${curItems.length}，继续下滑加载`
+  }
+  const loadGrid = async () => {
+    const my = ++renderSeq
+    observer?.disconnect(); imgObserver?.disconnect()
+    sentinel = null; drawn = 0
+    grid.innerHTML = '<div class="muted" style="padding:14px">加载表情库…</div>'
+    const r = await api('/api/stickers?account_id=' + q() + '&q=' + encodeURIComponent(qtext) + '&scope=' + encodeURIComponent(scope)).catch(() => ({ items: [] }))
+    if (my !== renderSeq) return
+    curItems = r.items || []
+    grid.innerHTML = ''
+    if (!curItems.length) { grid.append(h('div', { class: 'muted' }, '还没有表情；可同步 QQ 收藏或手动上传。')); return }
+    sentinel = h('div', { class: 'muted', style: 'padding:12px 4px;text-align:center;font-size:11px' }, '')
+    grid.append(sentinel)
+    imgObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting && e.target.dataset.src && e.target.getAttribute('src') !== e.target.dataset.src) e.target.src = e.target.dataset.src
+      }
+    }, { root: null, rootMargin: '120px' })
+    observer = new IntersectionObserver((entries) => { if (entries.some(e => e.isIntersecting)) drawNext(20) }, { root: grid, rootMargin: '60px' })
+    observer.observe(sentinel)
+    drawNext(24)
+  }
+
+  const search = h('input', { type: 'search', placeholder: '搜名字/标签', oninput: () => { qtext = search.value; clearTimeout(search._t); search._t = setTimeout(loadGrid, 180) } })
+  const scopeSel = h('select', { onchange: () => { scope = scopeSel.value; loadGrid() } },
+    h('option', { value: '' }, '全部范围'), h('option', { value: 'owner_only' }, '只主人私聊'), h('option', { value: 'private_safe' }, '私聊可用'), h('option', { value: 'group_safe' }, '群聊/私聊可用'), h('option', { value: 'shared' }, '全部可用'))
+  const fileInput = h('input', { type: 'file', accept: 'image/*', style: 'display:none' })
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files?.[0]; if (!f) return
+    const fd = new FormData(); fd.append('file', f); fd.append('name', f.name.replace(/\.[^.]+$/, '').slice(0, 12)); fd.append('tags', ''); fd.append('scope', 'owner_only'); fd.append('account_id', currentAccount || '')
+    const res = await fetch('/api/stickers/upload', { method: 'POST', headers: panelToken ? { 'X-Panel-Token': panelToken } : {}, body: fd })
+    const r = await res.json().catch(() => ({ ok: false }))
+    if (!r.ok) return toast(r.error || '上传失败', 'err')
+    toast('已放进表情库', 'ok'); loadGrid()
+  })
+
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '表情包收集与自动配图'),
+    settingSwitchRow('stickers.enabled', '启用表情包功能', '', v, { def: true, onAfter: renderChat }),
+    settingSwitchRow('stickers.qq_sync', 'QQ 收藏双向同步', 'QQ 收藏与本账号本地表情库互补同步', v, { def: true, onAfter: renderChat }),
+    settingSwitchRow('stickers.collect', '自动偷聊天里的表情包', '默认关闭；开启后按每小时上限自动收录', v, { def: false, onAfter: renderChat }),
+    settingSwitchRow('stickers.auto_send', '回复后按概率自动配图', '', v, { def: true, onAfter: renderChat }),
+    settingNumberRow('stickers.auto_private', '私聊自动配图概率', '', v, { min: 0, max: 100, def: 6, unit: '%', onAfter: renderChat }),
+    settingNumberRow('stickers.auto_group', '群聊自动配图概率', '', v, { min: 0, max: 100, def: 12, unit: '%', onAfter: renderChat }),
+    settingNumberRow('stickers.cooldown_sec', '同一聊天自动表情冷却', '0 = 不冷却', v, { min: 0, max: 3600, def: 0, unit: '秒', onAfter: renderChat })))
+
+  wrap.append(h('div', { class: 'card sticker-library-card' },
+    h('div', { class: 'wb-card-head' },
+      h('div', { class: 'card-title', style: 'margin:0' }, '表情库', h('span', { class: 'badge' }, String(st.count || 0))),
+      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            if (!confirm('双向同步当前 QQ 收藏？')) return
+            const r = await api('/api/stickers/sync_qq?account_id=' + q(), { method: 'POST' }).catch(e => ({ ok: false, error: e.message }))
+            if (!r.ok) return toast(r.error || '同步失败', 'err')
+            toast(`同步完成：入本地 ${r.added_local}，入 QQ ${r.added_qq}`, 'ok'); loadGrid()
+          },
+        }, '同步 QQ 收藏'),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            if (!st.count) return toast('表情库是空的', 'err')
+            if (!confirm('重新用视觉模型理解全部表情？耗时较长。')) return
+            const r = await api('/api/stickers/analyze_all?account_id=' + q(), { method: 'POST' }).catch(e => ({ ok: false, error: e.message }))
+            toast(r.ok ? '已启动后台批量理解任务' : (r.error || '启动失败'), r.ok ? 'ok' : 'err')
+          },
+        }, '批量 AI 理解'),
+        h('button', { class: 'btn btn-primary btn-sm', onclick: () => fileInput.click() }, '上传表情'),
+        fileInput)),
+    h('div', { class: 'sticker-tools' }, search, scopeSel),
+    grid))
+  loadGrid()
+
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '内置辅助工具（笔记 / 提醒 / 搜索）'),
+    settingSwitchRow('tools.enabled', '启用 Novabot 内置工具调用', '允许模型调用本地笔记、定时提醒等内置函数', v, { def: true, onAfter: renderChat }),
+    settingSwitchRow('tools.lazy_select', '按话题按需挂载工具', '减少无关工具占用的上下文 token', v, { def: true, onAfter: renderChat }),
+    settingNumberRow('tools.max_per_call', '单轮最多调用工具数', '', v, { min: 1, max: 10, def: 5, unit: '个', onAfter: renderChat }),
+    settingNumberRow('tools.timeout_sec', '单个工具超时上限', '', v, { min: 1, max: 600, def: 30, unit: '秒', onAfter: renderChat })))
+}
+
+/* ============================================================
+   页面 5：独立一级「权限与审批」安全中心（4 标签按请求执行顺序排布）
+   ============================================================ */
+async function renderPermissionsCenter() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['whitelist', 'tiers', 'approval', 'privacy'].includes(pendingSubTab)) {
+    permActiveTab = pendingSubTab
+    pendingSubTab = ''
+  }
+
+  const [valsResp, permData, colStatus] = await Promise.all([
+    api('/api/settings/values' + accQuery()).catch(() => ({ values: {} })),
+    api('/api/permissions' + accQuery()).catch(() => ({})),
+    api('/api/collab/status' + accQuery()).catch(() => ({})),
+  ])
+  if (mySeq !== _navSeq) return
+  const main = $('#main')
+  main.innerHTML = ''
+  const wrap = h('div', { class: 'main-inner' })
+  main.append(wrap)
+  const v = valsResp.values || {}
+
+  const syncMap = {
+    whitelist: [['白名单', '聊天'], '白名单'],
+    approval: [['审批'], '审批策略'],
+    privacy: [['隐私'], '隐私隔离'],
+  }
+  const syncPair = syncMap[permActiveTab]
+
+  wrap.append(pageHead(
+    '权限与审批',
+    `谁能找她 → 拥有什么能力 (caps) → 敏感动作怎么批 → 隐私防泄露 · ${accountLabel()}`,
+    syncPair ? sectionSyncButton(syncPair[0], syncPair[1]) : null,
+    h('button', { class: 'btn btn-secondary btn-sm', onclick: () => openSimulatorDrawer() }, '🧪 模拟本轮权限包'),
+    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openApprovalsDrawer() }, `🔔 待审批队列 (${colStatus.pending_count || 0})`),
+  ))
+
+  wrap.append(segmentedTabs([
+    ['whitelist', '① 主人与接入白名单'],
+    ['tiers', '② 聊天权限档位 (caps)'],
+    ['approval', '③ 操作审批策略', colStatus.pending_count || ''],
+    ['privacy', '④ 隐私隔离边界'],
+  ], permActiveTab, (next) => {
+    permActiveTab = next
+    renderPermissionsCenter()
+  }))
+
+  /* --- Tab 1: 主人与接入白名单 --- */
+  if (permActiveTab === 'whitelist') {
+    const ownerInp = h('input', { type: 'text', class: 'wide s-text', value: String(v['security.owner_qq'] || permData.owner_qq || ''), placeholder: '输入主人 QQ 号' })
+    const saveOwnerBtn = h('button', {
+      class: 'btn btn-primary btn-sm',
+      onclick: async () => {
+        const r = await api('/api/system/owner', { method: 'POST', body: { qq: ownerInp.value.trim(), account_id: currentAccount } }).catch(e => ({ ok: false, error: e.message }))
+        if (!r.ok) return toast(r.error || '保存失败', 'err')
+        toast(currentAccount ? '当前 Bot 主人 QQ 已更新' : '全局主人 QQ 已更新并同步到所有 Bot', 'ok')
+        renderPermissionsCenter()
+      },
+    }, '保存')
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '主人身份识别'),
+      settingRow({
+        key: 'security.owner_qq',
+        label: '主人 QQ 号',
+        desc: currentAccount ? '仅修改当前 Bot 的主人 QQ；主人在任何聊天都拥有「主人权限」档' : '在「全部」视图保存将同步更新全局默认及所有 Bot 的主人 QQ',
+        control: h('div', { style: 'display:flex;gap:8px;align-items:center' }, ownerInp, saveOwnerBtn),
+        onAfterReset: renderPermissionsCenter,
+      }),
+      settingTextRow('chat.owner_title', '对主人的默认称呼', '人格卡未单独填称呼时使用，如：主人 / 老师 / 老板', v, { placeholder: '主人', onAfter: renderPermissionsCenter })))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '私聊与群聊接入白名单'),
+      settingSelectRow('chat.private_access', '私聊接入策略', '决定哪些 QQ 可以私聊 Bot（主人与管理员始终允许）', [
+        ['all', '所有人都回'], ['whitelist', '仅白名单 QQ'], ['owner', '只回主人'], ['off', '关闭全部私聊'],
+      ], v, { def: 'all', onAfter: renderPermissionsCenter }),
+      settingSelectRow('chat.group_access', '群聊接入策略', '决定哪些 QQ 群允许 Bot 接入回复', [
+        ['all', '所有群'], ['whitelist', '仅白名单群'], ['off', '关闭全部群聊'],
+      ], v, { def: 'all', onAfter: renderPermissionsCenter }),
+      h('div', { style: 'margin-top:10px;display:flex;flex-direction:column;gap:8px' },
+        buildWhitelistEditor('security.private_whitelist', '私聊白名单（QQ 号）', v, renderPermissionsCenter),
+        buildWhitelistEditor('security.group_whitelist', '群白名单（群号）', v, renderPermissionsCenter))))
+    return
+  }
+
+  /* --- Tab 2: 聊天权限档位 (PermissionService 唯一权限源) --- */
+  if (permActiveTab === 'tiers') {
+    const data = permData
     const profiles = data.profiles || {}
     const customTiers = data.custom_tiers || []
     const tierKeys = ['tier1', ...customTiers]
-    let active = 'owner'
-    const box = h('div', { class: 'perm-tabs' })
+    let activeTier = 'owner'
+    const tierTabs = h('div', { class: 'perm-tabs' })
     const editor = h('div', { class: 'card perm-editor' })
     const tierLabel = (key) => profiles[key]?.name || key
+
     const drawEditor = () => {
-      box.innerHTML = ''
-      for (const key of ['owner', 'admin', 'tier1', ...customTiers])
-        box.append(h('button', { class: 'btn ' + (active === key ? 'btn-primary' : 'btn-ghost') + ' btn-sm', onclick: () => { active = key; drawEditor() } }, tierLabel(key)))
-      const p = profiles[active] || {}
+      tierTabs.innerHTML = ''
+      for (const key of ['owner', 'admin', 'tier1', ...customTiers]) {
+        tierTabs.append(h('button', {
+          class: 'btn ' + (activeTier === key ? 'btn-primary' : 'btn-ghost') + ' btn-sm',
+          onclick: () => { activeTier = key; drawEditor() },
+        }, tierLabel(key)))
+      }
+      const p = profiles[activeTier] || {}
       const checks = {}
       editor.innerHTML = ''
-      editor.append(h('div', { class: 'card-title' }, p.name || active))
+      editor.append(h('div', { class: 'card-title' }, `${p.name || activeTier} (${activeTier})`))
       let nameInput = null
-      if (customTiers.includes(active)) {
+      if (customTiers.includes(activeTier)) {
         nameInput = h('input', { type: 'text', value: String(p.name || ''), style: 'width:220px' })
-        editor.append(h('label', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '档位名称'), nameInput))
+        editor.append(settingRow({ label: '自定义档位名称', control: nameInput, compact: true }))
       }
       for (const [cap, label] of Object.entries(data.cap_labels || {})) {
-        const cb = h('input', { type: 'checkbox' }); cb.checked = Boolean(p[cap]); checks[cap] = cb
-        editor.append(h('label', { class: 'perm-row' }, cb, h('span', {}, label)))
+        const sw = h('div', { class: 'switch' + (p[cap] ? ' on' : '') })
+        sw.addEventListener('click', () => sw.classList.toggle('on'))
+        checks[cap] = sw
+        editor.append(settingRow({ label, desc: `能力标识：caps.${cap}`, control: sw, compact: true }))
       }
-      const actions = h('div', { class: 'plugin-actions' },
-        h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-          const values = {}; for (const [k, cb] of Object.entries(checks)) values[k] = cb.checked
-          const r = await api('/api/permissions/profile' + accountQuery(), { method: 'POST', body: {
-            key: active, values, name: nameInput ? nameInput.value.trim() : (p.name || ''),
-          } })
-          if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('权限档已保存', 'ok'); draw()
-        } }, '保存这一档'))
-      if (customTiers.includes(active)) {
-        actions.append(h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-          if (!confirm(`删除「${p.name || active}」这个档位？使用它的账号会回到默认。`)) return
-          const r = await api('/api/permissions/tier/delete' + accountQuery(), { method: 'POST', body: { key: active } })
-          if (!r.ok) return toast(r.error || '删除失败', 'err')
-          toast('档位已删除', 'ok'); active = 'tier1'; draw()
-        } }, '删除这个档位'))
+      const actions = h('div', { class: 'plugin-actions', style: 'margin-top:12px' },
+        h('button', {
+          class: 'btn btn-primary btn-sm',
+          onclick: async () => {
+            const values = {}
+            for (const [k, sw] of Object.entries(checks)) values[k] = sw.classList.contains('on')
+            const r = await api('/api/permissions/profile' + accQuery(), {
+              method: 'POST',
+              body: { key: activeTier, values, name: nameInput ? nameInput.value.trim() : (p.name || '') },
+            })
+            if (!r.ok) return toast(r.error || '保存失败', 'err')
+            toast('权限档已保存，下一轮立即生效', 'ok')
+            renderPermissionsCenter()
+          },
+        }, '保存这一档'))
+      if (customTiers.includes(activeTier)) {
+        actions.append(h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            if (!confirm(`删除「${p.name || activeTier}」这个档位？`)) return
+            const r = await api('/api/permissions/tier/delete' + accQuery(), { method: 'POST', body: { key: activeTier } })
+            if (!r.ok) return toast(r.error || '删除失败', 'err')
+            toast('档位已删除', 'ok'); activeTier = 'tier1'; renderPermissionsCenter()
+          },
+        }, '删除这个档位'))
       }
       editor.append(actions)
     }
     drawEditor()
 
-    const defaultCard = h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '默认档位'),
-      h('label', { class: 'perm-row' }, h('span', {}, '没有单独设置的聊天使用：'), h('b', {}, '默认')))
-
-    const customRows = h('div', { class: 'perm-chat-list' })
-    for (const key of customTiers) {
-      customRows.append(h('div', { class: 'perm-chat-row' },
-        h('div', { class: 'perm-chat-name' }, tierLabel(key), h('div', { class: 'muted', style: 'font-size:10px' }, key)),
-        h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-          if (!confirm(`删除「${tierLabel(key)}」？使用它的账号会回到默认。`)) return
-          const r = await api('/api/permissions/tier/delete' + accountQuery(), { method: 'POST', body: { key } })
-          if (!r.ok) return toast(r.error || '删除失败', 'err'); toast('档位已删除', 'ok'); draw()
-        } }, '删除')))
-    }
-    if (!customTiers.length) customRows.append(h('div', { class: 'muted' }, '还没有自定义档位'))
-    const tierName = h('input', { type: 'text', placeholder: '新档位名称', style: 'width:180px' })
-    const addTier = h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-      const r = await api('/api/permissions/tier/add' + accountQuery(), { method: 'POST', body: { name: tierName.value.trim() } })
-      if (!r.ok) return toast(r.error || '添加失败', 'err'); toast('档位已添加', 'ok'); draw()
-    } }, '添加档位')
-    const tierCard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '档位管理'),
-      h('div', { class: 'hint' }, '主人权限、管理员权限、默认固定；其他档位可以自己添加和删除。'),
-      customRows, h('div', { class: 'perm-chat-row' }, tierName, addTier))
-
-    const accountRows = h('div', { class: 'perm-chat-list' })
-    const ownerQq = String(data.owner_qq || '')
-    accountRows.append(h('div', { class: 'perm-chat-row' },
-      h('div', { class: 'perm-chat-name' }, '主人账号', h('div', { class: 'muted', style: 'font-size:10px' }, ownerQq || '未设置主人 QQ')),
-      h('span', { class: 'tag ok' }, '主人权限（任何聊天）')))
-    for (const [qq, tier] of Object.entries(data.users || {})) {
-      const usel = h('select', {})
-      for (const x of tierKeys) usel.append(h('option', { value: x, selected: tier === x || null }, tierLabel(x)))
-      usel.addEventListener('change', async () => {
-        const r = await api('/api/permissions/user' + accountQuery(), { method: 'POST', body: { qq, tier: usel.value } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('账号权限已更新', 'ok')
-      })
-      const del = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-        const r = await api('/api/permissions/user' + accountQuery(), { method: 'POST', body: { qq, tier: '' } })
-        if (!r.ok) return toast(r.error || '删除失败', 'err'); toast('已删除账号权限', 'ok'); draw()
-      } }, '删除')
-      accountRows.append(h('div', { class: 'perm-chat-row' },
-        h('div', { class: 'perm-chat-name' }, qq), h('div', { style: 'display:flex;gap:6px;align-items:center' }, usel, del)))
-    }
-    const newQq = h('input', { type: 'text', placeholder: 'QQ 号', style: 'width:130px' })
-    const newTier = h('select', {})
-    for (const x of tierKeys) newTier.append(h('option', { value: x }, tierLabel(x)))
-    const addUser = h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-      const r = await api('/api/permissions/user' + accountQuery(), { method: 'POST', body: { qq: newQq.value.trim(), tier: newTier.value } })
-      if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('账号权限已保存', 'ok'); draw()
-    } }, '添加账号权限')
-    const accountCard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '按账号权限'),
-      h('div', { class: 'hint' }, '权限跟账号走，不跟私聊/群聊走；主人在任何群都保持主人权限。'),
-      accountRows, h('div', { class: 'perm-chat-row' }, newQq, newTier, addUser))
+    const tierName = h('input', { type: 'text', placeholder: '输入新档位名称，如：熟人只读档', style: 'width:220px' })
+    const tierCard = h('div', { class: 'card' },
+      h('div', { class: 'wb-card-head' },
+        h('div', { class: 'card-title', style: 'margin:0' }, '自定义权限档管理'),
+        h('div', { style: 'display:flex;gap:8px;align-items:center' }, tierName,
+          h('button', {
+            class: 'btn btn-primary btn-sm',
+            onclick: async () => {
+              const r = await api('/api/permissions/tier/add' + accQuery(), { method: 'POST', body: { name: tierName.value.trim() } })
+              if (!r.ok) return toast(r.error || '添加失败', 'err')
+              toast('自定义档位已添加', 'ok'); renderPermissionsCenter()
+            },
+          }, '新增档位'))),
+      h('div', { class: 'hint' }, 'DSH 与反重力衍生联动均严格以本页布尔 cap 为唯一权限来源，未勾选的能力在底层 Hook 与接口层全部强拦截。'))
 
     const adminRows = h('div', { class: 'perm-chat-list' })
     for (const qq of (data.admins || [])) {
       adminRows.append(h('div', { class: 'perm-chat-row' },
-        h('div', { class: 'perm-chat-name' }, qq, h('div', { class: 'muted', style: 'font-size:10px' }, '管理员')),
-        h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-          const r = await api('/api/permissions/admin' + accountQuery(), { method: 'POST', body: { qq, enabled: false } })
-          if (!r.ok) return toast(r.error || '删除失败', 'err'); toast('已移出管理员', 'ok'); draw()
-        } }, '移除')))
+        h('div', { class: 'perm-chat-name' }, qq, h('div', { class: 'muted', style: 'font-size:10px' }, '管理员档位')),
+        h('button', {
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            const r = await api('/api/permissions/admin' + accQuery(), { method: 'POST', body: { qq, enabled: false } })
+            if (!r.ok) return toast(r.error || '移除失败', 'err')
+            toast('已移出管理员', 'ok'); renderPermissionsCenter()
+          },
+        }, '移除')))
     }
-    if (!(data.admins || []).length) adminRows.append(h('div', { class: 'muted' }, '还没有管理员'))
-    const adminQq = h('input', { type: 'text', placeholder: 'QQ 号', style: 'width:130px' })
-    const addAdmin = h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-      const r = await api('/api/permissions/admin' + accountQuery(), { method: 'POST', body: { qq: adminQq.value.trim(), enabled: true } })
-      if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('已加管理员', 'ok'); draw()
-    } }, '添加管理员')
-    const adminCard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '管理员名单'),
-      h('div', { class: 'hint' }, '管理员默认算聊天白名单，不需要再加私聊白名单；默认只读本地文件，不能改/删/跑命令，其他权限默认开。'),
-      adminRows, h('div', { class: 'perm-chat-row' }, adminQq, addAdmin))
+    if (!(data.admins || []).length) adminRows.append(h('div', { class: 'muted' }, '暂无管理员'))
+    const adminQq = h('input', { type: 'text', placeholder: 'QQ 号', style: 'width:150px' })
+    const adminCard = h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '管理员名单'),
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, '管理员默认具备白名单通行权；实际读写删与命令能力严格以「管理员权限」档的勾选为准。'),
+      adminRows,
+      h('div', { class: 'perm-chat-row' }, adminQq, h('button', {
+        class: 'btn btn-primary btn-sm',
+        onclick: async () => {
+          const r = await api('/api/permissions/admin' + accQuery(), { method: 'POST', body: { qq: adminQq.value.trim(), enabled: true } })
+          if (!r.ok) return toast(r.error || '添加失败', 'err')
+          toast('已添加管理员', 'ok'); renderPermissionsCenter()
+        },
+      }, '添加管理员')))
 
-    const chats = data.chats || []
-    const ov = h('div', { class: 'perm-chat-list' })
-    for (const c of chats.slice(0, 80)) {
-      const sel = h('select', {})
-      sel.append(h('option', { value: '' }, '默认'))
-      for (const x of tierKeys) sel.append(h('option', { value: x, selected: data.overrides?.[c.key] === x || null }, tierLabel(x)))
+    const userRows = h('div', { class: 'perm-chat-list' })
+    for (const [qq, tier] of Object.entries(data.users || {})) {
+      const usel = h('select', {}, ...tierKeys.map(x => h('option', { value: x, selected: tier === x || null }, tierLabel(x))))
+      usel.addEventListener('change', async () => {
+        const r = await api('/api/permissions/user' + accQuery(), { method: 'POST', body: { qq, tier: usel.value } })
+        toast(r.ok ? '用户档位已更新' : (r.error || '失败'), r.ok ? 'ok' : 'err')
+      })
+      userRows.append(h('div', { class: 'perm-chat-row' },
+        h('div', { class: 'perm-chat-name' }, qq),
+        h('div', { style: 'display:flex;gap:6px;align-items:center' }, usel,
+          h('button', {
+            class: 'btn btn-ghost btn-sm',
+            onclick: async () => {
+              await api('/api/permissions/user' + accQuery(), { method: 'POST', body: { qq, tier: '' } })
+              toast('已删除绑定', 'ok'); renderPermissionsCenter()
+            },
+          }, '移除'))))
+    }
+    const newQq = h('input', { type: 'text', placeholder: 'QQ 号', style: 'width:140px' })
+    const newTier = h('select', {}, ...tierKeys.map(x => h('option', { value: x }, tierLabel(x))))
+    const userCard = h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '按 QQ 账号绑定档位'),
+      h('div', { class: 'hint', style: 'margin-bottom:8px' }, '权限跟 QQ 走，无论在私聊还是群聊均按此处绑定生效。'),
+      userRows,
+      h('div', { class: 'perm-chat-row' }, newQq, newTier, h('button', {
+        class: 'btn btn-primary btn-sm',
+        onclick: async () => {
+          const r = await api('/api/permissions/user' + accQuery(), { method: 'POST', body: { qq: newQq.value.trim(), tier: newTier.value } })
+          if (!r.ok) return toast(r.error || '保存失败', 'err')
+          toast('账号权限已保存', 'ok'); renderPermissionsCenter()
+        },
+      }, '绑定档位')))
+
+    const chatRows = h('div', { class: 'perm-chat-list' })
+    for (const c of (data.chats || []).slice(0, 60)) {
+      const sel = h('select', {},
+        h('option', { value: '' }, '默认 (tier1)'),
+        ...tierKeys.map(x => h('option', { value: x, selected: data.overrides?.[c.key] === x || null }, tierLabel(x))))
       sel.addEventListener('change', async () => {
-        const r = await api('/api/permissions/override' + accountQuery(), { method: 'POST', body: { key: c.key, tier: sel.value } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('已更新', 'ok')
+        const r = await api('/api/permissions/override' + accQuery(), { method: 'POST', body: { key: c.key, tier: sel.value } })
+        toast(r.ok ? '已更新' : (r.error || '失败'), r.ok ? 'ok' : 'err')
       })
-      ov.append(h('div', { class: 'perm-chat-row' }, h('div', { class: 'perm-chat-name' }, c.title || c.chat_id, h('div', { class: 'muted', style: 'font-size:10px' }, c.account_id + ' · ' + c.chat_type)), sel))
+      chatRows.append(h('div', { class: 'perm-chat-row' },
+        h('div', { class: 'perm-chat-name' }, c.title || c.chat_id, h('div', { class: 'muted', style: 'font-size:10px' }, `${c.account_id} · ${c.chat_type}`)), sel))
     }
-    const chatCard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '每个聊天单独设置', h('span', { class: 'badge' }, String(Object.keys(data.overrides || {}).length))), h('div', { class: 'hint' }, '只列出当前账号白名单里的私聊/群；主人始终用主人权限，不在这里。'), ov)
+    const chatCard = h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '按单个聊天/群聊覆盖档位', h('span', { class: 'badge' }, String(Object.keys(data.overrides || {}).length))),
+      chatRows.children.length ? chatRows : h('div', { class: 'muted' }, '白名单内暂无聊天记录'))
 
-    wrap.append(defaultCard, box, editor, tierCard, accountCard, adminCard, chatCard)
+    wrap.append(tierCard, tierTabs, editor, adminCard, userCard, chatCard)
+    return
   }
 
-  const drawStickers = async () => {
-    const st = await api('/api/stickers/status?account_id=' + q()).catch(() => ({}))
-    let qtext = '', scope = ''
-    const grid = h('div', { class: 'sticker-grid' })
-    const render = async () => {
-      const r = await api('/api/stickers?account_id=' + q() + '&q=' + encodeURIComponent(qtext) + '&scope=' + encodeURIComponent(scope)).catch(() => ({ items: [] }))
-      grid.innerHTML = ''
-      for (const it of (r.items || [])) grid.append(h('div', { class: 'sticker-card' },
-        h('img', { src: '/api/stickers/image/' + it.md5 + '?account_id=' + q(), alt: it.name || '', loading: 'lazy' }),
-        h('div', { class: 'sticker-name' }, it.name || '未命名'),
-        h('div', { class: 'muted' }, (it.tags || []).map(x => '#' + x).join(' ')),
-        h('div', { class: 'sticker-meaning' }, it.meaning || it.description || '还没理解含义'),
-        h('div', { class: 'muted', style: 'font-size:10px' }, it.analyzed ? ('情绪：' + (it.emotion || '已理解')) : '未理解'),
-        h('div', { class: 'sticker-actions' },
-          h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-            const name = prompt('名字（12 字内）', it.name || ''); if (name === null) return
-            const tags = prompt('标签，用逗号分隔', (it.tags || []).join(',')); if (tags === null) return
-            const emotion = prompt('主要情绪（如 开心/无语/生气/委屈）', it.emotion || '') ?? (it.emotion || '')
-            const meaning = prompt('它表达什么意思/适合什么场景', it.meaning || it.use_when || '') ?? (it.meaning || '')
-            const r = await api('/api/stickers/' + it.md5 + '/update', { method: 'POST', body: {
-              account_id: account(), name, tags: tags.split(/[,，]/).filter(Boolean), scope: it.scope,
-              enabled: it.enabled !== false, emotion, meaning,
-            } })
-            if (!r.ok) return toast(r.error || '保存失败', 'err'); render()
-          } }, '编辑'),
-          h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => { if (!confirm('删掉这张表情？')) return; await api('/api/stickers/' + it.md5 + '?account_id=' + q(), { method: 'DELETE' }); render() } }, '删除'))))
-      if (!(r.items || []).length) grid.append(h('div', { class: 'muted' }, '还没有表情；先打开「偷表情包」，或在下面上传。'))
+  /* --- Tab 3: 统一操作审批策略 --- */
+  if (permActiveTab === 'approval') {
+    if (typeof buildUnifiedApprovalCard === 'function') {
+      wrap.append(buildUnifiedApprovalCard(v, renderPermissionsCenter))
     }
-    const search = h('input', { type: 'search', placeholder: '搜名字/标签', oninput: (e) => { qtext = e.target.value; render() } })
-    const scopeSel = h('select', { onchange: (e) => { scope = e.target.value; render() } },
-      h('option', { value: '' }, '全部范围'), h('option', { value: 'owner_only' }, '只主人私聊'), h('option', { value: 'private_safe' }, '私聊可用'), h('option', { value: 'group_safe' }, '群聊/私聊可用'), h('option', { value: 'shared' }, '全部可用'))
-    const fileInput = h('input', { type: 'file', accept: 'image/*', style: 'display:none' })
-    const upload = h('button', { class: 'btn btn-primary btn-sm', onclick: () => fileInput.click() }, '上传')
-    const importQq = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-      if (!confirm('读取当前 QQ 账号的收藏表情？会下载到本账号表情库并自动打标。')) return
-      const r = await api('/api/stickers/import_qq', { method: 'POST', body: { account_id: account(), count: 120, scope: 'shared' } }).catch(e => ({ ok: false, error: e.message }))
-      if (!r.ok) return toast(r.error || '读取失败', 'err')
-      toast(`QQ 收藏：新增 ${r.added}，已有 ${r.skipped}，失败 ${r.failed}；正在自动打标`, 'ok')
-      drawStickers()
-    } }, '读取本账号表情')
-    fileInput.addEventListener('change', async () => {
-      const f = fileInput.files?.[0]; if (!f) return
-      const fd = new FormData(); fd.append('file', f); fd.append('name', f.name.replace(/\.[^.]+$/, '').slice(0, 12)); fd.append('tags', ''); fd.append('scope', 'owner_only'); fd.append('account_id', account())
-      const res = await fetch('/api/stickers/upload', { method: 'POST', headers: panelToken ? { 'X-Panel-Token': panelToken } : {}, body: fd })
-      const r = await res.json().catch(() => ({ ok: false, error: '上传失败' }))
-      if (!r.ok) return toast(r.error || '上传失败', 'err'); toast('已放进表情库', 'ok'); drawStickers()
-    })
-    const toggle = (key, label, desc, checked) => {
-      const cb = h('input', { type: 'checkbox' }); cb.checked = Boolean(checked)
-      cb.addEventListener('change', async () => {
-        const r = await api('/api/settings/set', { method: 'POST', body: { key, value: cb.checked, account_id: account() } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err'); toast(label + '已更新', 'ok')
-      })
-      return h('label', { class: 'perm-row' }, cb, h('span', {}, label), h('span', { class: 'muted', style: 'margin-left:auto;font-size:10px' }, desc))
-    }
-    const config = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '收集与自动配图'),
-      toggle('stickers.collect', '偷表情包', '默认关；收到聊天表情时自动收进本账号库', st.collect),
-      toggle('stickers.auto_send', '回复后自动配表情', '按下面的概率触发，不受冷却限制', st.auto_send),
-      numberRow('stickers.auto_private', '私聊概率', '', st.auto_private, 0, 100, 1, '%'),
-      numberRow('stickers.auto_group', '群聊概率', '', st.auto_group, 0, 100, 1, '%'),
-      numberRow('stickers.cooldown_sec', '同一聊天冷却', '0 = 不冷却', st.cooldown_sec, 0, 3600, 1, '秒'))
-    const adv = await advancedPanel(['表情'], '更多表情参数', [
-      'stickers.collect', 'stickers.auto_send',
-      'stickers.auto_private', 'stickers.auto_group', 'stickers.cooldown_sec',
-    ])
-    if (adv) config.append(adv)
-    const analyzeStatus = h('div', { class: 'hint' }, '用图片和已有文字重新理解全部表情')
-    const analyzeBtn = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-      if (!st.count) return toast('表情库是空的', 'err')
-      if (!confirm('重新理解全部表情？会覆盖现有含义、情绪和场景，耗时可能较长。')) return
-      analyzeBtn.disabled = true
-      analyzeStatus.textContent = '正在启动…'
-      const r = await api('/api/stickers/analyze_all?account_id=' + q(), { method: 'POST' })
-        .catch(e => ({ ok: false, error: e.message }))
-      if (!r.ok) { analyzeBtn.disabled = false; return toast(r.error || '启动失败', 'err') }
-      pollAnalyze()
-    } }, '重新理解全部')
-    const pollAnalyze = async () => {
-      const r = await api('/api/stickers/analyze_all/status?account_id=' + q()).catch(() => ({}))
-      const j = r.job
-      if (!j) { analyzeBtn.disabled = false; return }
-      analyzeStatus.textContent = j.status === 'running'
-        ? `正在理解 ${j.done}/${j.total} · 失败 ${j.failed} · ${j.current || ''}`
-        : j.status === 'done'
-          ? `理解完成：${j.done}/${j.total}，失败 ${j.failed}`
-          : `理解失败：${j.error || '未知错误'}`
-      if (j.status === 'running') {
-        setTimeout(pollAnalyze, 1200)
-        return
-      }
-      analyzeBtn.disabled = false
-      if (j.status === 'done') {
-        toast(`表情理解完成：${j.done}/${j.total}`, 'ok')
-        render()
-      }
-    }
-    const loadAnalyzeStatus = async () => {
-      const r = await api('/api/stickers/analyze_all/status?account_id=' + q()).catch(() => ({}))
-      const j = r.job
-      if (!j) return
-      if (j.status === 'running') {
-        analyzeBtn.disabled = true
-        analyzeStatus.textContent = `正在理解 ${j.done}/${j.total} · 失败 ${j.failed} · ${j.current || ''}`
-        setTimeout(pollAnalyze, 1200)
-      } else if (j.status === 'done') {
-        analyzeStatus.textContent = `上次理解完成：${j.done}/${j.total}，失败 ${j.failed}`
-      }
-    }
-    wrap.append(config)
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '表情库', h('span', { class: 'badge' }, String(st.count || 0)), analyzeBtn, importQq, upload, fileInput),
-      h('div', { class: 'sticker-tools' }, search, scopeSel), grid, analyzeStatus,
-      h('div', { class: 'hint' }, '每个 QQ 号独立库；读取的是当前登录账号自己的收藏表情。导入后会在后台自动打标，回复时按语义挑图。')))
-    await render()
-    loadAnalyzeStatus()
+    return
   }
 
-  const drawWhitelist = async () => {
-    const v = await settingsValues()
-    const editor = (key, label, values) => {
-      let items = [...(values || [])]
-      const list = h('div', { class: 'whitelist-list' })
-      const count = h('span', { class: 'badge' }, String(items.length))
-      const details = h('details', { class: 'whitelist-details' })
-      const input = h('input', { type: 'text', class: 'wide', placeholder: 'QQ / 群号，可一次粘贴多个' })
-      const addBtn = h('button', { class: 'btn btn-ghost btn-sm' }, '添加')
-      const refresh = () => {
-        list.innerHTML = ''
-        count.textContent = String(items.length)
-        if (!items.length) {
-          list.append(h('div', { class: 'muted', style: 'padding:8px 0' }, '还没有，添加后会出现在这里。'))
-        }
-        for (const item of items) {
-          const row = h('div', { class: 'whitelist-row' },
-            h('span', { class: 'whitelist-value' }, item),
-            h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-              const next = items.filter(x => x !== item)
-              if (!await saveSetting(key, next)) return
-              items = next; refresh()
-            } }, '移除'))
-          row.dataset.sortId = item
-          list.append(row)
-        }
-      }
-      const add = async () => {
-        const nextItems = input.value.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean)
-        if (!nextItems.length) return
-        const merged = [...items]
-        for (const item of nextItems) if (!merged.includes(item)) merged.push(item)
-        if (merged.length === items.length) return toast('已经在白名单里了', 'err')
-        if (!await saveSetting(key, merged)) return
-        items = merged; input.value = ''; refresh(); details.open = true
-      }
-      addBtn.addEventListener('click', add)
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') add() })
-      const summary = h('summary', {},
-        h('span', {}, label),
-        count,
-        h('span', { class: 'whitelist-toggle' }, '展开'))
-      details.append(summary,
-        h('div', { class: 'whitelist-body' },
-          list,
-          h('div', { class: 'whitelist-add' }, input, addBtn)))
-      details.open = items.length === 0
-      const initialToggle = details.querySelector('.whitelist-toggle')
-      if (initialToggle) initialToggle.textContent = details.open ? '收起' : '展开'
-      details.addEventListener('toggle', () => {
-        const toggle = details.querySelector('.whitelist-toggle')
-        if (toggle) toggle.textContent = details.open ? '收起' : '展开'
-      })
-      refresh()
-      makeSortable(list, '.whitelist-row', async (order) => {
-        if (!await saveSetting(key, order)) { refresh(); return }
-        items = [...order]
-        refresh()
-      })
-      return details
-    }
-
-    const privateList = v['security.private_whitelist'] || []
-    const groupList = v['security.group_whitelist'] || []
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '接入白名单'),
-      selectRow('chat.private_access', '私聊接入', v['chat.private_access'] || 'all', [
-        ['all', '所有人都回'], ['whitelist', '仅白名单'], ['owner', '只回主人'], ['off', '关闭私聊']]),
-      selectRow('chat.group_access', '群聊接入', v['chat.group_access'] || 'all', [
-        ['all', '所有群'], ['whitelist', '仅白名单群'], ['off', '关闭群聊']]),
-      editor('security.private_whitelist', '私聊白名单', privateList),
-      editor('security.group_whitelist', '群白名单', groupList),
-      h('div', { class: 'hint' }, '只有这里列出的私聊/群会出现在权限覆盖列表里；主人单独一档。')))
-    const adv = await advancedPanel(['聊天'], '聊天高级参数')
-    if (adv) wrap.append(adv)
-  }
-
-  const drawTruth = async () => {
-    const v = await settingsValues()
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '真实性'),
-      toggleRow('truth.enabled', '真实性优先', '不知道就说不知道', v['truth.enabled']),
-      selectRow('truth.work_mode', '工作模式', v['truth.work_mode'] || 'auto', [
-        ['auto', '主人私聊自动识别'], ['always', '始终严格'], ['off', '关闭工作模式']]),
-      toggleRow('truth.strict_unknown', '不知道就直说', '没有依据时明确说不确定', v['truth.strict_unknown']),
-      toggleRow('truth.allow_roleplay', '允许角色扮演和玩笑', '但不能用编造事实撑人设', v['truth.allow_roleplay']),
-      toggleRow('truth.guard_actions', '拦截假称完成', '工作模式无工具证据时改成诚实说明', v['truth.guard_actions']),
-      h('div', { class: 'hint' }, '工作话题只讲可验证结果；保存即生效。')))
-    const adv = await advancedPanel(['真实'], '真实性高级参数')
-    if (adv) wrap.append(adv)
-  }
-
-  const drawReply = async () => {
-    const v = await settingsValues()
-    const wake = await api('/api/persona/wake-words?account_id=' + q()).catch(() => ({ ok: false }))
-    if (wake.ok) {
-      let aliases = [...(wake.alias || [])]
-      const nameInput = h('input', { type: 'text', class: 'wide', value: wake.name || '' })
-      const aliasList = h('div', { class: 'whitelist-list' })
-      const addInput = h('input', { type: 'text', class: 'wide', placeholder: '新增别名' })
-      const saveWake = async () => {
-        const r = await api('/api/persona/wake-words?account_id=' + q(), {
-          method: 'POST', body: { name: nameInput.value.trim(), alias: aliases },
-        }).catch(e => ({ ok: false, error: e.message }))
-        if (!r.ok) { toast(r.error || '保存失败', 'err'); return false }
-        aliases = [...(r.alias || [])]
-        nameInput.value = r.name || nameInput.value
-        renderAliases()
-        toast('唤醒词已同步到人格卡', 'ok')
-        return true
-      }
-      const renderAliases = () => {
-        aliasList.innerHTML = ''
-        if (!aliases.length) aliasList.append(h('div', { class: 'hint' }, '还没有别名，可以添加。'))
-        aliases.forEach((a, i) => {
-          const inp = h('input', { type: 'text', class: 'wide', value: a })
-          inp.addEventListener('change', async () => { aliases[i] = inp.value.trim(); await saveWake() })
-          aliasList.append(h('div', { class: 'perm-row' }, inp,
-            h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-              aliases.splice(i, 1); await saveWake()
-            } }, '删除')))
-        })
-      }
-      renderAliases()
-      nameInput.addEventListener('change', async () => { if (!(await saveWake())) nameInput.value = wake.name || '' })
-      const addBtn = h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-        const v2 = addInput.value.trim()
-        if (!v2) return
-        aliases.push(v2); addInput.value = ''; await saveWake()
-      } }, '添加')
-      addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addBtn.click() })
-      wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '唤醒词'),
-        h('div', { class: 'hint' }, '唤醒词与人格卡同步，切换人格卡时自动切换。'),
-        h('label', { class: 'perm-row' }, h('span', { style: 'min-width:110px' }, '主名字'), nameInput,
-          h('span', { class: 'muted' }, '不可删除')),
-        h('div', { class: 'card-subtitle', style: 'margin:10px 0 6px' }, '别名'),
-        aliasList,
-        h('div', { class: 'perm-row' }, addInput, addBtn)))
-    } else {
-      wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '唤醒词'),
-        h('div', { class: 'hint' }, '唤醒词与人格卡同步，切换人格卡时自动切换。'),
-        h('div', { class: 'hint' }, wake.error || '当前没有激活的人格卡。')))
-    }
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '回复方式'),
-      toggleRow('reply.owner_always', '主人必回', '主人说话直接回，不吃群聊频率限制', v['reply.owner_always']),
-      toggleRow('reply.private_always', '私聊必回', '私聊直接回，不吃群聊频率限制', v['reply.private_always']),
-      numberRow('reply.cooldown_sec', '防抖', '收到消息后等 N 秒；期间又有要回的消息就只回最后一条，所有回复都生效', v['reply.cooldown_sec'] ?? 2, 0, 300, 0.5),
-      selectRow('reply.long_task_mode', '长任务轮次', v['reply.long_task_mode'] || 'manual', [
-        ['off', '不开启'], ['manual', '手动轮次'], ['auto', '自动轮次']]),
-      numberRow('reply.long_task_max_rounds', '最多自动轮次', '自动轮次最多续跑几轮，防止无限循环', v['reply.long_task_max_rounds'] ?? 3, 1, 10, 1, '轮'),
-      toggleRow('output.split_enabled', '长回复拆条', '按句子自然拆，不固定条数', v['output.split_enabled']),
-      toggleRow('proactive.enabled', '生活主动', '默认关；开启前先预览', v['proactive.enabled']),
-      h('div', { class: 'hint' }, '主人必回和私聊必回不吃群聊频率限制。')))
-    wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '群聊设置'),
-      selectRow('reply.group_mode', '群里怎么回', v['reply.group_mode'] || 'mention', [
-        ['mention', '只回 @ / 唤醒词'], ['smart', '判断相关性'], ['random', '按概率'], ['always', '每条都回'], ['never', '从不主动回']]),
-      toggleRow('reply.ignore_other_bots', '忽略其他 bot', '关闭后两个 bot 也能接话，但仍受每人窗口和条数上限约束', v['reply.ignore_other_bots'] ?? false),
-      numberRow('reply.group_rate_window_sec', '每人时间窗口', '群里同一个人在这段时间内最多被回多少条', v['reply.group_rate_window_sec'] ?? 60, 1, 3600, 1, '秒'),
-      numberRow('reply.group_rate_max_msgs', '每人最多', '0 = 不限制；每个 bot 独立计数', v['reply.group_rate_max_msgs'] ?? 5, 0, 500, 1, '条'),
-      numberRow('output.group_split_chars', '消息字数上限', '超过这个字数就拆；私聊不受影响', v['output.group_split_chars'] ?? 50, 10, 500, 1, '字'),
-      numberRow('output.group_split_max', '拆分条数上限', '群聊最多拆几条，防止刷屏；私聊不受影响', v['output.group_split_max'] ?? 3, 1, 20, 1, '条'),
-      numberRow('reply.followup_sec', '唤醒保持时间', '一次唤醒词/点名/@ 后的持续时间，普通消息不续期', v['reply.followup_sec'] ?? 8, 0, 120, 1),
-      toggleRow('reply.followup_sender_only', '接话窗口只接唤醒者', '开启后其他人的消息只进入上下文，不单独回复', v['reply.followup_sender_only'] ?? true),
-      h('div', { class: 'hint' }, '群聊频率按「bot + 群 + 发送者」独立计数；字数/条数上限只作用于群聊，私聊仍走「输出 → 超过多少字拆」。')))
-    const adv = await advancedPanel(['回复'], '回复高级参数')
-    if (adv) wrap.append(adv)
-  }
-
-  async function draw() {
-    wrap.innerHTML = ''
-    const dv = await settingsValues().catch(() => ({}))
-    if ((tab === 'voice' && dv['voice.enabled'] === false) || (tab === 'media' && dv['media.enabled'] === false) || (tab === 'stickers' && dv['stickers.enabled'] === false)) tab = 'overview'
-    wrap.append(pageHead('聊天', '隐私、聊天权限、表情包、白名单和回复，都在这里；高级项在各自面板底部折叠'), tabs(dv))
-    if (tab === 'overview') await drawOverview()
-    else if (tab === 'privacy') await drawPrivacy()
-    else if (tab === 'voice') await drawVoice()
-    else if (tab === 'media') await drawMedia()
-    else if (tab === 'session') await drawSession()
-    else if (tab === 'permissions') await drawPermissions()
-    else if (tab === 'stickers') await drawStickers()
-    else if (tab === 'whitelist') await drawWhitelist()
-    else if (tab === 'truth') await drawTruth()
-    else await drawReply()
-    wrap.append(await chatSyncCard())
-  }
-  await draw()
+  /* --- Tab 4: 隐私隔离边界 --- */
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '跨会话隐私隔离与防泄露'),
+    settingSwitchRow('privacy.enabled', '启用隐私隔离', '群聊与他人私聊读不到主人私聊内容，输出层同步防泄露检查', v, { def: true, onAfter: renderPermissionsCenter }),
+    settingSwitchRow('privacy.cross_private', '允许同一个人跨私聊回忆', '默认关闭；仅限同一个人自己的私聊记忆', v, { def: false, onAfter: renderPermissionsCenter }),
+    settingSwitchRow('privacy.profile_detail', '群聊允许带人物公开画像', '仅限昵称/别名/公开画像，绝不包含私聊原文', v, { def: true, onAfter: renderPermissionsCenter }),
+    settingSwitchRow('privacy.documents', '普通对话允许带知识文档', '默认关闭；文档没有会话来源隔离', v, { def: false, onAfter: renderPermissionsCenter }),
+    settingSwitchRow('privacy.block_contacts', '自动脱敏联系方式', '拦截手机号、邮箱等敏感联系信息外泄', v, { def: true, onAfter: renderPermissionsCenter }),
+    settingSelectRow('privacy.leak_action', '检测到敏感泄露时的处理', '', [
+      ['refuse', '拦截并改写为拒绝回答'], ['off', '仅写日志不拦截'],
+    ], v, { def: 'refuse', onAfter: renderPermissionsCenter }),
+  ))
 }

@@ -1,8 +1,8 @@
 """语音冒烟：直接调本机 GPT-SoVITS 合成一句话，检查音频能用。
 
 用法（ref 和 prompt 必填，或者先用 --from-db 从库里拿第一条参考音）：
-    python -m scripts.voice_smoke --ref "C:\\...\\ref.wav" \
-        --prompt "参考音频对应的文本" --text "你好呀，我是小助手"
+    python -m scripts.voice_smoke --ref "C:\\...\\111.wav" \
+        --prompt "参考音频对应的文本" --text "你好呀，我是若娜瓦"
 
     python -m scripts.voice_smoke --from-db --text "你好"
 
@@ -110,7 +110,7 @@ def main() -> int:
     parser.add_argument("--ref", default="", help="参考音 wav 路径")
     parser.add_argument("--prompt", default="", help="参考音对应的文本")
     parser.add_argument("--engine", default="gptsovits")
-    parser.add_argument("--text", default="你好呀，我是小助手。今天过得怎么样？")
+    parser.add_argument("--text", default="你好呀，我是若娜瓦。今天过得怎么样？")
     parser.add_argument("--out", default=str(ROOT / "data" / "voice-smoke.wav"))
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--from-db", action="store_true", help="从库里取参考音")

@@ -21,21 +21,29 @@ def _clean(text: str) -> str:
 
 
 def _protect(text: str) -> bool:
-    return "```" in text or "http://" in text or "https://" in text
+    return (
+        "```" in text
+        or "http://" in text
+        or "https://" in text
+        or "<!--" in text
+        or "<sticker:" in text
+        or "<file:" in text
+    )
 
 
 def _split_long_piece(piece: str, target: int) -> list[str]:
-    """一句太长时按逗号/分号断，仍太长才硬断；不碰 URL。"""
-    soft = max(12, int(target * 0.55))
-    if len(piece) <= soft:
+    """只有一句话真的过长时才拆；普通句子整句保留。"""
+    hard = max(80, int(target) * 2)
+    if len(piece) <= hard:
         return [piece]
     if _protect(piece):
         return [piece]
     chunks: list[str] = []
     buf = ""
+    soft = max(12, int(target))
     for ch in piece:
         buf += ch
-        if (ch in WEAK and len(buf) >= soft) or len(buf) >= target:
+        if (ch in WEAK and len(buf) >= soft) or len(buf) >= hard:
             chunks.append(buf.strip())
             buf = ""
     if buf.strip():
@@ -50,15 +58,16 @@ def split_natural(
     *,
     min_chars: int = 4,
     merge_short: bool = True,
+    clean_md: bool = True,
 ) -> list[str]:
-    """返回自然拆分后的消息列表；只有一个语义单元时返回一条。"""
-    text = _clean(text)
+    """按完整句子和段落装箱；不在一句话中间按逗号硬切。"""
+    text = _clean(text) if clean_md else (text or "").strip()
     if not text:
         return []
     max_chars = max(8, int(max_chars or 38))
     max_parts = max(1, int(max_parts or 4))
 
-    # 作者/人格卡显式写的 ||| 优先，代表“这里想断一条”
+    # 作者/人格卡显式写的 ||| 优先
     if "|||" in text:
         pieces = [p.strip() for p in re.split(r"\s*\|\|\|\s*", text) if p.strip()]
         return pieces[:max_parts]
@@ -67,35 +76,65 @@ def split_natural(
     if _protect(text):
         return [text][:max_parts]
 
-    # 先按强标点/换行分句，保留标点
-    sentences = re.split(r"(?<=[。！？!?…~～])\s*|\n+", text)
-    sentences = [s.strip() for s in sentences if s.strip()]
+    # 段落是语义边界：空行强制分段，单换行也当句子边界。
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if not paragraphs:
+        paragraphs = [text]
 
-    # 一句长句再按逗号/分号拆；短句保持
-    units: list[str] = []
-    for s in sentences:
-        units.extend(_split_long_piece(s, max_chars))
+    def sentences_of(paragraph: str) -> list[str]:
+        rows = re.split(r"(?<=[。！？!?…~～])\s*|\n+", paragraph)
+        return [r.strip() for r in rows if r.strip()]
 
-    if not units:
-        return []
+    def pack(units: list[str]) -> list[str]:
+        out: list[str] = []
+        buf = ""
+        for unit in units:
+            if not buf:
+                buf = unit
+            elif len(buf) + len(unit) <= max_chars:
+                # 模型换行后，英文/数字词可能被拼成 Helloworld。
+                # 只在边界确实是文字字符时补一个空格；中文和标点不受影响。
+                left = buf[-1]
+                right = unit[0]
+                punctuation = "，。！？、；：,.!?;:"
+                if (left not in punctuation and right not in punctuation
+                        and left != " " and right != " "
+                        and ((left.isascii() and left.isalnum()) or (right.isascii() and right.isalnum()))):
+                    buf += " "
+                buf += unit
+            else:
+                out.append(buf)
+                buf = unit
+        if buf:
+            out.append(buf)
+        return out
 
-    # 短句并到相邻句，避免“嗯。”“哦。”每条都单独发
     merged: list[str] = []
-    for u in units:
-        if merged and merge_short and (
-            len(u) <= 3 or (len(merged[-1]) <= 2 and len(merged[-1]) + len(u) <= max_chars)
-        ):
-            merged[-1] = (merged[-1] + u).strip()
-        else:
-            merged.append(u)
+    for paragraph in paragraphs:
+        units: list[str] = []
+        for sentence in sentences_of(paragraph):
+            units.extend(_split_long_piece(sentence, max_chars))
+        if not units:
+            continue
+        # 段落之间不合并；段内按句子装箱。
+        merged.extend(pack(units))
 
-    # 仍然超过上限：从最长的相邻对开始合并，而不是固定回几条
+    # 段内短句合并，避免“嗯。”“哦。”各占一条。
+    if merge_short:
+        compact: list[str] = []
+        for part in merged:
+            if compact and len(part) <= 3 and len(compact[-1]) + len(part) <= max_chars:
+                compact[-1] += part
+            else:
+                compact.append(part)
+        merged = compact
+
+    # 超过最大条数时，合并最短的相邻两条（不丢内容）。
     while len(merged) > max_parts:
         idx = min(range(len(merged) - 1), key=lambda i: len(merged[i]) + len(merged[i + 1]))
         merged[idx] = (merged[idx] + merged[idx + 1]).strip()
         merged.pop(idx + 1)
 
-    # 去掉纯标点/空条；合并后重新清理
     out: list[str] = []
     for p in merged:
         p = p.strip()

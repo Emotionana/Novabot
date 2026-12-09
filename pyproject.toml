@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "novabot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Novabot — 独立 bot 应用，记忆 + 人格 + 可插拔模型层"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,11 +36,15 @@ dependencies = [
   # 文档解析（PDF/Word）
   "pypdf>=5.0",
   "python-docx>=1.1",
+  # B 站模块：扫码登录的二维码（纯 Python；没装也能用，只是不显示码）
+  "segno>=1.6",
 ]
 
 [project.optional-dependencies]
 # 向量检索（可选）
 vec = ["sqlite-vec>=0.1.6"]
+# 直播：本机/虚拟声卡输出 + 独立推流用的 ffmpeg
+live = ["sounddevice>=0.5", "imageio-ffmpeg>=0.5"]
 # 开发
 dev = [
   "pytest>=8.3",

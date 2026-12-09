@@ -207,21 +207,24 @@ class VocativeJudge:
     # -- 内部 ------------------------------------------------------------
 
     def _find_name(self, text: str) -> tuple[str, int] | None:
-        """找名字，返回 (名字, 位置)。"""
+        """找名字，返回 (名字, 位置)；大小写不敏感。"""
+        folded = str(text or "").casefold()
         for name in self.bot_names:
-            pos = text.find(name)
+            pos = folded.find(str(name).casefold())
             if pos >= 0:
                 return name, pos
         return None
 
     def fuzzy_find(self, text: str, max_dist: int = 1) -> tuple[str, int] | None:
         """近似匹配（打错字）。只对 3 字以上的名字做。"""
+        folded = str(text or "").casefold()
         for name in self.bot_names:
             if len(name) < 3:
                 continue
-            for i in range(len(text) - len(name) + 1):
-                window = text[i:i + len(name)]
-                if _edit_distance(window, name) <= max_dist:
+            probe = str(name).casefold()
+            for i in range(len(folded) - len(probe) + 1):
+                window = folded[i:i + len(probe)]
+                if _edit_distance(window, probe) <= max_dist:
                     return name, i
         return None
 

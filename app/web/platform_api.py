@@ -61,6 +61,15 @@ class MapReq(BaseModel):
     title: str = ""
 
 
+class AgentMessageReq(BaseModel):
+    platform: str = "dsh"
+    session_id: str = ""
+    account_id: str = ""
+    chat_id: str = ""
+    text: str = ""
+    bot_name: str = ""
+
+
 class ImportReq(BaseModel):
     platform: str = "dsh"
     session_id: str
@@ -188,3 +197,23 @@ async def import_history(req: ImportReq, request: Request):
         account_id=req.account_id,
     )
     return {"ok": True, "imported": n}
+
+@router.post("/agent_message")
+async def agent_message(req: AgentMessageReq, request: Request):
+    """接收 DSH 后台任务完成后的 late assistant 文本，直接发回原 QQ 会话。"""
+    gateway = getattr(request.app.state, "gateway", None)
+    if gateway is None:
+        return {"ok": False, "error": "网关没起来"}
+    chat_id = str(req.chat_id or req.session_id or "").strip()
+    if not chat_id.startswith(("private:", "group:")):
+        return {"ok": False, "error": "缺少可用的 private:/group: 会话"}
+    text = str(req.text or "").strip()
+    if not text:
+        return {"ok": False, "error": "空消息"}
+    try:
+        ok = await gateway.send_to_chat(req.account_id, chat_id, text)
+    except Exception as e:  # noqa: BLE001
+        log.warning("后台任务结果回传失败：%s", e)
+        return {"ok": False, "error": str(e)[:200]}
+    return {"ok": bool(ok)}
+

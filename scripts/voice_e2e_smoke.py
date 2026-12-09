@@ -7,7 +7,7 @@
 需要一个能用的 GPT-SoVITS 和一个参考音。
 
 用法：
-    python -m scripts.voice_e2e_smoke --ref "C:\\...\\ref.wav" \
+    python -m scripts.voice_e2e_smoke --ref "C:\\...\\111.wav" \
         --prompt "参考音频对应的文本" [--url http://127.0.0.1:9880]
 """
 
@@ -42,7 +42,7 @@ from scripts._procutil import cleanup_dir, kill_tree  # noqa: E402
 
 BOT_QQ = "10021"
 USER_QQ = 10001
-GROUP_ID = 100001
+GROUP_ID = 573560374
 
 
 def event(text: str) -> dict:

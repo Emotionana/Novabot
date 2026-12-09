@@ -52,32 +52,27 @@ def _dedupe(values) -> list[str]:
 
 
 def _listening_ports() -> list[int]:
-    """本机正在监听的 TCP 端口，用于发现 DSH 重启后随机换的新端口。"""
+    """优先使用纯 Win32 API 定位 DeepSeek Harness 监听端口，避免每轮拉起 netstat 全表盲扫。"""
+    if os.name == "nt":
+        try:
+            from .platform_probe import _dsh_process_ports
+
+            dsh_ports = _dsh_process_ports()
+            if dsh_ports:
+                return [p for p in dsh_ports if p != 19100]
+        except Exception:  # noqa: BLE001
+            pass
+        return []
     ports: set[int] = set()
     try:
-        if os.name == "nt":
-            out = subprocess.run(
-                ["netstat", "-ano", "-p", "tcp"],
-                capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=3,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            ).stdout
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) < 5 or parts[-2].upper() != "LISTENING":
-                    continue
-                local = parts[1]
-                port = int(local.rsplit(":", 1)[-1])
-                if 1024 < port < 65536:
-                    ports.add(port)
-        else:
-            out = subprocess.run(["ss", "-ltn"], capture_output=True, text=True, timeout=3).stdout
-            for line in out.splitlines()[1:]:
-                parts = line.split()
-                if len(parts) < 4:
-                    continue
-                port = int(parts[3].rsplit(":", 1)[-1])
-                if 1024 < port < 65536:
-                    ports.add(port)
+        out = subprocess.run(["ss", "-ltn"], capture_output=True, text=True, timeout=3).stdout
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            port = int(parts[3].rsplit(":", 1)[-1])
+            if 1024 < port < 65536:
+                ports.add(port)
     except Exception:  # noqa: BLE001
         return []
     ports.discard(19100)
@@ -170,6 +165,18 @@ async def detect_and_apply(db, *, refresh=None) -> dict:
         if not auto:
             continue
         # 已经明确配置了别的直连模型时不覆盖；空模型/未配置才自动挂 Agent
+        # 明确选了 TRAE / 其他桥接时，不被 DSH 自动探测覆盖。
+        bridge_on = bool(st.get("llm.bridge_router_enabled"))
+        agent_type = str(st.get("llm.agent_type") or "").strip().lower()
+        if bridge_on or agent_type not in ("", "dsh"):
+            continue
+        # Plan A：DSH + 自定义 provider，只更新 DSH 端点，不动 provider/model。
+        if str(st.get("llm.dsh_provider") or "").strip():
+            st.set("llm.agent_enabled", True)
+            st.set("llm.agent_type", "dsh")
+            st.set("llm.agent_endpoint", found)
+            updated.append(acc)
+            continue
         if str(st.get("llm.default") or "").strip() and str(st.get("llm.agent_enabled")):
             continue
         st.set("llm.agent_enabled", True)

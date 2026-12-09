@@ -162,3 +162,49 @@ def test_extract_json_tolerates_noise():
     assert _extract_json('好的：{"a": 1} 以上') == {"a": 1}
     assert _extract_json("没有 JSON") is None
     assert _extract_json("") is None
+
+
+@pytest.mark.asyncio
+async def test_distill_prioritizes_newest_chat_and_avoids_multi_account_fragmentation(mem, db, settings):
+    """存在历史积压且多账号同群时，优先整批蒸最新会话，不被老积压卡死，也不切碎成 6 份。"""
+    from app.models import ChatType, InboundMessage
+
+    now = time.time()
+    # 老积压（7 天前）
+    for i in range(15):
+        mem.remember(
+            InboundMessage(
+                account_id="acc1", chat_id="group:old", chat_type=ChatType.GROUP,
+                group_id="old", sender_qq="111", sender_nick="旧人",
+                text=f"七天前的历史消息编号{i}，很长一段聊天记录",
+                event_at=now - 7 * 86400 + i,
+            )
+        )
+    # 今天的新消息（2 个账号同群，各 12 条）
+    for acc in ("acc1", "acc2"):
+        for i in range(12):
+            mem.remember(
+                InboundMessage(
+                    account_id=acc, chat_id="group:today", chat_type=ChatType.GROUP,
+                    group_id="today", sender_qq="222", sender_nick="新人",
+                    text=f"今天的新聊天记录第{i}条，应该优先生成摘要",
+                    event_at=now - 300 + i,
+                )
+            )
+
+    settings.set("memory.distill_batch", 12)
+    llm = ScriptedLLM(FACT_JSON)
+    d = Distiller(mem, llm, settings)
+
+    stats = await d.run_once()
+    # 一次只专注蒸一个账号的完整一批（12 条），不拆成 2 次小碎片调用
+    assert stats.batches == 1
+    assert stats.episodes == 12
+    assert len(llm.calls) == 1
+    prompt = llm.calls[0]["messages"][0]["content"]
+    assert "今天的新聊天记录第0条" in prompt
+    assert "今天的新聊天记录第11条" in prompt
+    assert prompt.index("第0条") < prompt.index("第11条")
+    # 最新的摘要 period_to 应该是今天的，不是 7 天前的
+    latest_to = db.scalar("SELECT MAX(period_to) FROM gists", default=0)
+    assert latest_to > now - 600

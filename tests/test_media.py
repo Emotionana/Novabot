@@ -158,3 +158,40 @@ def test_image_and_video_vision_configs_are_separate(db, settings):
     assert svc._vision_config("custom", "video") == ("http://video.test/v1", "", "video-model")
     assert svc._vision_mode("image") == "custom"
     assert svc._vision_mode("video") == "custom"
+
+
+def test_media_cache_defers_vision_and_reuses_bytes(db, settings, monkeypatch):
+    from app.media_service import MediaService
+    from app.models import InboundMessage, MediaItem
+
+    svc = MediaService(db, settings)
+    calls = {"download": 0, "vision": 0}
+
+    async def fake_vision(data, mime, *, sticker=False):
+        calls["vision"] += 1
+        return "一张缓存图"
+
+    monkeypatch.setattr(svc, "_vision", fake_vision)
+    msg = InboundMessage(
+        account_id="a1", chat_id="group:1", text="[图片]",
+        media=[MediaItem(kind="image", url="base64://" + base64.b64encode(b"\xff\xd8\xff" + b"0" * 20).decode())],
+    )
+    assert asyncio.run(svc.cache(msg)) == 1
+    assert calls["vision"] == 0
+    assert msg.media[0].cached_path
+    note = asyncio.run(svc.enrich(msg))
+    assert "一张缓存图" in note
+    assert calls["vision"] == 1
+
+
+def test_animated_gif_uses_multi_frame_contact_sheet():
+    frames = [Image.new("RGB", (120, 100), color) for color in ("red", "green", "blue", "yellow")]
+    buf = BytesIO()
+    frames[0].save(
+        buf, "GIF", save_all=True, append_images=frames[1:], duration=120, loop=0,
+    )
+    data, mime = MediaService._normalize_image(buf.getvalue())
+    assert mime == "image/jpeg"
+    out = Image.open(BytesIO(data))
+    # 动图不能只取第一帧：拼图应比单帧更宽/更高
+    assert out.width > 120 or out.height > 100

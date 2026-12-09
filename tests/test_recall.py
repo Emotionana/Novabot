@@ -43,7 +43,7 @@ def main() -> int:
         ("最近怎么样", {"recent", "fact"}),
         ("上次说的那个", {"episode"}),
         ("他答应过我什么", {"promise"}),
-        ("你以前对我什么态度", {"self", "history", "fact"}),
+        ("你以前对我什么态度", {"history", "fact"}),
     ]
     for text, expect in cases:
         got = classify_intent(text)
@@ -132,7 +132,7 @@ def main() -> int:
     print("=== 层级顺序固定")
     levels = [p[0] for p in ctx3.parts]
     print(f"  实际顺序：{levels}")
-    order = {"profile": 0, "recent": 1, "fact": 2, "history": 3, "related": 4}
+    order = {"profile": 0, "fact": 1, "gist": 2, "recent": 3, "history": 4, "related": 5}
     assert levels == sorted(levels, key=lambda x: order.get(x, 9)), "顺序应该按优先级"
 
     print()

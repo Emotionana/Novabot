@@ -75,7 +75,7 @@ class VoiceSelector:
 
         # 1. 有粘住的，先看还能不能用
         if prev_ref:
-            keep, why = self._can_keep(prev_ref, text, emotion, key)
+            keep, why = self._can_keep(prev_ref, text, emotion, key, refs=refs)
             if keep:
                 return Selection(ref=prev_ref, reason=why, previous_id=prev_ref.id)
             switch_why = why
@@ -105,7 +105,8 @@ class VoiceSelector:
     # -- 粘住判定 --------------------------------------------------------
 
     def _can_keep(
-        self, ref: VoiceRef, text: str, emotion: str | None, chat_id: str
+        self, ref: VoiceRef, text: str, emotion: str | None, chat_id: str,
+        *, refs: list[VoiceRef] | None = None,
     ) -> tuple[bool, str]:
         """粘住的这条还能不能用。
 
@@ -118,13 +119,17 @@ class VoiceSelector:
             return False, f"文本 {n} 字不在「{ref.name}」的适用范围内"
 
         # 情绪明显不符 → 换（除非配置关掉了"情绪变了就换"）
-        if (
-            ref.emotions
-            and emotion
-            and emotion not in ref.emotions
-            and self.settings.get("voice.sticky_on_emotion") is not False
-        ):
-            return False, f"情绪 {emotion} 不在「{ref.name}」的适用范围"
+        if emotion and self.settings.get("voice.sticky_on_emotion") is not False:
+            if ref.emotions and emotion not in ref.emotions:
+                return False, f"情绪 {emotion} 不在「{ref.name}」的适用范围"
+            # 当前粘在通用参考音（未标情绪），但本轮有明确情绪且存在对应情绪参考音 → 切到专属情绪音色
+            if not ref.emotions and emotion != "neutral" and refs:
+                has_exact = any(
+                    r.emotions and emotion in r.emotions and r.min_chars <= n <= r.max_chars
+                    for r in refs
+                )
+                if has_exact:
+                    return False, f"情绪变为 {emotion}，切换到对应情绪参考音"
 
         # 粘够久了，换一条透透气（默认 30 分钟）
         max_sticky = self.settings.get("voice.sticky_max_sec") or 1800

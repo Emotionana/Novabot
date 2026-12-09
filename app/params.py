@@ -17,7 +17,7 @@ from .settings import defparam
 
 defparam(
     "gateway.enabled", "启用接入", "bool", False,
-    level="basic", group="接入",
+    level="basic", group="接入", scope="global",
     desc="关掉之后不连任何平台，只在网页里用",
     restart=True,
 )
@@ -59,22 +59,22 @@ defparam(
 )
 defparam(
     "gateway.backend_autostart", "自动拉起连接插件", "bool", False,
-    level="basic", group="接入",
+    level="basic", group="接入", scope="global",
     desc="Novabot 启动时如果 OneBot 端口没监听，就自动运行下面配置的 SnowLuma/其他插件",
 )
 defparam(
     "gateway.backend_command", "连接插件命令", "str", "",
-    level="advanced", group="接入",
-    desc="例如 \"C:\\path\\to\\plugins\\SnowLuma-v2.4.0-win-x64\\node.exe\" index.mjs；留空不自启",
+    level="advanced", group="接入", scope="global",
+    desc="例如 \"D:\\dsh-plugins\\SnowLuma-v2.4.0-win-x64\\node.exe\" index.mjs；留空不自启",
 )
 defparam(
     "gateway.backend_workdir", "连接插件工作目录", "str", "",
-    level="advanced", group="接入",
-    desc="SnowLuma 的安装目录，例如 C:\\path\\to\\plugins\\SnowLuma-v2.4.0-win-x64",
+    level="advanced", group="接入", scope="global",
+    desc="SnowLuma 的安装目录，例如 D:\\dsh-plugins\\SnowLuma-v2.4.0-win-x64",
 )
 defparam(
     "gateway.backend_check_port", "插件端口检查", "int", 3001,
-    level="advanced", group="接入", unit="端口",
+    level="advanced", group="接入", unit="端口", scope="global",
     desc="启动前先看这个端口；已经监听就不重复拉起",
     min=0, max=65535,
 )
@@ -168,7 +168,7 @@ defparam(
     min=0, max=50,
 )
 defparam(
-    "llm.history_chars", "历史总字数上限", "int", 1000,
+    "llm.history_chars", "历史总字数上限", "int", 4000,
     group="模型", unit="字",
     desc="超出就从最早的开始砍",
     min=100, max=10000,
@@ -191,6 +191,7 @@ defparam(
     options=[
         ("dsh", "DSH"),
         ("trae", "TRAE"),
+        ("antigravity", "Antigravity"),
         ("codebuddy", "CodeBuddy"),
         ("custom", "自定义 HTTP"),
     ],
@@ -207,19 +208,198 @@ defparam(
     secret=True,
 )
 defparam(
-    "llm.dsh_model", "DSH 会话默认模型", "enum", "deepseek-flash",
-    level="basic", group="模型",
-    options=[
-        ("deepseek-flash", "DeepSeek-V4.1-Flash"),
-        ("deepseek-v4-pro", "DeepSeek-V4-Pro"),
-    ],
-    desc="新建 DSH 会话使用的模型；已有会话不切换",
+    "llm.bridge_router_enabled", "启用多桥接", "bool", False,
+    level="basic", group="平台",
+    desc="关闭时完全沿用现有 DSH/Agent 单桥接路径",
 )
 defparam(
-    "llm.dsh_reasoning_effort", "DSH 推理挡位", "enum", "low",
+    "llm.bridge_default", "默认桥接平台", "enum", "dsh",
+    level="basic", group="平台",
+    options=[("dsh", "DSH"), ("trae", "TRAE"), ("openai", "OpenAI 兼容")],
+    desc="没有场景覆盖时使用",
+)
+defparam(
+    "llm.owner_private_bridge", "主人私聊桥接", "enum", "follow",
+    level="basic", group="平台",
+    options=[("follow", "跟随默认"), ("dsh", "DSH"), ("trae", "TRAE"), ("openai", "OpenAI 兼容")],
+    desc="只覆盖主人私聊",
+)
+defparam(
+    "llm.other_private_bridge", "其他人私聊桥接", "enum", "follow",
+    level="basic", group="平台",
+    options=[("follow", "跟随默认"), ("dsh", "DSH"), ("trae", "TRAE"), ("openai", "OpenAI 兼容")],
+    desc="只覆盖其他人私聊",
+)
+defparam(
+    "llm.group_bridge", "群聊桥接", "enum", "follow",
+    level="basic", group="平台",
+    options=[("follow", "跟随默认"), ("dsh", "DSH"), ("trae", "TRAE"), ("openai", "OpenAI 兼容")],
+    desc="只覆盖群聊",
+)
+defparam(
+    "llm.bridge_failover", "桥接故障切换", "bool", True,
+    level="basic", group="平台",
+    desc="只在连接/超时/HTTP 5xx 时切，不按回答内容切",
+)
+defparam(
+    "llm.trae_bridge_endpoint", "TRAE 桥地址", "str", "",
+    group="平台", level="basic",
+    desc="TRAE 协议桥的 /novabot/api/chat 地址",
+)
+defparam(
+    "llm.trae_bridge_token", "TRAE 桥令牌", "str", "",
+    group="平台", level="basic", secret=True,
+    desc="插件要求鉴权时填",
+)
+defparam(
+    "llm.openai_bridge_base_url", "OpenAI 桥地址", "str", "",
+    group="平台", level="basic",
+    desc="OpenAI 兼容 base_url，如 http://127.0.0.1:9220/v1",
+)
+defparam(
+    "llm.openai_bridge_model", "OpenAI 桥模型", "str", "",
+    group="平台", level="basic",
+    desc="OpenAI 兼容模型名",
+)
+defparam(
+    "llm.openai_bridge_api_key", "OpenAI 桥密钥", "str", "",
+    group="平台", level="basic", secret=True,
+    desc="只保存在本机设置里",
+)
+defparam(
+    "llm.dsh_model", "DSH 会话默认模型", "str", "deepseek-flash",
+    level="basic", group="模型",
+    desc="DSH / 自定义 provider 使用的模型 ID；例如 traecode/DeepSeek-V4-Pro",
+)
+defparam(
+    "llm.dsh_provider", "DSH 提供方 ID", "str", "",
+    level="basic", group="模型",
+    desc="DSH 会话使用的自定义提供方，例如 trae；留空用 DSH 默认提供方",
+)
+defparam(
+    "llm.trae_model", "TRAE 模型", "str", "traecode/DeepSeek-V4-Pro",
+    level="basic", group="模型",
+    desc="TRAE 桥使用的模型；填 /v1/models 里的 ID，例如 traecode/DeepSeek-V4-Pro",
+)
+defparam(
+    "llm.trae_reasoning_effort", "TRAE 思考强度", "enum", "high",
     level="basic", group="模型",
     options=[("low", "Low"), ("high", "High"), ("max", "Max")],
-    desc="新建 DSH 会话的推理挡位，默认 Low",
+    desc="TRAE 桥使用的推理挡位；与 DSH 分开设置",
+)
+_SCENE_DSH_MODEL_OPTIONS = [
+    ("", "跟随默认模型"),
+    ("deepseek-flash", "DSH · DeepSeek-V4.1-Flash"),
+    ("deepseek-v4-pro", "DSH · DeepSeek-V4-Pro"),
+    ("traecode/DeepSeek-V4-Pro", "TRAE · DeepSeek-V4-Pro"),
+    ("traecode/DeepSeek-V4-Flash", "TRAE · DeepSeek-V4-Flash"),
+    ("traecode/glm-5.2", "TRAE · GLM-5.2"),
+]
+
+_SCENE_DSH_EFFORT_OPTIONS = [
+    ("", "跟随默认"),
+    ("low", "Low"),
+    ("high", "High"),
+    ("max", "Max"),
+]
+
+defparam(
+    "llm.owner_private_model", "主人私聊 DSH 模型", "str", "",
+    level="basic", group="模型",
+    options=_SCENE_DSH_MODEL_OPTIONS,
+    desc="只对主人私聊生效；空值跟随当前默认 DSH 模型",
+)
+defparam(
+    "llm.owner_private_reasoning_effort", "主人私聊 DSH 思考强度", "enum", "high",
+    level="basic", group="模型",
+    options=_SCENE_DSH_EFFORT_OPTIONS,
+    desc="只对主人私聊生效；默认 High，不会被全局 Low 覆盖",
+)
+defparam(
+    "llm.other_private_model", "其他人私聊 DSH 模型", "str", "",
+    level="basic", group="模型",
+    options=_SCENE_DSH_MODEL_OPTIONS,
+    desc="只对非主人的普通私聊生效；空值跟随当前默认 DSH 模型",
+)
+defparam(
+    "llm.other_private_reasoning_effort", "其他人私聊 DSH 思考强度", "enum", "",
+    level="basic", group="模型",
+    options=_SCENE_DSH_EFFORT_OPTIONS,
+    desc="只对非主人的普通私聊生效；空值跟随当前默认思考强度",
+)
+defparam(
+    "llm.group_model", "群聊 DSH 模型", "str", "",
+    level="basic", group="模型",
+    options=_SCENE_DSH_MODEL_OPTIONS,
+    desc="只对群聊会话生效；空值跟随当前默认 DSH 模型",
+)
+defparam(
+    "llm.group_reasoning_effort", "群聊 DSH 思考强度", "enum", "",
+    level="basic", group="模型",
+    options=_SCENE_DSH_EFFORT_OPTIONS,
+    desc="只对群聊会话生效；空值跟随当前默认思考强度",
+)
+defparam(
+    "llm.dsh_reasoning_effort", "Agent 推理挡位", "enum", "low",
+    level="basic", group="模型",
+    options=[("low", "Low"), ("high", "High"), ("max", "Max")],
+    desc="DSH / TRAE 会话的推理挡位，默认 Low",
+)
+defparam(
+    "llm.private_recent_context_messages", "私聊最近聊天条数", "int", 10,
+    group="模型", level="basic", unit="条",
+    desc="私聊每轮额外带最近多少条聊天记录；0 关闭，默认 10",
+    min=0, max=40,
+)
+defparam(
+    "llm.group_recent_context_messages", "群聊最近聊天条数", "int", 10,
+    group="模型", level="basic", unit="条",
+    desc="群聊每轮额外带最近多少条聊天记录；0 关闭，默认 10",
+    min=0, max=40,
+)
+defparam(
+    "llm.antigravity_reply_enabled", "最终回复交给反重力", "bool", False,
+    group="模型", level="basic",
+    desc="DSH 负责工作区、工具和会话；反重力只生成最终回复文本",
+)
+defparam(
+    "llm.antigravity_model", "反重力模型", "str", "gemini-4-neon",
+    group="模型", level="basic",
+    desc="Antigravity 模型族；挡位由下面的 effort 决定",
+)
+defparam(
+    "llm.antigravity_effort", "反重力默认挡位", "enum", "low",
+    group="模型", level="basic",
+    options=[("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh"), ("neon", "Neon"), ("carbon", "Carbon"), ("argon", "Argon")],
+    desc="反重力全局默认思考强度；各场景可单独覆盖",
+)
+defparam(
+    "llm.antigravity_owner_private_effort", "主人私聊反重力挡位", "enum", "medium",
+    group="模型", level="basic",
+    options=[("", "跟随默认"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "XHigh"), ("neon", "Neon"), ("carbon", "Carbon"), ("argon", "Argon")],
+    desc="主人私聊反重力思考强度；默认 medium，空值跟随反重力默认挡位",
+)
+defparam(
+    "llm.antigravity_command", "agy 路径", "str",
+    str(__import__("pathlib").Path.home() / ".gemini" / "bin" / ("agy.exe" if __import__("os").name == "nt" else "agy")),
+    group="模型", level="advanced",
+    desc="Antigravity CLI 的 agy.exe 绝对路径",
+)
+defparam(
+    "llm.antigravity_app_data_dir", "反重力数据目录", "str", "antigravity",
+    group="模型", level="advanced",
+    desc="agy 的 app_data_dir；用 antigravity 才能和 IDE 共用会话",
+)
+defparam(
+    "llm.antigravity_proxy", "反重力代理", "str", "http://127.0.0.1:10808",
+    group="模型", level="advanced",
+    desc="agy 访问 Gemini 使用的代理；留空则继承环境变量",
+)
+defparam(
+    "llm.antigravity_timeout_sec", "反重力超时", "int", 180,
+    group="模型", level="advanced", unit="秒",
+    desc="单轮 agy 调用的最长等待时间",
+    min=10, max=1800,
 )
 defparam(
     "llm.agent_timeout_sec", "会话单轮时间上限", "int", 600,
@@ -230,30 +410,159 @@ defparam(
 
 defparam(
     "platform.auto_detect", "自动检测平台插件", "bool", True,
-    group="平台", level="basic",
+    group="平台", level="basic", scope="global",
     desc="定时探测 DSH 桥接插件；TRAE/CodeBuddy 的 MCP 活动从会话映射看",
 )
 defparam(
     "platform.auto_connect", "检测到就自动连接", "bool", True,
-    group="平台", level="basic",
+    group="平台", level="basic", scope="global",
     desc="DSH 桥接健康时自动启用 Agent、类型 DSH、写入地址",
 )
 defparam(
     "platform.dsh_url", "DSH 地址", "str", "http://127.0.0.1:55784",
-    group="平台", level="basic",
+    group="平台", level="basic", scope="global",
     desc="DSH Web 地址；桥接健康检查走 /novabot/api/health",
 )
 defparam(
     "platform.probe_interval_sec", "检测间隔", "int", 30,
-    group="平台", level="basic", unit="秒",
+    group="平台", level="basic", unit="秒", scope="global",
     desc="后台多久探测一次，0 表示只在启动/手动检测",
     min=0, max=600,
+)
+
+# ===========================================================================
+# 联动（DSH 主底座 × 反重力衍生替代）
+# ===========================================================================
+
+defparam(
+    "collab.enabled", "启用反重力衍生联动", "bool", False,
+    group="联动", level="basic", order=1,
+    desc="关闭时 100% 沿用常规 DSH；开启后按下方勾选让反重力按需替代对应环节",
+)
+defparam(
+    "collab.takeover_reply", "替代最终回复生成", "bool", True,
+    group="联动", level="basic", order=10,
+    desc="DSH 处理会话与工具后，由反重力按人格卡生成最终聊天回复",
+)
+defparam(
+    "collab.takeover_brain", "替代主对话思考与规划", "bool", False,
+    group="联动", level="basic", order=11,
+    desc="反重力作为主 Agent 思考并决定何时回调 DSH/Novabot 工具（开启时自动涵盖最终回复）",
+)
+defparam(
+    "collab.takeover_read", "替代工作区文件读取", "bool", False,
+    group="联动", level="basic", order=12,
+    desc="在当前发送者拥有 read 权限时，允许反重力直接读取工作区文件做上下文分析",
+)
+defparam(
+    "collab.takeover_write", "替代工作区文件修改/新建", "bool", False,
+    group="联动", level="basic", order=13,
+    desc="在拥有 write 权限时，允许反重力写入隔离 Staging 目录，经校验后合并回工作区",
+)
+defparam(
+    "collab.takeover_web", "替代联网搜索", "bool", False,
+    group="联动", level="basic", order=14,
+    desc="在拥有 web 权限时，允许反重力执行实时搜索；关闭则仍走 DSH 搜索",
+)
+defparam(
+    "collab.fallback_to_dsh", "反重力异常时自动回退 DSH", "bool", True,
+    group="联动", level="basic", order=20,
+    desc="反重力超时、代理不可用或配额耗尽时，本轮无缝回退给常规 DSH 完成回复",
+)
+_SCENE_ROUTE_OPTIONS = [
+    ("dsh", "常规纯 DSH"),
+    ("reply_only", "DSH + 反重力仅润色回复"),
+    ("collab", "DSH + 反重力按勾选替代"),
+    ("follow", "跟随勾选替代（兼容）"),
+]
+
+_SCENE_AGY_MODEL_OPTIONS = [
+    ("", "跟随反重力默认模型"),
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-4-argon", "Gemini 4 Argon"),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("gemini-pro-orchestrator", "Gemini Pro Orchestrator"),
+    ("gpt-oss-120b", "GPT-OSS 120B"),
+]
+
+_SCENE_AGY_EFFORT_OPTIONS = [
+    ("", "跟随默认"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "XHigh"),
+    ("neon", "Neon"),
+    ("carbon", "Carbon"),
+    ("argon", "Argon"),
+]
+
+defparam(
+    "collab.scene_owner_private", "主人私聊运行链路", "enum", "collab",
+    group="联动", level="basic", order=30,
+    options=_SCENE_ROUTE_OPTIONS,
+    desc="仅在联动总开关开启时生效；主人私聊默认使用上方勾选的替代能力",
+)
+defparam(
+    "collab.scene_other_private", "其他人私聊运行链路", "enum", "dsh",
+    group="联动", level="basic", order=31,
+    options=_SCENE_ROUTE_OPTIONS,
+    desc="其他人私聊始终受该 QQ 在权限模块中的 cap 严格限制",
+)
+defparam(
+    "collab.scene_group", "群聊运行链路", "enum", "dsh",
+    group="联动", level="basic", order=32,
+    options=_SCENE_ROUTE_OPTIONS,
+    desc="群聊默认保持常规 DSH；无读写 cap 时自动走零文件挂载快车道",
+)
+defparam(
+    "collab.owner_private_agy_model", "主人私聊反重力模型", "str", "",
+    group="联动", level="basic", order=33,
+    options=_SCENE_AGY_MODEL_OPTIONS,
+    desc="主人私聊启用反重力时单独指定的模型；空值跟随反重力默认模型",
+)
+defparam(
+    "collab.other_private_agy_model", "其他人私聊反重力模型", "str", "",
+    group="联动", level="basic", order=34,
+    options=_SCENE_AGY_MODEL_OPTIONS,
+    desc="其他人私聊启用反重力时单独指定的模型；空值跟随反重力默认模型",
+)
+defparam(
+    "collab.other_private_agy_effort", "其他人私聊反重力挡位", "enum", "",
+    group="联动", level="basic", order=35,
+    options=_SCENE_AGY_EFFORT_OPTIONS,
+    desc="其他人私聊启用反重力时的思考强度；空值跟随反重力默认挡位",
+)
+defparam(
+    "collab.group_agy_model", "群聊反重力模型", "str", "gemini-4-hydrogen",
+    group="联动", level="basic", order=36,
+    options=_SCENE_AGY_MODEL_OPTIONS,
+    desc="群聊启用反重力时单独指定的模型；默认 Gemini 4 Hydrogen，空值跟随反重力默认模型",
+)
+defparam(
+    "collab.group_agy_effort", "群聊反重力挡位", "enum", "low",
+    group="联动", level="basic", order=37,
+    options=_SCENE_AGY_EFFORT_OPTIONS,
+    desc="群聊启用反重力时的思考强度；默认 Low，空值跟随反重力默认挡位",
+)
+defparam(
+    "collab.isolated_data_dir", "使用独立反重力数据目录", "bool", True,
+    group="联动", level="advanced", order=40,
+    desc="默认使用 novabot-agy 独立目录，避免群聊会话刷屏桌面 Antigravity IDE 及 SQLite 锁竞争",
 )
 
 # ===========================================================================
 # 回复
 # ===========================================================================
 
+defparam(
+    "reply.muted_chats", "关闭回复的聊天", "list", [],
+    level="advanced", group="回复", hidden=True,
+    desc="/reply off 关闭的聊天 id；/reply on 恢复",
+)
 defparam(
     "reply.enabled", "回复总开关", "bool", True,
     level="basic", group="回复",
@@ -275,11 +584,6 @@ defparam(
         ("always", "每条都回"),
         ("never", "从不主动回"),
     ],
-)
-defparam(
-    "reply.wake_words", "旧唤醒词（兼容）", "list", [],
-    level="advanced", group="回复", hidden=True,
-    desc="已弃用；唤醒词改为当前人格卡本名 + 别名，这里只给没有激活人格卡时兜底",
 )
 defparam(
     "reply.poke_wake", "戳一戳也算唤醒", "bool", True,
@@ -359,6 +663,16 @@ defparam(
     min=0, max=500,
 )
 defparam(
+    "reply.at_all_wake", "被@所有人时也唤醒", "bool", False,
+    level="basic", group="回复",
+    desc="关闭时只@所有人不会唤醒；打开后才把@所有人当成叫自己",
+)
+defparam(
+    "reply.context_messages", "上下文消息数", "int", 20,
+    level="basic", group="回复", unit="条", min=0, max=100,
+    desc="每次回复前带最近多少条消息，群聊包含群里其他人的发言；0 表示不带历史",
+)
+defparam(
     "reply.cooldown_sec", "防抖", "float", 2.0,
     group="回复", unit="秒",
     desc="收到消息后等这么久；期间又有要回的消息就只回最后一条，所有回复都生效",
@@ -429,6 +743,67 @@ defparam(
 )
 
 # ===========================================================================
+# 行为
+# ===========================================================================
+
+defparam(
+    "behavior.enabled", "启用互动行为", "bool", True,
+    level="basic", group="行为",
+    desc="总开关；开启后才会戳一戳和给群消息贴表情",
+)
+defparam(
+    "behavior.poke_enabled", "被戳时回戳", "bool", True,
+    level="basic", group="行为",
+    desc="被戳后按概率戳回去；关闭则只正常回复",
+)
+defparam(
+    "behavior.poke_back_rate", "回戳概率", "int", 35,
+    level="basic", group="行为", unit="%", min=0, max=100,
+    desc="被戳时随机回戳的概率；主人也按这个概率，避免每次都戳",
+)
+defparam(
+    "behavior.poke_stranger", "允许戳陌生人", "bool", True,
+    level="basic", group="行为",
+    desc="关闭时只对主人和管理员回戳；打开后群成员也会被回戳",
+)
+defparam(
+    "behavior.poke_cooldown_sec", "回戳冷却", "int", 60,
+    level="basic", group="行为", unit="秒", min=0, max=3600,
+    desc="同一个人短时间内最多被回戳一次",
+)
+defparam(
+    "behavior.react_enabled", "给群消息贴表情", "bool", True,
+    level="basic", group="行为",
+    desc="回复群消息时，按模型判断/概率给原消息贴一个 QQ 表情回应",
+)
+defparam(
+    "behavior.react_reply_rate", "贴表情触发概率", "int", 30,
+    level="basic", group="行为", unit="%",
+    desc="每轮回复前，给模型提供贴表情选项的概率；模型有合适表情才贴",
+    min=0, max=100,
+)
+defparam(
+    "behavior.react_cooldown_sec", "贴表情冷却", "int", 10,
+    level="basic", group="行为", unit="秒", min=0, max=3600,
+    desc="同一个群/同一个人两次贴表情的最短间隔",
+)
+defparam(
+    "behavior.max_per_hour", "每小时互动上限", "int", 10,
+    level="basic", group="行为", unit="次", min=1, max=200,
+    desc="戳一戳和贴表情合计每小时上限，防止刷屏",
+)
+defparam(
+    "behavior.emoji_hints", "表情含义注释", "str", "{}",
+    level="advanced", group="行为", hidden=True,
+    desc="JSON：表情名 -> 自定义含义；为空时使用默认网络含义",
+)
+defparam(
+    "behavior.emojis", "允许的表情", "list", ['qq_smile', 'qq_tease', 'qq_laugh', 'qq_eat_candy', 'qq_cover', 'qq_peek', 'qq_melon', 'qq_like', 'qq_heart', 'qq_broken', 'qq_angry', 'qq_roll', 'qq_cry', 'qq_wronged', 'qq_shock', 'qq_cool', 'qq_thumb', 'qq_clap', 'qq_bow', 'qq_ok', 'qq_touchfish', 'qq_crack', 'qq_doge', 'qq_salute', 'qq_sweat', 'qq_sleep', 'qq_sad', 'qq_rose', 'qq_question', 'qq_shh', 'qq_goodbye', 'qq_awkward', 'qq_cute', 'lollipop', 'candy', 'bolt'],
+    level="basic", group="行为",
+    desc="允许用于消息回应的表情名称；模型只能从这里选",
+)
+
+# ===========================================================================
 # 表情包
 # ===========================================================================
 
@@ -436,6 +811,11 @@ defparam(
     "stickers.enabled", "启用表情包", "bool", True,
     level="basic", group="表情",
     desc="总开关；关掉后不发表情、不自动配图、不偷表情",
+)
+defparam(
+    "stickers.qq_sync", "QQ 收藏同步", "bool", True,
+    level="basic", group="表情",
+    desc="默认开；QQ 收藏和本账号表情库双向互补，确认一侧删除后才删除另一侧",
 )
 defparam(
     "stickers.collect", "偷表情包", "bool", False,
@@ -531,6 +911,11 @@ defparam(
     desc="打开媒体页或启动时自动检索本机 Ollama/LM Studio 的视觉模型",
 )
 defparam(
+    "media.analyze_ambient", "未唤醒也解析媒体", "bool", False,
+    level="basic", group="媒体",
+    desc="关闭时只对准备回复的消息解析图片/语音/视频；打开后任何允许的群消息都先解析",
+)
+defparam(
     "media.image_enabled", "读图片/表情包", "bool", True,
     level="basic", group="媒体",
     desc="图片和表情包交给视觉模型；关闭后只当普通消息",
@@ -544,6 +929,16 @@ defparam(
     "media.video_enabled", "识别视频", "bool", True,
     level="basic", group="媒体",
     desc="视频抽帧 + 音轨转写；使用已配置的 ffmpeg、视觉和语音识别",
+)
+defparam(
+    "media.dsh_vision_provider", "DSH 视觉提供方", "str", "deepseek-account",
+    level="advanced", group="媒体", hidden=True,
+    desc="DSH 视觉使用的 provider；避免沿用当前 DSH 默认模型（可能不可用）",
+)
+defparam(
+    "media.dsh_vision_model", "DSH 视觉模型", "str", "deepseek-flash",
+    level="advanced", group="媒体", hidden=True,
+    desc="DSH 视觉使用的模型；deepseek-flash 支持图片",
 )
 defparam(
     "media.vision_mode", "视觉模型", "enum", "dsh",
@@ -771,6 +1166,18 @@ defparam(
     desc="主人可能被叫的其他称呼，逗号分隔；只影响提示，不改变主人 QQ 判断",
 )
 
+defparam(
+    "chat.text_convert_language", "文字单独转换语种", "bool", False,
+    level="basic", group="聊天", order=70, hidden=True,
+    desc="只改聊天文字回复的语言；与语音的语种设置完全独立",
+)
+defparam(
+    "chat.text_target_language", "文字目标语言", "enum", "zh",
+    level="basic", group="聊天", order=71, hidden=True,
+    desc="开启文字转语种后，文字回复使用这个语言；语音不受影响",
+    options=[("zh", "汉语"), ("en", "English"), ("ja", "日本語")],
+)
+
 # ===========================================================================
 # 模块
 # ===========================================================================
@@ -843,7 +1250,7 @@ defparam(
     min=-1, max=1, step=0.1,
 )
 defparam(
-    "persona.state_initial_affection", "初始好感", "float", 0.3,
+    "persona.state_initial_affection", "初始好感", "float", 0.5,
     group="人格",
     desc="对陌生人的默认好感",
     min=0, max=1, step=0.1,
@@ -865,6 +1272,40 @@ defparam(
     group="人格", unit="字",
     desc="手写片段拼进 prompt 的总字数上限",
     min=0, max=2000,
+)
+defparam(
+    "persona.owner_full_affection", "主人默认满好感", "bool", True,
+    group="关系",
+    desc="新主人关系默认好感 1.0；关闭后也按聊天内容变化",
+)
+defparam(
+    "persona.owner_full_familiarity", "主人默认满熟悉度", "bool", True,
+    group="关系",
+    desc="新主人关系默认熟悉度 1.0；关闭后正常累积",
+)
+defparam(
+    "persona.familiarity_gain_per_reply", "每次回复熟悉度", "float", 0.01,
+    group="关系",
+    desc="和某个人每聊一次增加多少熟悉度",
+    min=0, max=1, step=0.005,
+)
+defparam(
+    "persona.familiarity_decay_per_day", "熟悉度每天衰减", "float", 0.02,
+    group="关系",
+    desc="不聊天时每天自然下降多少",
+    min=0, max=1, step=0.005,
+)
+defparam(
+    "persona.affection_gain_per_reply", "单次好感变化", "float", 0.01,
+    group="关系",
+    desc="按聊天情绪增减好感；主人满好感时不受影响",
+    min=0, max=1, step=0.005,
+)
+defparam(
+    "persona.energy_converge_per_min", "精力每分钟回归", "float", 0.01,
+    group="关系",
+    desc="没有互动时，精力每分钟向当前生活阶段值靠近多少",
+    min=0, max=1, step=0.005,
 )
 defparam(
     "persona.examples_limit", "带几组示例对话", "int", 2,
@@ -1043,9 +1484,56 @@ defparam(
     min=0, max=0.5, step=0.05,
 )
 defparam(
-    "memory.vector_enabled", "向量检索", "bool", False,
+    "memory.vector_enabled", "向量检索", "bool", True,
     group="记忆",
-    desc="需要额外模型，默认关",
+    desc="开启事实/摘要的向量召回",
+)
+defparam(
+    "memory.embedding_provider", "Embedding 服务", "enum", "off",
+    group="向量", level="basic", scope="global",
+    desc="ollama：本地；openai：任意 OpenAI 兼容接口；off：本地哈希降级",
+    options=[("ollama", "Ollama 本地"), ("openai", "OpenAI 兼容 API"), ("off", "关闭，使用本地哈希")],
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_base_url", "Embedding 接口地址", "str", "http://127.0.0.1:11434/v1",
+    group="向量", level="basic", scope="global",
+    desc="Ollama 默认 http://127.0.0.1:11434/v1；云端填服务商 /v1 地址",
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_model", "Embedding 模型", "str", "bge-m3:latest",
+    group="向量", level="basic", scope="global",
+    desc="Ollama 用 bge-m3:latest；云端按服务商模型名填写",
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_api_key", "Embedding API Key", "str", "",
+    group="向量", level="basic", scope="global",
+    desc="Ollama 留空；云端填 key，只写不读",
+    secret=True,
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_dim", "向量维度", "int", 1024,
+    group="向量", level="basic", scope="global",
+    desc="bge-m3=1024；text-embedding-3-small=1536；换模型要重新索引",
+    min=64, max=8192,
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_batch", "Embedding 批量", "int", 16,
+    group="向量", scope="global",
+    desc="本地建议 8～16，云端 32～64",
+    min=1, max=128,
+    requires="memory.vector_enabled",
+)
+defparam(
+    "memory.embedding_timeout_sec", "Embedding 超时", "int", 120,
+    group="向量", unit="秒", scope="global",
+    desc="本地首次加载模型可能较慢",
+    min=5, max=600,
+    requires="memory.vector_enabled",
 )
 defparam(
     "memory.vector_sim_threshold", "相似度建边阈值", "float", 0.85,
@@ -1087,14 +1575,30 @@ defparam(
     ],
 )
 defparam(
-    "voice.reply_mode", "语音发送方式", "enum", "both",
-    level="basic", group="语音",
+    "voice.with_text", "文字和语音一起发", "bool", True,
+    level="basic", group="语音", hidden=True,
+    desc="发送语音时是否保留文字；关闭则只发语音",
+)
+defparam(
+    "voice.reply_mode", "语音发送方式（旧）", "enum", "both",
+    level="basic", group="语音", hidden=True,
     options=[
         ("both", "语音+文字一起发"),
         ("voice", "只发语音"),
         ("mixed", "多条里部分转语音"),
     ],
     desc="both 保留文字；voice 只发语音；mixed 只把其中一条转语音",
+)
+defparam(
+    "voice.language_convert", "语音单独转换语种", "bool", False,
+    level="basic", group="语音", hidden=True,
+    desc="只改合成语音的语言，聊天文字仍按文字设置输出",
+)
+defparam(
+    "voice.target_language", "语音目标语言", "enum", "zh",
+    level="basic", group="语音", hidden=True,
+    desc="开启语音转语种后，TTS 使用这个语言；文字不受影响",
+    options=[("zh", "汉语"), ("en", "English"), ("ja", "日本語")],
 )
 defparam(
     "voice.convert_rate", "转换概率", "int", 100,
@@ -1277,42 +1781,76 @@ defparam(
     desc="删文件、改配置这类操作前先问一句",
 )
 defparam(
+    "security.approval_mode", "操作审批模式", "enum", "owner_auto",
+    level="basic", group="安全", order=15,
+    options=[
+        ("novabot_auto", "Novabot 自动审批（权限合规直接放行）"),
+        ("owner_auto", "主人自动放行，其他人需审批"),
+        ("manual_all", "敏感操作全部手动审批"),
+        ("deny_all_risky", "无人值守严格拦截"),
+    ],
+    desc="统一控制 DSH 命令/工具、反重力 Staging 合并及文件外发的审批行为",
+)
+defparam(
+    "security.approval_scopes", "纳入审批管控的动作", "multiselect",
+    ["shell", "delete", "file_send"],
+    level="basic", group="安全", order=16,
+    options=[
+        ("shell", "运行终端命令 (shell)"),
+        ("delete", "删除工作区文件 (delete)"),
+        ("write", "修改/新建工作区文件 (write)"),
+        ("file_send", "向外发送本地文件 (file_send)"),
+    ],
+    desc="仅在需要审批时拦截所选动作；未勾选但在权限 cap 内的动作直接放行",
+)
+defparam(
+    "security.approval_qq_notify", "待审批同步推送主人私聊", "bool", False,
+    level="basic", group="安全", order=17,
+    desc="产生待审批请求时，给主人 QQ 私聊发通知，可回复 /approve <编号> 或 /reject <编号> 处理",
+)
+defparam(
+    "security.approval_timeout_sec", "审批等待超时", "int", 120,
+    level="advanced", group="安全", order=18, unit="秒",
+    min=15, max=1800,
+    desc="超过等待时间仍未批准则自动按拒绝/回滚处理，防止卡住会话",
+)
+defparam(
     "runtime.master_enabled", "总开关", "bool", True,
-    level="basic", group="安全", hidden=True,
+    level="basic", group="安全", hidden=True, scope="global",
     desc="关掉后不向 QQ 发送任何消息，连接和面板仍可用",
 )
 defparam(
     "runtime.dry_run", "全局试运行", "bool", False,
-    level="basic", group="安全", hidden=True,
+    level="basic", group="安全", hidden=True, scope="global",
     desc="只写日志，不真正发到 QQ",
 )
 defparam(
     "runtime.setup_done", "首次设置已完成", "bool", False,
-    group="安全", hidden=True,
+    group="安全", hidden=True, scope="global",
     desc="首次设置向导是否已经完成",
 )
 defparam(
     "security.panel_remote", "允许远程访问面板", "bool", False,
-    group="安全",
+    group="安全", scope="global",
     desc="关掉只能本机访问",
     restart=True,
 )
 defparam(
     "platform.token", "平台令牌", "str", "",
-    group="安全",
+    group="安全", scope="global",
     desc="给 /api/platform/* 用的长期令牌，和面板密码分开；留空则退回面板密码",
     secret=True,
 )
 defparam(
     "security.panel_password", "面板密码", "str", "",
-    group="安全",
+    group="安全", scope="global",
     desc="允许远程访问时必填",
     secret=True,
     restart=True,
 )
 defparam(
     "security.rate_limit", "请求限流", "int", 60,
-    group="安全", unit="次/分",
+    group="安全", unit="次/分", scope="global",
     desc="面板 API 每分钟最多调几次",
     min=1, max=1000,
 )
@@ -1327,16 +1865,16 @@ defparam(
     desc="关着就不会主动找人；开了也要满足下面的时间和频率条件",
 )
 defparam(
-    "proactive.quiet_start", "安静时段开始", "int", 23,
+    "proactive.quiet_start", "安静时段开始", "int", 0,
     level="basic", group="生活", unit="点",
-    desc="这个点之后不主动（跨午夜）",
-    min=0, max=23,
+    desc="0~24；0/24 是同一时点；0~24 为全天静默，0~0/24~24 不静默",
+    min=0, max=24,
 )
 defparam(
-    "proactive.quiet_end", "安静时段结束", "int", 8,
+    "proactive.quiet_end", "安静时段结束", "int", 6,
     level="basic", group="生活", unit="点",
-    desc="这个点之前不主动",
-    min=0, max=23,
+    desc="0~24；0 点和 24 点等价",
+    min=0, max=24,
 )
 defparam(
     "proactive.min_silence_hours", "至少多久没说话", "float", 2.0,
@@ -1468,26 +2006,26 @@ defparam(
 
 defparam(
     "server.port", "端口", "int", 19100,
-    level="basic", group="界面", unit="",
+    level="basic", group="界面", unit="", scope="global",
     desc="网页面板的端口",
     min=1024, max=65535,
     restart=True,
 )
 defparam(
     "server.host", "监听地址", "str", "127.0.0.1",
-    group="界面",
+    group="界面", scope="global",
     desc="改成 0.0.0.0 才能局域网访问",
     restart=True,
 )
 defparam(
     "server.timezone", "时区", "str", "Asia/Shanghai",
-    group="界面",
+    group="界面", scope="global",
     desc="时间显示和统计用，服务器在别的时区也不会错",
     restart=True,
 )
 defparam(
     "server.log_level", "日志级别", "enum", "info",
-    group="界面",
+    group="界面", scope="global",
     desc="排查问题时调到 debug",
     options=[("debug", "debug"), ("info", "info"), ("warning", "warning"), ("error", "error")],
 )
@@ -1498,22 +2036,432 @@ defparam(
 
 defparam(
     "debug.token_log", "记录 token 用量", "bool", True,
-    group="调试",
+    group="调试", scope="global",
     desc="每次模型调用记一条，能看出钱花在哪",
 )
 defparam(
     "debug.decision_log", "记录决策日志", "bool", False,
-    group="调试",
+    group="调试", scope="global",
     desc="记下每条消息为什么回为什么不回",
 )
 defparam(
     "debug.memory_log", "记录检索结果", "bool", False,
-    group="调试",
+    group="调试", scope="global",
     desc="记下每次检索取了哪几条，调记忆时用",
 )
 defparam(
     "debug.log_retention_days", "日志保留天数", "int", 7,
-    group="调试", unit="天",
+    group="调试", unit="天", scope="global",
     desc="超过就删",
     min=1, max=365,
 )
+
+# ===========================================================================
+# B 站模块
+#
+# 全部 hidden：不占通用设置页，由「模块 → B站」自己渲染。
+# 每个 key 都必须在 app/bilibili/config.py 里被字面量读一次，
+# 否则 tests/test_params_wired.py 会拦下来。
+# ===========================================================================
+
+defparam(
+    "bili.enabled", "启用 B 站模块", "bool", False,
+    group="模块", hidden=True, order=100,
+    desc="模块页的总开关；关掉时一个请求都不发",
+)
+defparam(
+    "bili.dry_run", "演练模式", "bool", True,
+    group="模块", hidden=True, order=101,
+    desc="只生成草稿写日志，不真的点赞和发评论",
+)
+defparam(
+    "bili.active_hours", "活跃时段", "str", "09:00-23:30",
+    group="模块", hidden=True, order=102,
+    desc="只有这个时段内才刷，支持跨零点（20:00-02:00）",
+)
+defparam(
+    "bili.sessions_per_day", "每天会话数", "int", 3,
+    group="模块", hidden=True, order=103, unit="次", min=1, max=8,
+    desc="一天分几段刷，比每小时均匀动作更像人",
+)
+defparam(
+    "bili.feed_sources", "视频来源", "multiselect", ["rcmd", "hot"],
+    group="模块", hidden=True, order=104,
+    desc="首页推荐需要登录；热门匿名可用",
+    options=[("rcmd", "首页推荐"), ("hot", "热门"), ("follow", "关注动态"),
+             ("search", "关键词搜索"), ("up", "指定 UP")],
+)
+defparam(
+    "bili.search_keywords", "搜索关键词", "list", [],
+    group="模块", hidden=True, order=105,
+    desc="来源里勾了「关键词搜索」才用，逗号分隔",
+)
+defparam(
+    "bili.follow_uids", "指定 UP 主", "list", [],
+    group="模块", hidden=True, order=106,
+    desc="来源里勾了「指定 UP」才用，填 UID",
+)
+defparam(
+    "bili.block_tids", "屏蔽分区", "list", [],
+    group="模块", hidden=True, order=107,
+    desc="分区 tid，逗号分隔；这些分区的视频直接跳过",
+)
+defparam(
+    "bili.block_keywords", "屏蔽关键词", "list",
+    ["广告", "加群", "引流", "抽奖", "代练"],
+    group="模块", hidden=True, order=108,
+    desc="标题或简介命中就跳过",
+)
+defparam(
+    "bili.watch_min_sec", "最短观看", "int", 45,
+    group="模块", hidden=True, order=109, unit="秒", min=0, max=600,
+    desc="停留少于这个时间不算看过，也不会点赞",
+)
+defparam(
+    "bili.watch_max_sec", "单条最长停留", "int", 600,
+    group="模块", hidden=True, order=110, unit="秒", min=30, max=3600,
+    desc="再长的视频也只等这么久，避免占着不放",
+)
+defparam(
+    "bili.report_progress", "上报观看进度", "bool", False,
+    group="模块", hidden=True, order=111,
+    desc="打开后观看历史会留记录，同时给这条视频记一次播放；默认关",
+)
+defparam(
+    "bili.like_enabled", "自动点赞", "bool", True,
+    group="模块", hidden=True, order=112,
+    desc="看完再决定，不是见一个赞一个",
+)
+defparam(
+    "bili.like_rate", "点赞概率", "float", 0.35,
+    group="模块", hidden=True, order=113, min=0, max=1, step=0.05,
+    desc="满足条件后仍按概率决定，降低机械感",
+)
+defparam(
+    "bili.like_daily_max", "每天最多点赞", "int", 12,
+    group="模块", hidden=True, order=114, unit="次", min=0, max=50,
+    desc="硬上限，设置填再大也会被代码截断",
+)
+defparam(
+    "bili.like_min_interval_sec", "点赞最小间隔", "int", 300,
+    group="模块", hidden=True, order=115, unit="秒", min=0, max=7200,
+    desc="两次点赞之间至少隔这么久",
+)
+defparam(
+    "bili.comment_enabled", "自动评论", "bool", True,
+    group="模块", hidden=True, order=116,
+    desc="需要能写字的模型；只有 Agent 桥时不会自动评",
+)
+defparam(
+    "bili.comment_daily_max", "每天最多评论", "int", 3,
+    group="模块", hidden=True, order=117, unit="条", min=0, max=10,
+    desc="少而稳，多了必被风控",
+)
+defparam(
+    "bili.comment_min_interval_sec", "评论最小间隔", "int", 2700,
+    group="模块", hidden=True, order=118, unit="秒", min=0, max=21600,
+    desc="两条评论之间的冷却",
+)
+defparam(
+    "bili.comment_min_age_sec", "视频最短发布时长", "int", 3600,
+    group="模块", hidden=True, order=119, unit="秒", min=0, max=86400,
+    desc="太新的不评，避免抢前排",
+)
+defparam(
+    "bili.comment_style", "评论风格", "enum", "casual",
+    group="模块", hidden=True, order=120,
+    desc="影响提示词，不影响硬规则",
+    options=[("casual", "口语短句"), ("tease", "吐槽"), ("question", "提问"),
+             ("praise", "夸夸")],
+)
+defparam(
+    "bili.reply_enabled", "自动回评论", "bool", True,
+    group="模块", hidden=True, order=121,
+    desc="别人回复它时，接着聊一句",
+)
+defparam(
+    "bili.reply_daily_max", "每天最多回复", "int", 10,
+    group="模块", hidden=True, order=122, unit="条", min=0, max=30,
+    desc="含楼中楼，超额就停",
+)
+defparam(
+    "bili.reply_delay_sec", "回复延迟", "int", 600,
+    group="模块", hidden=True, order=123, unit="秒", min=0, max=86400,
+    desc="收到回复后等一会儿再回，别秒回",
+)
+defparam(
+    "bili.reply_max_rounds", "同一楼最多来回", "int", 3,
+    group="模块", hidden=True, order=124, unit="轮", min=1, max=10,
+    desc="防止和一个陌生人吵起来",
+)
+defparam(
+    "bili.warmup_days", "养护期", "int", 3,
+    group="模块", hidden=True, order=125, unit="天", min=0, max=30,
+    desc="刚登录的号先只看不写，降低被风控的概率",
+)
+defparam(
+    "bili.llm_model", "写评论用模型", "str", "",
+    group="模块", hidden=True, order=126,
+    desc="留空用 llm.cheap，再空用 llm.default",
+)
+defparam(
+    "bili.dsh_model", "评论 DSH 模型", "enum", "",
+    group="模块", hidden=True, order=130,
+    desc="走 DSH 会话时用哪个模型；空=跟随设置里的 DSH 模型",
+    options=[("", "跟随设置"), ("deepseek-flash", "DeepSeek-V4.1-Flash"),
+             ("deepseek-v4-pro", "DeepSeek-V4-Pro")],
+)
+defparam(
+    "bili.dsh_effort", "评论思考挡位", "enum", "",
+    group="模块", hidden=True, order=131,
+    desc="空=跟随设置；评论短，用 Low 就够",
+    options=[("", "跟随设置"), ("low", "Low"), ("high", "High"), ("max", "Max")],
+)
+defparam(
+    "bili.pause_until", "暂停到", "float", 0.0,
+    group="模块", hidden=True, order=127, min=0,
+    desc="熔断时间戳，由代码写，不用手改",
+)
+defparam(
+    "bili.owner_only", "手动操作只允许主人", "bool", True,
+    group="模块", hidden=True, order=128,
+    desc="以后接聊天指令时用；网页面板本身只有本机能开",
+)
+defparam(
+    "bili.retention_days", "记录保留", "int", 90,
+    group="模块", hidden=True, order=129, unit="天", min=7, max=365,
+    desc="「看过的视频」保留多久，超期自动清",
+)
+
+# ===========================================================================
+# B 站直播模块
+#
+# 同样全部 hidden，只在「模块 → B 站直播」里渲染。
+# 每个 key 都必须在 app/bililive/config.py 里被字面量读一次。
+# ===========================================================================
+
+defparam(
+    "live.enabled", "启用直播模块", "bool", False,
+    group="模块", hidden=True, order=200,
+    desc="模块页的总开关；关掉时不连弹幕、不占音频设备",
+)
+defparam(
+    "live.mode", "直播模式", "enum", "assist",
+    group="模块", hidden=True, order=201,
+    desc="辅助：主播自己推流，我只出声音；独立：我自己推流",
+    options=[("assist", "辅助直播"), ("standalone", "独立直播")],
+)
+defparam(
+    "live.room_id", "直播间号", "str", "",
+    group="模块", hidden=True, order=202,
+    desc="数字房间号或直播间链接，绑定后自动换成长号",
+)
+defparam(
+    "live.auto_connect", "启动时自动连接", "bool", True,
+    group="模块", hidden=True, order=203,
+    desc="模块开着、绑定过房间，启动后自动连弹幕",
+)
+defparam(
+    "live.dry_run", "演练模式", "bool", True,
+    group="模块", hidden=True, order=204,
+    desc="只显示「会说什么」，不出声、不推流",
+)
+defparam(
+    "live.reply_rate", "回复概率", "float", 0.25,
+    group="模块", hidden=True, order=210, min=0, max=1, step=0.05,
+    desc="弹幕不是每条都回，按概率抽",
+)
+defparam(
+    "live.reply_cooldown_sec", "同一人冷却", "int", 60,
+    group="模块", hidden=True, order=211, unit="秒", min=0, max=3600,
+    desc="同一个人两次被回之间至少隔这么久",
+)
+defparam(
+    "live.reply_hourly_max", "每小时上限", "int", 60,
+    group="模块", hidden=True, order=212, unit="条", min=0, max=300,
+    desc="防止一直说个不停",
+)
+defparam(
+    "live.reply_max_chars", "单条字数上限", "int", 40,
+    group="模块", hidden=True, order=213, unit="字", min=10, max=120,
+    desc="TTS 太长会被掐，也盖住主播",
+)
+defparam(
+    "live.reply_delay_ms", "合并窗口", "int", 300,
+    group="模块", hidden=True, order=214, unit="毫秒", min=0, max=2000,
+    desc="一波弹幕进来先等这么久，只回最高分那条",
+)
+defparam(
+    "live.at_always", "@ 必回", "bool", True,
+    group="模块", hidden=True, order=215,
+    desc="被 @ 时不看概率直接回",
+)
+defparam(
+    "live.gift_thanks", "礼物必谢", "bool", True,
+    group="模块", hidden=True, order=216,
+    desc="礼物 / 上舰 / SC 优先回",
+)
+defparam(
+    "live.block_words", "禁语", "list",
+    ["政治", "台独", "港独", "六四", "法轮", "投资", "理财", "贷款",
+     "加群", "微信", "QQ群", "代练", "刷单", "博彩", "赌博"],
+    group="模块", hidden=True, order=217,
+    desc="弹幕命中就不念；生成的内容命中也不发",
+)
+defparam(
+    "live.audio_mode", "声音输出", "enum", "auto",
+    group="模块", hidden=True, order=220,
+    desc="虚拟声卡延迟最低；OBS 浏览器源零安装",
+    options=[("auto", "自动"), ("cable", "虚拟声卡"), ("browser", "OBS 浏览器源"),
+             ("obs_media", "OBS 媒体源")],
+)
+defparam(
+    "live.audio_device", "输出设备", "str", "",
+    group="模块", hidden=True, order=221,
+    desc="留空用系统默认；虚拟声卡选 CABLE Input",
+)
+defparam(
+    "live.audio_buffer_ms", "播放缓冲", "int", 120,
+    group="模块", hidden=True, order=222, unit="毫秒", min=20, max=1000,
+    desc="小一点更实时，太小会爆音",
+)
+defparam(
+    "live.tts_voice", "音色", "str", "",
+    group="模块", hidden=True, order=223,
+    desc="留空跟随人格卡；填参考音 id",
+)
+defparam(
+    "live.tts_speed", "语速", "float", 1.0,
+    group="模块", hidden=True, order=224, min=0.5, max=2.0, step=0.05,
+    desc="直播里稍快一点更自然",
+)
+defparam(
+    "live.volume", "音量", "float", 1.0,
+    group="模块", hidden=True, order=225, min=0, max=1.5, step=0.05,
+    desc="相对音量，不改引擎参数",
+)
+defparam(
+    "live.warmup_phrases", "预合成常用语", "list",
+    ["欢迎来到直播间", "谢谢你的礼物", "嗯嗯，我在听", "晚安，早点休息"],
+    group="模块", hidden=True, order=226,
+    desc="启动时先合成好，之后命中就是 0 延迟",
+)
+defparam(
+    "live.allow_interrupt", "允许打断", "enum", "gift",
+    group="模块", hidden=True, order=227,
+    desc="SC/上舰可以打断正在说的话",
+    options=[("never", "不打断"), ("gift", "礼物/SC 可打断"), ("any", "都可以")],
+)
+defparam(
+    "live.obs_ws_url", "OBS WebSocket", "str", "",
+    group="模块", hidden=True, order=230,
+    desc="可选：ws://127.0.0.1:4455，用来同步字幕/切场景",
+)
+defparam(
+    "live.obs_ws_password", "OBS WebSocket 密码", "str", "",
+    group="模块", hidden=True, order=231, secret=True,
+    desc="obs-websocket 的密码",
+)
+defparam(
+    "live.obs_text_source", "OBS 字幕源", "str", "",
+    group="模块", hidden=True, order=232,
+    desc="文本源的名称，每说一句就更新",
+)
+defparam(
+    "live.stream_url", "推流地址", "str", "",
+    group="模块", hidden=True, order=240, secret=True,
+    desc="独立直播用；从直播姬/开播页复制",
+)
+defparam(
+    "live.stream_key", "推流码", "str", "",
+    group="模块", hidden=True, order=241, secret=True,
+    desc="独立直播用；和推流地址一起复制",
+)
+defparam(
+    "live.stream_bg", "直播画面", "str", "",
+    group="模块", hidden=True, order=242,
+    desc="背景图或循环视频路径；留空用纯色",
+)
+defparam(
+    "live.stream_width", "画面宽", "int", 1920,
+    group="模块", hidden=True, order=243, unit="px", min=640, max=2560,
+    desc="独立直播分辨率",
+)
+defparam(
+    "live.stream_height", "画面高", "int", 1080,
+    group="模块", hidden=True, order=244, unit="px", min=360, max=1440,
+    desc="独立直播分辨率",
+)
+defparam(
+    "live.stream_fps", "帧率", "int", 30,
+    group="模块", hidden=True, order=245, unit="fps", min=10, max=60,
+    desc="静态画面 30 就够",
+)
+defparam(
+    "live.stream_bitrate", "码率", "int", 2500,
+    group="模块", hidden=True, order=246, unit="kbps", min=500, max=8000,
+    desc="B 站建议 2500–4000",
+)
+defparam(
+    "live.stream_subtitle", "烧字幕", "bool", True,
+    group="模块", hidden=True, order=247,
+    desc="独立直播时把说的话烧在画面上",
+)
+defparam(
+    "live.llm_model", "回复用模型", "str", "",
+    group="模块", hidden=True, order=250,
+    desc="留空用 llm.cheap；只有 Agent 桥时不会自动生成",
+)
+defparam(
+    "live.dsh_model", "回复 DSH 模型", "enum", "",
+    group="模块", hidden=True, order=252,
+    desc="走 DSH 会话时用哪个模型；空=跟随设置里的 DSH 模型",
+    options=[("", "跟随设置"), ("deepseek-flash", "DeepSeek-V4.1-Flash"),
+             ("deepseek-v4-pro", "DeepSeek-V4-Pro")],
+)
+defparam(
+    "live.dsh_effort", "回复思考挡位", "enum", "",
+    group="模块", hidden=True, order=253,
+    desc="空=跟随设置；直播要快，建议 Low",
+    options=[("", "跟随设置"), ("low", "Low"), ("high", "High"), ("max", "Max")],
+)
+defparam(
+    "live.compact_turns", "直播会话多少轮压缩", "int", 20,
+    group="模块", hidden=True, order=254, unit="轮", min=1, max=200,
+    desc="直播固定用一个 DSH 会话，到这么多轮就压缩，不换会话",
+)
+defparam(
+    "live.log_retention_days", "弹幕保留", "int", 7,
+    group="模块", hidden=True, order=251, unit="天", min=1, max=30,
+    desc="弹幕日志保留几天，超期清掉",
+)
+
+# ── 网络资源搜索与下载分发 ──────────────────────────────────────────────────
+defparam(
+    "resources.enabled", "启用网络资源搜索与下载分发", "bool", True,
+    group="文件", level="basic", order=300,
+    desc="允许 Bot 后台异步下载网上图片、视频、文件并通过网关智能分发（大文件自动走文件传输模块，不占会话）",
+)
+defparam(
+    "resources.image_inline_mb", "图片直发上限", "float", 5.0,
+    group="文件", level="basic", order=301, unit="MB", min=0.5, max=30.0,
+    desc="小于等于此大小的图片直接走 QQ 图片消息发送；超过则转交文件传输模块",
+)
+defparam(
+    "resources.video_inline_mb", "视频直发上限", "float", 20.0,
+    group="文件", level="basic", order=302, unit="MB", min=1.0, max=100.0,
+    desc="小于等于此大小的 MP4 视频直接走 QQ 视频消息发送；超过则转交文件传输模块",
+)
+defparam(
+    "resources.guest_max_mb", "群友下载文件大小上限", "float", 50.0,
+    group="文件", level="basic", order=303, unit="MB", min=1.0, max=500.0,
+    desc="非主人（群友）触发下载的单个资源上限；超过此大小自动中止下载，直接发送原链接",
+)
+defparam(
+    "resources.owner_max_mb", "主人下载文件大小上限", "float", 200.0,
+    group="文件", level="advanced", order=304, unit="MB", min=10.0, max=2048.0,
+    desc="主人触发下载的单个资源上限；超过则直接发送原链接",
+)
+
+
+

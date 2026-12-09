@@ -66,11 +66,15 @@ class AgentAdapter(BaseAdapter):
             )
         return self._client
 
-    async def steer(self, text: str, *, session_id: str, account_id: str) -> bool:
-        """把私聊后续消息直接注入正在跑的 DSH 回合，不排队等上一轮。"""
+    async def steer(self, text: str, *, session_id: str, account_id: str, **kwargs) -> bool:
+        """把私聊后续消息直接注入正在跑的 DSH 回合，不排队等上一轮。
+
+        kwargs 兼容 Pipeline 传入的 bridge_id / dsh_model / dsh_reasoning_effort；
+        当前回合已经选定模型，steer 只需要把消息塞进去。
+        """
         payload = {
             "steer": True,
-            "session_id": str(session_id or ""),
+            "session_id": self._session_key(str(session_id or "")),
             "account_id": str(account_id or ""),
             "messages": [{"role": "user", "content": str(text or "")}],
             "stateless": False,
@@ -130,6 +134,52 @@ class AgentAdapter(BaseAdapter):
             "messages": [m for m in normalized if m.get("role") != "system"],
             "permissions": kwargs.get("permissions") or {},
         }
+        recent_scope = "private" if session_key.startswith("private:") else "group"
+        try:
+            private_recent = self.settings.get("llm.private_recent_context_messages") if self.settings is not None else 10
+            group_recent = self.settings.get("llm.group_recent_context_messages") if self.settings is not None else 10
+            raw_recent = private_recent if recent_scope == "private" else group_recent
+            recent_context = 10 if raw_recent is None else int(raw_recent)
+        except Exception:  # noqa: BLE001
+            recent_context = 10
+        payload["recent_context_messages"] = max(0, min(40, recent_context))
+        if self.settings is not None:
+            try:
+                from ...collab_service import resolve_turn_plan, run_collab_brain_turn
+
+                plan = resolve_turn_plan(
+                    self.settings,
+                    session_id=session_key,
+                    sender_qq=str(kwargs.get("sender_qq") or ""),
+                    permissions=payload["permissions"],
+                )
+                payload["approval_policy"] = plan["approval"]
+                is_internal = bool(kwargs.get("stateless")) and session_key.startswith(("internal:", "translate:", "prescreen"))
+                if self.platform == "dsh" and plan["takeover"]["brain"] and not is_internal:
+                    agy_reply = await run_collab_brain_turn(
+                        db=self.db,
+                        settings=self.settings,
+                        plan=plan,
+                        system=system or "",
+                        messages=payload["messages"],
+                        session_id=session_key,
+                        account_id=str(account_id or ""),
+                        sender_qq=str(kwargs.get("sender_qq") or ""),
+                        profile_id=str(kwargs.get("profile_id") or payload["permissions"].get("id") or "tier1"),
+                    )
+                    if agy_reply.ok or not plan.get("fallback_to_dsh", True):
+                        return agy_reply
+                    log.warning("反重力衍生主脑不可用（%s），自动回退常规 DSH", agy_reply.error)
+                elif plan["takeover"]["reply"] and not is_internal:
+                    payload["antigravity_reply"] = True
+                    payload["antigravity_model"] = plan["antigravity_model"]
+                    payload["antigravity_effort"] = plan["antigravity_effort"]
+                    payload["antigravity_command"] = str(self.settings.get("llm.antigravity_command") or "")
+                    payload["antigravity_app_data_dir"] = plan["app_data_dir"]
+                    payload["antigravity_proxy"] = str(self.settings.get("llm.antigravity_proxy") or "")
+                    payload["antigravity_timeout_sec"] = int(self.settings.get("llm.antigravity_timeout_sec") or 180)
+            except Exception as e:  # noqa: BLE001
+                log.debug("联动策略解析异常，保持常规 DSH：%s", e)
         progress = kwargs.get("progress")
         if progress is not None:
             with contextlib.suppress(Exception):
@@ -138,12 +188,49 @@ class AgentAdapter(BaseAdapter):
             payload["max_tokens"] = int(max_tokens)
         if temperature is not None:
             payload["temperature"] = float(temperature)
-        if self.settings is not None and self.platform == "dsh":
+        if self.settings is not None and self.platform in ("dsh", "trae"):
             try:
-                model = str(self.settings.get("llm.dsh_model") or "").strip()
-                effort = str(self.settings.get("llm.dsh_reasoning_effort") or "low").strip()
+                if self.platform == "trae":
+                    override = str(
+                        kwargs.get("trae_model") or kwargs.get("dsh_model") or ""
+                    ).strip()
+                    # 主人私聊也可能选 DSH 模型；TRAE 只过滤已知的 DSH ID。
+                    if override in ("deepseek-flash", "deepseek-v4-pro"):
+                        override = ""
+                    model = str(
+                        override
+                        or self.settings.get("llm.trae_model")
+                        or self.settings.get("llm.dsh_model")
+                        or ""
+                    ).strip()
+                else:
+                    model = str(kwargs.get("dsh_model") or self.settings.get("llm.dsh_model") or "").strip()
+                effort = str(
+                    kwargs.get("trae_reasoning_effort")
+                    or self.settings.get("llm.trae_reasoning_effort")
+                    or kwargs.get("dsh_reasoning_effort")
+                    or self.settings.get("llm.dsh_reasoning_effort")
+                    or "low"
+                ).strip() if self.platform == "trae" else str(
+                    kwargs.get("dsh_reasoning_effort")
+                    or self.settings.get("llm.dsh_reasoning_effort")
+                    or "low"
+                ).strip()
                 if model:
-                    payload["model"] = {"model": model, "reasoningEffort": effort or "low"}
+                    model_payload = {"model": model, "reasoningEffort": effort or "low"}
+                    provider = ""
+                    if self.platform == "dsh":
+                        if "dsh_provider" in kwargs and kwargs["dsh_provider"] is not None:
+                            provider = str(kwargs["dsh_provider"]).strip()
+                        elif model.startswith(("traecode/", "traework/")):
+                            provider = "newapi"
+                        elif model in ("deepseek-flash", "deepseek-v4-pro"):
+                            provider = ""
+                        else:
+                            provider = str(self.settings.get("llm.dsh_provider") or "").strip()
+                    if provider:
+                        model_payload["provider"] = provider
+                    payload["model"] = model_payload
             except Exception:  # noqa: BLE001
                 pass
 
@@ -164,14 +251,24 @@ class AgentAdapter(BaseAdapter):
         is_private = session_key.startswith("private:")
         scope = "private" if is_private else "group"
         policy = {}
-        for field in ("compact_turns", "rotate_turns"):
-            key = f"llm.{scope}_session_{field}"
-            try:
-                value = int(self.settings.get(key) or 0) if self.settings is not None else 0
-            except Exception:  # noqa: BLE001
-                value = 0
-            if value > 0:
-                policy[field] = value
+        explicit = kwargs.get("session_policy")
+        if isinstance(explicit, dict) and explicit:
+            for field in ("compact_turns", "rotate_turns"):
+                try:
+                    value = int(explicit.get(field) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0 or (field == "rotate_turns" and field in explicit and value == 0):
+                    policy[field] = max(0, value)
+        else:
+            for field in ("compact_turns", "rotate_turns"):
+                key = f"llm.{scope}_session_{field}"
+                try:
+                    value = int(self.settings.get(key) or 0) if self.settings is not None else 0
+                except Exception:  # noqa: BLE001
+                    value = 0
+                if value > 0:
+                    policy[field] = value
         if policy:
             payload["session_policy"] = policy
         try:
@@ -225,6 +322,15 @@ class AgentAdapter(BaseAdapter):
                 await asyncio.sleep(0.8 * (attempt + 1))
         return Reply(error=last or "agent 调用失败")
 
+    def reset_session(self, session_id: str = "") -> int:
+        """强制下一次调用换一个新的 DSH 会话 key。"""
+        key = str(session_id or "")
+        if not key:
+            self._session_epochs.clear()
+            return 0
+        self._session_epochs[key] = int(self._session_epochs.get(key, 0) or 0) + 1
+        return self._session_epochs[key]
+
     def _session_key(self, session_id: str) -> str:
         epoch = int(self._session_epochs.get(session_id, 0) or 0)
         return f"{session_id}#nb{epoch}" if epoch else session_id
@@ -234,7 +340,7 @@ class AgentAdapter(BaseAdapter):
         low = str(text or "").casefold()
         needles = ("session", "会话", "archiv", "归档", "not found", "不存在",
                    "closed", "已关闭", "disposed", "invalid session", "无效",
-        "blocked", "没有正常结束")
+                   "blocked")
         return any(x in low for x in needles)
 
     def _parse(self, data: dict, session_id: str, account_id: str) -> Reply:

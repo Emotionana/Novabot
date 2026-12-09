@@ -2,58 +2,139 @@
    概览
    ============================================================ */
 async function renderOverview() {
-  const [info, stats, gw, pro] = await Promise.all([
+  const mySeq = _navSeq
+  // 第一阶段：只等最轻最快的 4 个核心状态接口（~15ms），立刻出首屏
+  const [info, gw, col, safety] = await Promise.all([
     api('/api/info' + accQuery()),
-    api('/api/data/stats' + accQuery()),
     api('/api/gateway/status').catch(() => ({ enabled: false })),
-    api('/api/proactive/status' + accQuery()).catch(() => null),
+    api('/api/collab/status' + accQuery()).catch(() => null),
+    api('/api/system/safety').catch(() => ({ master_enabled: true, dry_run: false })),
   ])
+  if (mySeq !== _navSeq) return
   const main = $('#main')
   main.innerHTML = ''
 
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
 
-  wrap.append(pageHead('概览', `v${info.version}`))
-
-  const t = stats.tables || {}
-  const total = Object.values(t).reduce((a, b) => a + b, 0)
-
-  wrap.append(h('div', { class: 'stat-grid' },
-    stat('今日消息', stats.today_episodes ?? 0, '条'),
-    stat('总记录', total, '条'),
-    stat('人物', t.people ?? 0, '个'),
-    stat('事实', t.facts ?? 0, '条'),
-    stat('数据库', stats.db_size || '—', ''),
-    stat('在线账号', gw.summary?.online ?? 0, '个'),
+  wrap.append(pageHead(
+    '运行概览',
+    `v${info.version} · ${accountLabel()}`,
+    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openSimulatorDrawer() }, '🧪 权限模拟与试聊'),
+    h('button', { class: 'btn btn-secondary btn-sm', onclick: () => go('platform') }, '模型与联动'),
   ))
 
-  // 配置
-  wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '配置'),
+  // 顶部全局运行总控条（整机生效）
+  const masterSw = h('div', { class: 'switch' + (safety.master_enabled !== false ? ' on' : '') })
+  masterSw.addEventListener('click', async () => {
+    const nv = !masterSw.classList.contains('on')
+    masterSw.classList.toggle('on', nv)
+    await saveSettingUnified('runtime.master_enabled', nv, { onAfter: () => { checkStatus(); renderOverview() } })
+  })
+  const drySw = h('div', { class: 'switch' + (safety.dry_run ? ' on' : '') })
+  drySw.addEventListener('click', async () => {
+    const nv = !drySw.classList.contains('on')
+    drySw.classList.toggle('on', nv)
+    await saveSettingUnified('runtime.dry_run', nv, { onAfter: () => { checkStatus(); renderOverview() } })
+  })
+  wrap.append(h('div', { class: 'global-control-bar' },
+    h('div', { class: 'global-control-group' },
+      h('span', { class: 's-scope s-scope-global' }, '🌐 系统全局总控'),
+      h('div', { class: 'global-ctrl-item' }, masterSw, h('span', {}, safety.master_enabled !== false ? '消息发送总开关：开' : '消息发送总开关：已暂停')),
+      h('div', { class: 'global-ctrl-item' }, drySw, h('span', {}, safety.dry_run ? '全局试运行：开（不真发）' : '全局试运行：关'))),
+    h('div', { class: 'global-control-group' },
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('permissions', 'approval') }, '审批策略'),
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('settings', 'system') }, '系统外观与备份'))))
+
+  const dshHealthy = Boolean(col?.dsh?.healthy)
+  const collabOn = Boolean(col?.collab_enabled)
+  const apprMode = col?.approval?.mode || 'owner_auto'
+  const apprLabel = apprMode === 'novabot_auto' ? 'Novabot 自动审批' : (apprMode === 'owner_auto' ? '主人自动放行' : (apprMode === 'manual_all' ? '全部手动审批' : '严格拦截'))
+
+  // 四节点实时架构链路态势条
+  wrap.append(h('div', { class: 'arch-topology' },
+    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('gateway') },
+      h('div', { class: 'arch-node-head' }, '① QQ 接入网关',
+        h('span', { class: 'tag ' + ((gw.summary?.online || 0) > 0 ? 'ok' : '') }, `${gw.summary?.online ?? 0} 在线`)),
+      h('div', { class: 'arch-node-desc' }, info.gateway_enabled ? 'OneBot 事件流与多账号隔离运行中' : '接入总开关未启用')),
+    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => openApprovalsDrawer() },
+      h('div', { class: 'arch-node-head' }, '② 权限与审批核',
+        h('span', { class: 'tag ' + (col?.pending_count ? 'warn' : 'ok') }, col?.pending_count ? `${col.pending_count} 待批` : apprLabel)),
+      h('div', { class: 'arch-node-desc' }, 'PermissionService 唯一权限来源 · 每轮重算 caps')),
+    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('platform') },
+      h('div', { class: 'arch-node-head' }, '③ DSH 默认主底座',
+        h('span', { class: 'tag ' + (dshHealthy ? 'ok' : 'warn') }, dshHealthy ? '在线连接' : '等待插件')),
+      h('div', { class: 'arch-node-desc' }, '常规会话、工作区、视觉理解与兜底执行')),
+    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('platform') },
+      h('div', { class: 'arch-node-head' }, '④ 反重力衍生层',
+        h('span', { class: 'tag ' + (collabOn ? 'accent' : '') }, collabOn ? '按勾选启用' : '未启用（走 DSH）')),
+      h('div', { class: 'arch-node-desc' }, collabOn ? `模型：${col?.antigravity?.model || 'gemini-4-neon'}` : '可选按功能替代思考/回复/受控读写')),
+  ))
+
+  // 第二阶段分段槽位：先放占位，统计与生活状态异步到达后无感填入
+  const statGrid = h('div', { class: 'stat-grid' },
+    stat('今日消息', '…', ''),
+    stat('总记录', '…', ''),
+    stat('人物', '…', ''),
+    stat('事实', '…', ''),
+    stat('数据库', '…', ''),
+    stat('在线账号', gw.summary?.online ?? 0, '个'),
+  )
+  wrap.append(statGrid)
+
+  const cfgCard = h('div', { class: 'card', style: 'margin:0' },
+    h('div', { class: 'card-title' }, '当前生效配置'),
     h('dl', { class: 'kv-grid' },
       h('dt', {}, '数据库'), h('dd', {}, info.db || '—'),
-      h('dt', {}, '模型'), h('dd', {}, info.llm_default || h('span', { class: 'tag' }, '未配置')),
-      h('dt', {}, '人格'), h('dd', {}, info.persona_default || h('span', { class: 'tag' }, '未配置')),
-      h('dt', {}, '语音'), h('dd', {}, tagOf(info.voice_enabled, '开', '关')),
-      h('dt', {}, '接入'), h('dd', {}, tagOf(info.gateway_enabled, '开', '关')),
-    )))
+      h('dt', {}, '主模型底座'), h('dd', {}, info.llm_default || h('span', { class: 'tag' }, '未配置')),
+      h('dt', {}, '当前人格'), h('dd', {}, info.persona_default || h('span', { class: 'tag' }, '未配置')),
+      h('dt', {}, '语音合成'), h('dd', {}, tagOf(info.voice_enabled, '开', '关')),
+      h('dt', {}, '反重力衍生联动'), h('dd', {}, tagOf(collabOn, '已开启', '常规纯 DSH')),
+    ))
 
-  // 生活主动
-  wrap.append(proactiveCard(pro))
+  const proSlot = h('div', { class: 'card', style: 'margin:0' },
+    h('div', { class: 'card-title' }, '生活'),
+    h('div', { class: 'muted', style: 'font-size:12px' }, '加载状态中…'))
+  wrap.append(h('div', { class: 'overview-two-col' }, cfgCard, proSlot))
 
-  // 数据分布
-  const rows = Object.entries(t).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
-  if (rows.length) {
-    wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '数据分布'),
-      h('div', { class: 'table-wrap' },
-        h('table', {},
-          h('thead', {}, h('tr', {},
-            h('th', {}, '表'), h('th', { class: 'num' }, '行数'))),
-          h('tbody', {}, ...rows.map(([k, v]) => h('tr', {},
-            h('td', {}, k), h('td', { class: 'num' }, v))))))))
-  }
+  const distSlot = h('div', {})
+  wrap.append(distSlot)
+
+  // 异步回填：统计与数据分布（避免全表 COUNT 阻塞首屏）
+  api('/api/data/stats' + accQuery()).then((stats) => {
+    if (mySeq !== _navSeq || !statGrid.isConnected) return
+    const t = stats.tables || {}
+    const total = Object.values(t).reduce((a, b) => a + b, 0)
+    statGrid.innerHTML = ''
+    statGrid.append(
+      stat('今日消息', stats.today_episodes ?? 0, '条'),
+      stat('总记录', total, '条'),
+      stat('人物', t.people ?? 0, '个'),
+      stat('事实', t.facts ?? 0, '条'),
+      stat('数据库', stats.db_size || '—', ''),
+      stat('在线账号', gw.summary?.online ?? 0, '个'),
+    )
+    const rows = Object.entries(t).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
+    if (rows.length) {
+      distSlot.innerHTML = ''
+      distSlot.append(h('div', { class: 'card' },
+        h('div', { class: 'card-title' }, '数据分布'),
+        h('div', { class: 'table-wrap' },
+          h('table', {},
+            h('thead', {}, h('tr', {},
+              h('th', {}, '表'), h('th', { class: 'num' }, '行数'))),
+            h('tbody', {}, ...rows.map(([k, v]) => h('tr', {},
+              h('td', {}, k), h('td', { class: 'num' }, v))))))))
+    }
+  }).catch(() => {})
+
+  // 异步回填：生活卡片
+  api('/api/proactive/status' + accQuery()).catch(() => null).then((pro) => {
+    if (mySeq !== _navSeq || !proSlot.isConnected) return
+    const proEl = proactiveCard(pro)
+    proEl.style.margin = '0'
+    proSlot.replaceWith(proEl)
+  })
 }
 
 function stat(label, value, unit) {
@@ -261,11 +342,7 @@ function gotoModule(m) {
 }
 
 async function renderWorkbench() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
-
+  const mySeq = _navSeq
   const [notesRes, remRes, modRes, callRes, docRes] = await Promise.all([
     api('/api/tools/notes?limit=50' + accQuery('&')).catch(() => ({ notes: [] })),
     api('/api/tools/reminders?limit=50' + accQuery('&')).catch(() => ({ reminders: [] })),
@@ -273,6 +350,11 @@ async function renderWorkbench() {
     api('/api/tools/calls?limit=50' + accQuery('&')).catch(() => ({ calls: [] })),
     api('/api/knowledge/docs' + accQuery()).catch(() => ({ docs: [] })),
   ])
+  if (mySeq !== _navSeq) return
+  const main = $('#main')
+  main.innerHTML = ''
+  const wrap = h('div', { class: 'main-inner' })
+  main.append(wrap)
   const notes = notesRes.notes || []
   const reminders = remRes.reminders || []
   const modules = modRes.modules || []
@@ -644,6 +726,24 @@ async function renderWorkbench() {
    人物
    ============================================================ */
 
+let _avatarObserver = null
+function _ensureAvatarObserver() {
+  if (_avatarObserver || typeof IntersectionObserver === 'undefined') return _avatarObserver
+  _avatarObserver = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue
+      const img = e.target
+      const src = img.dataset.src
+      if (src) {
+        img.src = src
+        delete img.dataset.src
+      }
+      _avatarObserver.unobserve(img)
+    }
+  }, { rootMargin: '120px' })
+  return _avatarObserver
+}
+
 function personAvatar(p, size = 'md') {
   const name = String(p.name || p.qq || '?').trim()
   const initial = (name.slice(0, 1) || '?').toUpperCase()
@@ -652,9 +752,12 @@ function personAvatar(p, size = 'md') {
   const qq = String(p.qq || '')
   const url = p.avatar || (/^\d+$/.test(qq) ? `https://q1.qlogo.cn/g?b=qq&nk=${qq}&s=100` : '')
   if (url) {
-    const img = h('img', { src: url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
-    img.addEventListener('error', () => img.remove())
+    const img = h('img', { 'data-src': url, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' })
+    img.addEventListener('error', () => { img.style.display = 'none' })
     box.append(img)
+    const obs = _ensureAvatarObserver()
+    if (obs) obs.observe(img)
+    else img.src = url
   }
   return box
 }
@@ -665,11 +768,14 @@ function personTitle(p) {
     p.is_owner ? h('span', { class: 'tag accent' }, '主人') : null)
 }
 
-async function renderPeople() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
+async function renderPeople(container = null) {
+  const wrap = container || (() => {
+    const main = $('#main')
+    main.innerHTML = ''
+    const w = h('div', { class: 'main-inner' })
+    main.append(w)
+    return w
+  })()
 
   let sort = 'recent'
   let layout = 'list'
@@ -677,19 +783,21 @@ async function renderPeople() {
     sort = localStorage.getItem('novabot-people-sort') || 'recent'
     layout = localStorage.getItem('novabot-people-layout') || 'list'
   } catch {}
-  if (!['recent', 'messages', 'name', 'first'].includes(sort)) sort = 'recent'
+  if (!['recent', 'messages', 'affection', 'familiarity', 'name', 'first'].includes(sort)) sort = 'recent'
   if (!['list', 'two', 'three'].includes(layout)) layout = 'list'
 
-  wrap.append(pageHead('人物', '记住的每个人 · 头像 / 排序 / 三种视图'))
+  if (!container) wrap.append(pageHead('人物', '记住的每个人 · 头像 / 排序 / 三种视图'))
 
   const search = h('input', {
     type: 'search', class: 'people-search', autocomplete: 'off',
-    placeholder: '搜名字或 QQ',
+    placeholder: '搜名字、别名或 QQ',
   })
   const sortSel = h('select', { class: 'people-sort', 'aria-label': '人物排序' },
     h('option', { value: 'recent' }, '最近出现'),
     h('option', { value: 'messages' }, '消息最多'),
-    h('option', { value: 'name' }, '名字'),
+    h('option', { value: 'affection' }, '好感最高'),
+    h('option', { value: 'familiarity' }, '熟悉度最高'),
+    h('option', { value: 'name' }, '称呼排序'),
     h('option', { value: 'first' }, '最早认识'))
   sortSel.value = sort
 
@@ -721,7 +829,11 @@ async function renderPeople() {
   wrap.append(box)
   let peopleCache = []
   let totalCache = 0
+  let hasMore = false
+  let reqSeq = 0
+  let loadingMore = false
   let timer
+  const PAGE_SIZE = 40
 
   const empty = (q) => emptyState(
     q ? '没搜到' : '还没有记录到人',
@@ -741,14 +853,15 @@ async function renderPeople() {
       h('div', { class: 'table-wrap' },
         h('table', { class: 'people-table' },
           h('thead', {}, h('tr', {},
-            h('th', {}, '称呼'), h('th', {}, 'QQ'), h('th', {}, '说话方式'),
+            h('th', {}, '称呼'), h('th', {}, 'QQ'), h('th', {}, '熟悉度'), h('th', {}, '好感'),
             h('th', { class: 'num' }, '消息'), h('th', { class: 'num' }, '最后出现'))),
           h('tbody', {}, ...ps.map(p => h('tr', {
             class: 'clickable', onclick: () => showPerson(p.qq),
           },
             h('td', {}, personLine(p)),
             h('td', { class: 'num person-qq' }, p.qq),
-            h('td', { class: 'muted person-style' }, p.style || '—'),
+            h('td', { class: 'num' }, relPct(p.familiarity)),
+            h('td', { class: 'num' }, relPct(p.affection)),
             h('td', { class: 'num' }, fmtNum(p.msg_count || 0)),
             h('td', { class: 'num' }, fmtTime(p.last_seen)),
           ))))))
@@ -762,6 +875,8 @@ async function renderPeople() {
         h('div', { class: 'person-row-style' }, p.style || p.persona || '还没有说话方式记录'),
       ),
       h('div', { class: 'person-row-side' },
+        h('div', { class: 'person-stat' }, h('b', {}, relPct(p.familiarity)), h('span', {}, '熟悉度')),
+        h('div', { class: 'person-stat' }, h('b', {}, relPct(p.affection)), h('span', {}, '好感')),
         h('div', { class: 'person-stat' }, h('b', {}, fmtNum(p.msg_count || 0)), h('span', {}, '条消息')),
         h('div', { class: 'person-stat' }, fmtTime(p.last_seen)),
       ),
@@ -775,6 +890,7 @@ async function renderPeople() {
         h('div', { class: 'person-tile-title' }, personTitle(p), h('div', { class: 'person-qq' }, 'QQ ' + p.qq))),
       h('div', { class: 'person-tile-style' }, p.style || p.persona || '还没有说话方式记录'),
       h('div', { class: 'person-tile-foot' },
+        h('span', {}, `熟悉 ${relPct(p.familiarity)} · 好感 ${relPct(p.affection)}`),
         h('span', {}, `${fmtNum(p.msg_count || 0)} 条消息`),
         h('span', {}, fmtTime(p.last_seen))),
     )
@@ -784,7 +900,7 @@ async function renderPeople() {
     peopleCache = ps
     totalCache = total
     box.innerHTML = ''
-    count.textContent = `显示 ${ps.length} / ${total}`
+    count.textContent = `已加载 ${ps.length} / ${total}`
     if (!ps.length) { box.append(empty(search.value.trim())); return }
     if (layout === 'two') {
       box.append(h('div', { class: 'people-grid people-grid-two' }, ...ps.map(personRow)))
@@ -793,27 +909,61 @@ async function renderPeople() {
     } else {
       box.append(renderList(ps))
     }
+    if (hasMore) {
+      const moreBtn = h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm',
+        onclick: () => load(true),
+      }, `加载更多（剩余 ${Math.max(0, total - ps.length)} 人）`)
+      box.append(h('div', { class: 'people-more-bar' }, moreBtn))
+    }
   }
 
-  async function load() {
-    box.innerHTML = ''
-    box.append(h('div', { class: 'empty' }, h('div', { class: 'skeleton', style: 'width:180px' })))
-    const q = search.value.trim()
-    const r = await api(`/api/data/people?limit=300&sort=${encodeURIComponent(sort)}&q=${encodeURIComponent(q)}` + accQuery('&'))
-    render(r.people || [], r.total || 0)
+  async function load(append = false) {
+    if (append && (loadingMore || !hasMore)) return
+    const my = ++reqSeq
+    loadingMore = append
+    const offset = append ? peopleCache.length : 0
+    if (!append) {
+      box.innerHTML = ''
+      box.append(h('div', { class: 'empty' }, h('div', { class: 'skeleton', style: 'width:180px' })))
+    }
+    try {
+      const q = search.value.trim()
+      const r = await api(`/api/data/people?limit=${PAGE_SIZE}&offset=${offset}&sort=${encodeURIComponent(sort)}&q=${encodeURIComponent(q)}` + accQuery('&'))
+      if (my !== reqSeq) return
+      const next = append ? [...peopleCache, ...(r.people || [])] : (r.people || [])
+      hasMore = Boolean(r.has_more)
+      render(next, r.total || next.length)
+    } catch (e) {
+      if (my !== reqSeq) return
+      if (!append) {
+        box.innerHTML = ''
+        box.append(h('div', { class: 'card' },
+          emptyState('人物档案加载失败', e.message || '请稍后重试', 'info'),
+          h('div', { style: 'display:flex;justify-content:center;margin-top:8px' },
+            h('button', { class: 'btn btn-primary btn-sm', onclick: () => load(false) }, '重新加载'))))
+      } else {
+        toast('加载更多失败：' + e.message, 'err')
+      }
+    } finally {
+      loadingMore = false
+    }
   }
 
   search.addEventListener('input', () => {
     clearTimeout(timer)
-    timer = setTimeout(load, 260)
+    timer = setTimeout(() => load(false), 260)
   })
   sortSel.addEventListener('change', () => {
     sort = sortSel.value
     try { localStorage.setItem('novabot-people-sort', sort) } catch {}
-    load()
+    load(false)
   })
-  await load()
+  await load(false)
 }
+
+const relPct = (v) => Math.round(Math.max(0, Math.min(1, Number(v || 0))) * 100) + '%'
 
 async function showPerson(qq) {
   const r = await api('/api/data/person/' + qq + accQuery())
@@ -829,15 +979,99 @@ async function showPerson(qq) {
     h('button', { class: 'btn btn-ghost', onclick: () => go('people') },
       icon('arrow'), '返回')))
 
+  const savePersonField = async (body) => {
+    const r = await api('/api/data/person/' + qq + '/edit', {
+      method: 'POST', headers: { 'X-Novabot-Edit': '1' },
+      body: { account_id: currentAccount || '', ...body },
+    }).catch(e => ({ ok: false, error: e.message }))
+    if (!r.ok) {
+      toast(r.error || '保存失败', 'err')
+      return false
+    }
+    showPerson(qq)
+    return true
+  }
+  const inlineTextField = (value, field) => {
+    const dd = h('dd', { class: 'memory-editable', title: '点击编辑' }, value || '—')
+    dd.addEventListener('click', () => {
+      const input = h('input', { type: 'text', class: 'wide', style: 'min-width:240px' })
+      input.value = value || ''
+      dd.replaceWith(input)
+      input.focus()
+      let done = false
+      const cancel = () => {
+        if (done) return
+        done = true
+        input.replaceWith(dd)
+      }
+      const commit = async () => {
+        if (done) return
+        done = true
+        const next = input.value.trim()
+        if (next === String(value || '')) { input.replaceWith(dd); return }
+        const saved = await savePersonField({ [field]: next })
+        if (!saved) input.replaceWith(dd)
+      }
+      input.addEventListener('blur', commit)
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); input.blur() }
+        if (e.key === 'Escape') cancel()
+      })
+    })
+    return dd
+  }
+  const inlinePercentField = (value, field, locked, lockText) => {
+    const pct = Math.round(Math.max(0, Math.min(1, Number(value || 0))) * 100)
+    if (locked) return h('dd', { class: 'muted' }, pct + '% · ' + lockText)
+    const dd = h('dd', { class: 'memory-editable', title: '点击编辑' }, pct + '%')
+    dd.addEventListener('click', () => {
+      const input = h('input', { type: 'number', min: '0', max: '100', step: '1', style: 'width:100px' })
+      input.value = String(pct)
+      dd.replaceWith(input)
+      input.focus()
+      let done = false
+      const cancel = () => {
+        if (done) return
+        done = true
+        input.replaceWith(dd)
+      }
+      const commit = async () => {
+        if (done) return
+        done = true
+        const next = Math.max(0, Math.min(100, Number(input.value) || 0)) / 100
+        if (Math.abs(next - Number(value || 0)) < 0.001) { input.replaceWith(dd); return }
+        const saved = await savePersonField({ [field]: next })
+        if (!saved) input.replaceWith(dd)
+      }
+      input.addEventListener('blur', commit)
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); input.blur() }
+        if (e.key === 'Escape') cancel()
+      })
+    })
+    return dd
+  }
+
   wrap.append(h('div', { class: 'card' },
     h('div', { class: 'person-detail-head' }, personAvatar(p, 'xl'),
       h('div', { class: 'card-title' }, '画像')),
     h('dl', { class: 'kv-grid' },
-      h('dt', {}, '说话方式'), h('dd', {}, p.style || '—'),
-      h('dt', {}, '性格'), h('dd', {}, p.persona || '—'),
-      h('dt', {}, '怎么应付'), h('dd', {}, p.handle || '—'),
+      h('dt', {}, '说话方式'), inlineTextField(p.style, 'style'),
+      h('dt', {}, '性格'), inlineTextField(p.persona, 'persona'),
+      h('dt', {}, '怎么应付'), inlineTextField(p.handle, 'handle'),
       h('dt', {}, '消息数'), h('dd', {}, String(p.msg_count || 0)),
+      h('dt', {}, '熟悉度'), inlinePercentField(
+        r.relation ? r.relation.familiarity : 0, 'familiarity',
+        r.relation_locked && r.relation_locked.familiarity,
+        '主人默认满熟悉度',
+      ),
+      h('dt', {}, '好感'), inlinePercentField(
+        r.relation ? r.relation.affection : 0.5, 'affection',
+        r.relation_locked && r.relation_locked.affection,
+        '主人默认满好感',
+      ),
       h('dt', {}, '最后出现'), h('dd', {}, fmtTime(p.last_seen)),
+      h('dt', {}, ''), h('dd', { class: 'muted' }, '点击字段可直接编辑'),
     )))
 
   if ((r.group_names || []).length) {
@@ -852,21 +1086,118 @@ async function showPerson(qq) {
   }
 
   if ((r.facts || []).length) {
+    const editHeaders = { 'X-Novabot-Edit': '1' }
+    const factTiers = [[0, '永久'], [3, '重要 / 长期'], [2, '一般 / 中期'], [1, '临时 / 短期']]
+    const editableFact = (f, tr) => {
+      let text = f.text || ''
+      const view = h('div', {
+        class: 'memory-clamp memory-editable', title: '点击编辑',
+        role: 'button', tabindex: '0',
+      }, text || '（空）')
+      const begin = () => {
+        const input = h('textarea', { class: 'memory-edit-input', rows: '2' })
+        input.value = text
+        let closed = false
+        const restore = () => { if (closed) return; closed = true; input.replaceWith(view) }
+        const commit = async () => {
+          if (closed) return
+          const value = input.value.trim()
+          if (!value) { toast('内容不能为空', 'err'); input.focus(); return }
+          if (value === text) { restore(); return }
+          closed = true
+          try {
+            await api(`/api/data/facts/${f.id}` + accQuery(), {
+              method: 'PATCH', headers: editHeaders,
+              body: { text: value, account_id: p.account_id || currentAccount || '' },
+            })
+            text = value
+            view.textContent = value
+            input.replaceWith(view)
+            toast('已保存', 'ok')
+          } catch (e) {
+            closed = false
+            input.focus()
+            toast('保存失败：' + e.message, 'err')
+          }
+        }
+        input.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape') { ev.preventDefault(); restore() }
+          else if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); commit() }
+        })
+        input.addEventListener('blur', () => setTimeout(commit, 120))
+        view.replaceWith(input)
+        input.focus()
+        input.select()
+      }
+      view.addEventListener('click', begin)
+      view.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); begin() }
+      })
+      return h('td', {}, view)
+    }
+    const tierCell = (f) => {
+      const sel = h('select', { class: 'memory-tier-select' },
+        ...factTiers.map(([value, label]) => h('option', { value: String(value) }, label)))
+      sel.value = String(f.tier)
+      sel.addEventListener('change', async () => {
+        const old = f.tier
+        const tier = Number(sel.value)
+        sel.disabled = true
+        try {
+          await api(`/api/data/facts/${f.id}` + accQuery(), {
+            method: 'PATCH', headers: editHeaders,
+            body: { tier, account_id: p.account_id || currentAccount || '' },
+          })
+          f.tier = tier
+          toast('重要度已更新', 'ok')
+        } catch (e) {
+          sel.value = String(old)
+          toast('重要度保存失败：' + e.message, 'err')
+        } finally {
+          sel.disabled = false
+        }
+      })
+      return h('td', {}, sel)
+    }
+    const deleteCell = (f, tr) => {
+      const btn = h('button', {
+        class: 'btn btn-ghost memory-delete', title: '删除这条记忆', 'aria-label': '删除',
+      }, icon('trash'))
+      btn.addEventListener('click', async () => {
+        if (!confirm('删除这条记忆？删除后不会再被检索到。')) return
+        btn.disabled = true
+        try {
+          await api(`/api/data/facts/${f.id}` + accQuery(), {
+            method: 'DELETE', headers: editHeaders,
+          })
+          tr.remove()
+          toast('已删除', 'ok')
+        } catch (e) {
+          btn.disabled = false
+          toast('删除失败：' + e.message, 'err')
+        }
+      })
+      return h('td', {}, h('div', { class: 'memory-actions' }, btn))
+    }
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'card-title' }, '记得的事',
         h('span', { class: 'badge' }, String(r.facts.length))),
+      h('div', { class: 'hint' }, '点内容修改；重要度可调；垃圾桶删除。'),
       h('div', { class: 'table-wrap' },
         h('table', {},
           h('thead', {}, h('tr', {},
-            h('th', {}, '内容'), h('th', {}, '重要度'), h('th', {}, '状态'), h('th', { class: 'num' }, '记于'))),
-          h('tbody', {}, ...r.facts.map(f => h('tr', {},
-            h('td', {}, f.text),
-            h('td', {}, h('span', { class: 'tag' }, 'tier ' + f.tier)),
-            h('td', {}, f.valid_until
-              ? h('span', { class: 'tag' }, '已过期')
-              : h('span', { class: 'tag ok' }, '有效')),
-            h('td', { class: 'num' }, fmtTime(f.recorded_at)),
-          )))))))
+            h('th', {}, '内容'), h('th', {}, '重要度'), h('th', {}, '状态'),
+            h('th', { class: 'num' }, '记于'), h('th', {}, ''))),
+          h('tbody', {}, ...r.facts.map(f => {
+            const tr = h('tr', {})
+            tr.append(editableFact(f, tr), tierCell(f),
+              h('td', {}, f.valid_until
+                ? h('span', { class: 'tag' }, '已过期')
+                : h('span', { class: 'tag ok' }, '有效')),
+              h('td', { class: 'num' }, fmtTime(f.recorded_at)),
+              deleteCell(f, tr))
+            return tr
+          }))))))
   }
 
   if ((r.emotions || []).length) {
@@ -895,11 +1226,60 @@ async function showPerson(qq) {
 /* ============================================================
    记忆
    ============================================================ */
+let memoryTopTab = 'browse'
+
 async function renderMemory() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['browse', 'people', 'config'].includes(pendingSubTab)) {
+    memoryTopTab = pendingSubTab
+    pendingSubTab = ''
+  }
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
+
+  wrap.append(pageHead('记忆与人物', `海马体原话、长期事实、人物画像与向量引擎 · ${accountLabel()}`,
+    sectionSyncButton(['记忆'], '记忆策略')))
+
+  wrap.append(segmentedTabs([
+    ['browse', '① 记忆库浏览与检索'],
+    ['people', '② 人物档案与好感'],
+    ['config', '③ 记忆衰减与向量引擎'],
+  ], memoryTopTab, (next) => {
+    memoryTopTab = next
+    renderMemory()
+  }))
+
+  if (memoryTopTab === 'people') {
+    await renderPeople(wrap)
+    return
+  }
+  if (memoryTopTab === 'config') {
+    const v = (await api('/api/settings/values' + accQuery()).catch(() => ({ values: {} }))).values || {}
+    if (mySeq !== _navSeq) return
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '海马体记忆与蒸馏策略'),
+      settingSwitchRow('memory.enabled', '启用记忆系统', '关闭后不再写入或检索长期记忆', v, { def: true, onAfter: renderMemory }),
+      settingSwitchRow('memory.distill_enabled', '启用后台自动蒸馏', '定时从原始对话提炼长期事实与摘要', v, { def: true, onAfter: renderMemory }),
+      settingNumberRow('memory.recall_chars', '单轮检索注入上限', '拼进 prompt 的记忆字数预算', v, { min: 100, max: 4000, def: 300, unit: '字', onAfter: renderMemory }),
+      settingNumberRow('memory.tier1_half_life_days', '短期记忆半衰期 (T1)', '', v, { min: 1, max: 365, def: 7, unit: '天', onAfter: renderMemory }),
+      settingNumberRow('memory.tier2_half_life_days', '中期记忆半衰期 (T2)', '', v, { min: 1, max: 730, def: 30, unit: '天', onAfter: renderMemory }),
+      settingNumberRow('memory.tier3_half_life_days', '长期记忆半衰期 (T3)', '', v, { min: 1, max: 3650, def: 180, unit: '天', onAfter: renderMemory }),
+      settingSwitchRow('memory.emotion_enabled', '启用情绪判定', '', v, { def: true, onAfter: renderMemory }),
+      settingSwitchRow('memory.graph_enabled', '启用关系联想图', '', v, { def: true, onAfter: renderMemory }),
+      settingSwitchRow('memory.vector_enabled', '启用语义向量检索', '', v, { def: true, onAfter: renderMemory })))
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '全局 Embedding 向量引擎（整机共用）'),
+      settingSelectRow('memory.embedding_provider', 'Embedding 服务类型', '', [
+        ['ollama', 'Ollama 本地'], ['openai', 'OpenAI 兼容 API'], ['off', '关闭（本地哈希降级）'],
+      ], v, { def: 'off', onAfter: renderMemory }),
+      settingTextRow('memory.embedding_base_url', 'Embedding 接口地址', '', v, { placeholder: 'http://127.0.0.1:11434/v1', onAfter: renderMemory }),
+      settingTextRow('memory.embedding_model', 'Embedding 模型名', '', v, { placeholder: 'bge-m3:latest', onAfter: renderMemory }),
+      settingTextRow('memory.embedding_api_key', 'Embedding API Key', '本地 Ollama 留空', v, { secret: true, onAfter: renderMemory }),
+      settingNumberRow('memory.embedding_dim', '向量维度', 'bge-m3=1024', v, { min: 64, max: 8192, def: 1024, onAfter: renderMemory })))
+    return
+  }
 
   const ov = await api('/api/data/overview' + accQuery()).catch(() => ({ counts: {} }))
   const counts = ov.counts || {}
@@ -911,16 +1291,13 @@ async function renderMemory() {
     ['people', '人物', counts.people],
     ['documents', '知识', counts.documents],
   ]
-  let section = 'overview'
-  try { section = localStorage.getItem('novabot-memory-section') || 'overview' } catch {}
-  if (!SECTIONS.some(s => s[0] === section)) section = 'overview'
+  let section = 'episodes'
+  try { section = localStorage.getItem('novabot-memory-section') || 'episodes' } catch {}
+  if (!SECTIONS.some(s => s[0] === section)) section = 'episodes'
   let q = ''
   let timer = null
   let seq = 0
   let unlocked = false
-
-  wrap.append(pageHead('记忆', '按分区查：对话、事实、摘要、人物、知识',
-    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['记忆'], '记忆参数') }, '记忆参数')))
 
   const safetyToggle = h('input', { type: 'checkbox' })
   const safetyState = h('span', { class: 'memory-safety-state' }, '已锁定')
@@ -1117,15 +1494,244 @@ async function renderMemory() {
     ))
   }
 
-  const renderEpisodes = (r) => {
-    if (!(r.episodes || []).length) return empty('这个分区还没有对话。')
-    return table(unlocked ? ['谁', '说了什么', '会话', '时间', '操作'] : ['谁', '说了什么', '会话', '时间'], r.episodes.map(e => [
-      h('span', { class: 'strong' }, e.sender || e.sender_qq || '未知'),
-      editableCell('episodes', e),
-      h('span', { class: 'memory-mono' }, e.chat_id),
-      h('span', { class: 'num' }, fmtTime(e.at)),
-      deleteCell('episodes', e),
-    ].filter(x => x != null)))
+  const renderChatLogView = async (mySeq) => {
+    const rChats = await api('/api/data/chats?limit=100' + accQuery('&')).catch(() => ({ chats: [] }))
+    if (mySeq !== seq) return
+    const allChats = rChats.chats || []
+    if (!allChats.length) {
+      content.innerHTML = ''
+      content.append(h('div', { class: 'card' }, empty('还没有聊天记录。收到或发送消息后会按会话出现在这里。')))
+      return
+    }
+
+    let typeFilter = 'all'
+    let sideQuery = ''
+    let activeChat = allChats[0]
+    let chatMsgs = []
+    let hasMoreMsgs = false
+    let inChatQuery = ''
+    let msgSeq = 0
+
+    const sideSearch = h('input', { type: 'search', placeholder: '搜群聊 / 联系人…', autocomplete: 'off' })
+    const filterBtns = {}
+    const filterRow = h('div', { class: 'chatlog-side-filters' },
+      ...[['all', '全部'], ['private', '私聊'], ['group', '群聊']].map(([fid, flbl]) => {
+        const b = h('button', {
+          type: 'button',
+          class: 'btn btn-sm ' + (typeFilter === fid ? 'btn-primary' : 'btn-ghost'),
+          onclick: () => {
+            typeFilter = fid
+            for (const [k, el] of Object.entries(filterBtns)) el.className = 'btn btn-sm ' + (k === fid ? 'btn-primary' : 'btn-ghost')
+            paintSideList()
+          },
+        }, flbl)
+        filterBtns[fid] = b
+        return b
+      }))
+    const sideList = h('div', { class: 'chatlog-side-list' })
+    const mainHead = h('div', { class: 'chatlog-main-head' })
+    const stream = h('div', { class: 'chatlog-stream' })
+    const inSearch = h('input', {
+      type: 'search',
+      placeholder: '搜本会话记录…',
+      style: 'width:190px',
+      autocomplete: 'off',
+    })
+
+    const buildAvatar = ({ qq = '', groupId = '', fallback = '?', cls = 'chatlog-msg-av', title = '' }) => {
+      const box = h('div', { class: cls, title: title || '' }, h('span', { class: 'chatlog-av-txt' }, fallback))
+      const qStr = String(qq || '').trim()
+      const gStr = String(groupId || '').trim()
+      const url = /^\d+$/.test(qStr)
+        ? `https://q1.qlogo.cn/g?b=qq&nk=${qStr}&s=100`
+        : (/^\d+$/.test(gStr) ? `https://p.qlogo.cn/gh/${gStr}/${gStr}/100/` : '')
+      if (url) {
+        const img = h('img', { 'data-src': url, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' })
+        img.addEventListener('error', () => { img.style.display = 'none' })
+        box.append(img)
+        const obs = _ensureAvatarObserver()
+        if (obs) obs.observe(img)
+        else img.src = url
+      }
+      return box
+    }
+
+    const chatPeerQQ = (c) => c.peer_qq || (String(c.chat_id || '').startsWith('private:') ? String(c.chat_id).slice(8).split('#')[0] : '')
+    const chatGroupId = (c) => c.group_id || (String(c.chat_id || '').startsWith('group:') ? String(c.chat_id).slice(6).split('#')[0] : '')
+
+    const paintSideList = () => {
+      sideList.innerHTML = ''
+      const ql = sideQuery.trim().toLowerCase()
+      const filtered = allChats.filter(c => {
+        if (typeFilter === 'private' && c.chat_type !== 'private') return false
+        if (typeFilter === 'group' && c.chat_type !== 'group') return false
+        if (ql && !`${c.title} ${c.chat_id} ${c.account_name}`.toLowerCase().includes(ql)) return false
+        return true
+      })
+      if (!filtered.length) {
+        sideList.append(h('div', { class: 'muted', style: 'padding:16px;text-align:center;font-size:12px' }, '没有匹配的会话'))
+        return
+      }
+      for (const c of filtered) {
+        const isAct = activeChat && activeChat.chat_id === c.chat_id && activeChat.account_id === c.account_id
+        const avTxt = c.chat_type === 'group' ? '群' : String(c.title || '?').slice(0, 1).toUpperCase()
+        const avEl = buildAvatar({
+          qq: c.chat_type === 'private' ? chatPeerQQ(c) : '',
+          groupId: c.chat_type === 'group' ? chatGroupId(c) : '',
+          fallback: avTxt,
+          cls: 'chatlog-chat-avatar',
+        })
+        sideList.append(h('button', {
+          type: 'button',
+          class: 'chatlog-chat-item' + (isAct ? ' active' : ''),
+          onclick: () => {
+            activeChat = c
+            inChatQuery = ''
+            inSearch.value = ''
+            paintSideList()
+            loadMessages(false)
+          },
+        },
+          avEl,
+          h('div', { class: 'chatlog-chat-body' },
+            h('div', { class: 'chatlog-chat-top' },
+              h('span', { class: 'chatlog-chat-name', title: c.title }, c.title),
+              h('span', { class: 'chatlog-chat-time' }, fmtTime(c.last_seen))),
+            h('div', { class: 'chatlog-chat-sub' },
+              `${!currentAccount && c.account_name ? `[${c.account_name}] ` : ''}${fmtNum(c.msg_count)} 条消息`))))
+      }
+    }
+
+    const paintMessages = (scrollMode = 'bottom', prevHeight = 0) => {
+      mainHead.innerHTML = ''
+      const headAv = buildAvatar({
+        qq: activeChat.chat_type === 'private' ? chatPeerQQ(activeChat) : '',
+        groupId: activeChat.chat_type === 'group' ? chatGroupId(activeChat) : '',
+        fallback: activeChat.chat_type === 'group' ? '群' : String(activeChat.title || '?').slice(0, 1).toUpperCase(),
+        cls: 'chatlog-chat-avatar',
+      })
+      mainHead.append(
+        h('div', { class: 'chatlog-main-head-left' },
+          headAv,
+          h('div', { style: 'min-width:0' },
+            h('div', { class: 'chatlog-main-title' },
+              activeChat.title,
+              !currentAccount && activeChat.account_name ? h('span', { class: 'tag', style: 'margin-left:6px' }, activeChat.account_name) : null),
+            h('div', { class: 'chatlog-main-meta' }, `${activeChat.chat_id} · 共 ${fmtNum(activeChat.msg_count)} 条`))),
+        inSearch)
+
+      stream.innerHTML = ''
+      if (hasMoreMsgs) {
+        stream.append(h('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm chatlog-load-more',
+          onclick: () => loadMessages(true),
+        }, '↑ 加载更早的聊天记录'))
+      }
+      if (!chatMsgs.length) {
+        stream.append(h('div', { class: 'muted', style: 'margin:auto;font-size:12.5px' },
+          inChatQuery ? `在本会话中没搜到「${inChatQuery}」` : '这个会话还没有可显示的聊天记录'))
+        return
+      }
+      let lastAt = 0
+      for (const m of chatMsgs) {
+        const at = Number(m.at || 0)
+        if (!lastAt || Math.abs(at - lastAt) >= 300) {
+          stream.append(h('div', { class: 'chatlog-time-sep' }, fmtDateTime(at)))
+        }
+        lastAt = at
+        const isSelf = Boolean(m.is_self || m.sender_qq === 'self')
+        const senderLabel = isSelf ? (activeChat.account_name || 'Bot') : (m.sender || m.sender_qq || '未知')
+        const avTxt = isSelf ? String(activeChat.account_name || '我').slice(0, 1).toUpperCase() : String(senderLabel || '?').slice(0, 1).toUpperCase()
+        const avQQ = isSelf ? (m.account_qq || activeChat.account_qq || '') : (m.sender_qq || '')
+        const msgAv = buildAvatar({ qq: avQQ, fallback: avTxt, cls: 'chatlog-msg-av', title: senderLabel })
+        const bubble = h('div', { class: 'chatlog-bubble' }, m.text || '（空消息）')
+
+        const actionBtns = unlocked ? h('span', { class: 'chatlog-msg-actions' },
+          h('button', {
+            type: 'button',
+            onclick: async () => {
+              const next = prompt('修改这条聊天记录：', m.text || '')
+              if (next === null || !next.trim() || next.trim() === m.text) return
+              try {
+                await api(`/api/data/episodes/${m.id}` + accQuery(), {
+                  method: 'PATCH',
+                  headers: editHeaders,
+                  body: { text: next.trim(), account_id: m.account_id || currentAccount || '' },
+                })
+                m.text = next.trim()
+                bubble.textContent = m.text
+                toast('已修改', 'ok')
+              } catch (e) { toast('修改失败：' + e.message, 'err') }
+            },
+          }, '编辑'),
+          h('button', {
+            type: 'button',
+            onclick: async () => {
+              if (!confirm('删除这条聊天记录？')) return
+              try {
+                await api(`/api/data/episodes/${m.id}` + accQuery(), { method: 'DELETE', headers: editHeaders })
+                chatMsgs = chatMsgs.filter(x => x.id !== m.id)
+                paintMessages('keep')
+                toast('已删除', 'ok')
+              } catch (e) { toast('删除失败：' + e.message, 'err') }
+            },
+          }, '删除')) : null
+
+        stream.append(h('div', { class: 'chatlog-msg ' + (isSelf ? 'self' : 'other') },
+          msgAv,
+          h('div', { class: 'chatlog-msg-col' },
+            h('div', { class: 'chatlog-msg-sender' },
+              h('span', {}, senderLabel),
+              actionBtns),
+            bubble)))
+      }
+      if (scrollMode === 'bottom') {
+        requestAnimationFrame(() => { stream.scrollTop = stream.scrollHeight })
+      } else if (scrollMode === 'prepend' && prevHeight) {
+        requestAnimationFrame(() => { stream.scrollTop = stream.scrollHeight - prevHeight })
+      }
+    }
+
+    const loadMessages = async (loadOlder = false) => {
+      if (!activeChat) return
+      const my = ++msgSeq
+      const prevHeight = stream.scrollHeight
+      const beforeId = (loadOlder && chatMsgs.length) ? chatMsgs[0].id : 0
+      if (!loadOlder) {
+        stream.innerHTML = '<div class="muted" style="margin:auto">加载聊天记录…</div>'
+      }
+      try {
+        const accParam = activeChat.account_id ? `&account_id=${encodeURIComponent(activeChat.account_id)}` : accQuery('&')
+        const url = `/api/data/episodes?chat_id=${encodeURIComponent(activeChat.chat_id)}&limit=50${beforeId ? '&before_id=' + beforeId : ''}${inChatQuery ? '&q=' + encodeURIComponent(inChatQuery) : ''}${accParam}`
+        const r = await api(url)
+        if (my !== msgSeq) return
+        const batch = [...(r.episodes || [])].reverse() // 时间从旧到新排列（最新在底部）
+        hasMoreMsgs = Boolean(r.has_more)
+        chatMsgs = loadOlder ? [...batch, ...chatMsgs] : batch
+        paintMessages(loadOlder ? 'prepend' : 'bottom', prevHeight)
+      } catch (e) {
+        if (my !== msgSeq) return
+        stream.innerHTML = `<div class="muted" style="margin:auto">加载失败：${e.message}</div>`
+      }
+    }
+
+    sideSearch.addEventListener('input', () => { sideQuery = sideSearch.value; paintSideList() })
+    let inTimer = null
+    inSearch.addEventListener('input', () => {
+      clearTimeout(inTimer)
+      inTimer = setTimeout(() => { inChatQuery = inSearch.value.trim(); loadMessages(false) }, 240)
+    })
+
+    content.innerHTML = ''
+    content.append(h('div', { class: 'chatlog-shell' },
+      h('div', { class: 'chatlog-sidebar' },
+        h('div', { class: 'chatlog-side-head' }, sideSearch, filterRow),
+        sideList),
+      h('div', { class: 'chatlog-main' }, mainHead, stream)))
+
+    paintSideList()
+    await loadMessages(false)
   }
 
   const renderFacts = (r) => {
@@ -1150,7 +1756,7 @@ async function renderMemory() {
     ].filter(x => x != null)))
   }
 
-  const renderPeople = (r) => {
+  const renderPeopleTable = (r) => {
     if (!(r.people || []).length) return empty('这个分区还没有人物。')
     return table(['名字', 'QQ', '消息', '最后出现'], r.people.map(p => [
       h('div', {}, h('span', { class: 'strong' }, p.name || p.alias || '未命名'),
@@ -1171,17 +1777,15 @@ async function renderMemory() {
   }
 
   const loaders = {
-    episodes: () => api('/api/data/episodes?limit=100' + accQuery('&')),
     facts: () => api('/api/data/facts?limit=100' + accQuery('&')),
     gists: () => api('/api/data/gists?limit=100' + accQuery('&')),
-    people: () => api('/api/data/people?limit=100' + accQuery('&')),
+    people: () => api('/api/data/people?limit=60' + accQuery('&')),
     documents: () => api('/api/knowledge/docs' + accQuery()),
   }
   const renderers = {
-    episodes: renderEpisodes,
     facts: renderFacts,
     gists: renderGists,
-    people: renderPeople,
+    people: renderPeopleTable,
     documents: renderDocs,
   }
 
@@ -1189,6 +1793,13 @@ async function renderMemory() {
     const my = ++seq
     setActive(id)
     if (id === 'overview') { overview(); return }
+    if (id === 'episodes') {
+      loading()
+      try { await renderChatLogView(my) } catch (e) {
+        if (my === seq) { content.innerHTML = ''; content.append(empty('聊天记录加载失败：' + e.message)) }
+      }
+      return
+    }
     loading()
     try {
       const r = await loaders[id]()
@@ -1294,7 +1905,7 @@ async function pluginDownloaderCard() {
   }
 
   const switchVersion = async (version) => {
-    if (!confirm(`切换到 SnowLuma v${version}？\n会重启底座，三个 QQ 会短暂离线。`)) return
+    if (!confirm(`切换到 SnowLuma v${version}？\n会重启底座，已连接的 QQ 账号会短暂离线。`)) return
     status.textContent = `正在切换到 v${version}…`
     const r = await api('/api/plugins/switch', { method: 'POST', body: { tool: 'snowluma', version } })
       .catch(e => ({ ok: false, error: e.message }))
@@ -1414,19 +2025,48 @@ async function pluginDownloaderCard() {
   )
 }
 
+let gatewayTopTab = 'accounts'
+
 async function renderGateway() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['accounts', 'modules'].includes(pendingSubTab)) {
+    gatewayTopTab = pendingSubTab
+    pendingSubTab = ''
+  }
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
 
-  wrap.append(pageHead('接入', 'QQ 连接', h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['接入'], '接入参数') }, '接入参数')))
-  wrap.append(await pluginDownloaderCard())
+  wrap.append(pageHead('账号与扩展', `QQ 协议接入、多账号管理与扩展功能工坊 · ${accountLabel()}`,
+    h('button', { class: 'btn btn-primary btn-sm', onclick: () => openAccountModal() }, '＋ 新增 QQ 账号'),
+    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openAccountsModal() }, '账号管理与排序')))
 
-  const [st, impls] = await Promise.all([
+  wrap.append(segmentedTabs([
+    ['accounts', '① QQ 账号与协议端'],
+    ['modules', '② 扩展工坊（翻唱 / B站 / 直播 / 沙箱文件）'],
+  ], gatewayTopTab, (next) => {
+    gatewayTopTab = next
+    renderGateway()
+  }))
+
+  if (gatewayTopTab === 'modules') {
+    await renderModules(wrap)
+    return
+  }
+
+  const [st, impls, valsResp] = await Promise.all([
     api('/api/gateway/status').catch(() => ({ enabled: false, accounts: [] })),
     api('/api/gateway/impls').catch(() => ({ impls: [] })),
+    api('/api/settings/values' + accQuery()).catch(() => ({ values: {} })),
   ])
+  if (mySeq !== _navSeq) return
+  const v = valsResp.values || {}
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '全局协议接入与自启配置'),
+    settingSwitchRow('gateway.enabled', '启用 QQ / 平台接入总开关', '关闭后不连接任何 OneBot 端口（重启生效）', v, { restart: true, onAfter: renderGateway }),
+    settingSwitchRow('gateway.backend_autostart', '自动拉起连接插件（SnowLuma 等）', '启动时若检测端口未监听则自动启动下方命令', v, { onAfter: renderGateway })))
+  wrap.append(await pluginDownloaderCard())
 
   if (!st.enabled) {
     wrap.append(h('div', { class: 'notice' },
@@ -1480,11 +2120,14 @@ async function renderGateway() {
    ============================================================ */
 let settingsCache = null
 
-async function renderProactive() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
+async function renderProactive(container = null) {
+  const wrap = container || (() => {
+    const main = $('#main')
+    main.innerHTML = ''
+    const w = h('div', { class: 'main-inner' })
+    main.append(w)
+    return w
+  })()
   const [pro, vals, life, sched] = await Promise.all([
     api('/api/proactive/status' + accQuery()).catch(() => ({ ok: false, error: '生活接口没响应' })),
     api('/api/settings/values' + accQuery()).catch(() => ({ values: {} })),
@@ -1520,7 +2163,7 @@ async function renderProactive() {
       input, unit ? h('span', { class: 'muted' }, unit) : null)
   }
 
-  wrap.append(pageHead('生活', `按作息、记忆和习惯主动私聊 · ${accountLabel()}`,
+  if (!container) wrap.append(pageHead('生活', `按作息、记忆和习惯主动私聊 · ${accountLabel()}`,
     h('button', { class: 'btn btn-ghost btn-sm', onclick: () => renderProactive() }, '刷新')))
 
   if (life && life.ok) {
@@ -1637,18 +2280,17 @@ async function renderProactive() {
       dayTabs, editor))
   }
 
+  const candidateCount = h('span', { class: 'proactive-meta' }, '候选计算中…')
+  const candidateSlot = h('div', { class: 'proactive-hint' }, '候选在后台计算，不影响页面打开。')
   const stateCard = h('div', { class: 'card' },
     h('div', { class: 'card-title' }, '现在会不会主动找',
       h('span', { class: 'tag ' + (enabled ? 'ok' : '') }, enabled ? '开' : '关')),
     h('div', { class: 'proactive-head' },
       h('span', { class: 'proactive-meta' }, `今日已发 ${mine.today_sent ?? 0} 条`),
       h('span', { class: 'proactive-meta' }, pro.quiet_now ? '当前是安静时段' : '当前可发'),
-      h('span', { class: 'proactive-meta' }, `候选 ${candidates.length} 人`)),
+      candidateCount),
     h('div', { class: 'hint' }, '生活只走私聊；会参考作息、最近聊天、事实、没聊完的话题、沉默时长和回复习惯。'),
-    top ? h('div', { class: 'proactive-cand' },
-      h('b', {}, top.name || top.qq),
-      h('span', { class: 'proactive-score' }, Number(top.score || 0).toFixed(2)),
-      h('div', { class: 'proactive-reason' }, top.reason || '')) : h('div', { class: 'proactive-hint' }, '当前没有候选：可能还没聊够、沉默不够、今天到上限，或还在退避。'),
+    candidateSlot,
   )
   const previewBox = h('div', { class: 'proactive-preview' })
   const previewBtn = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
@@ -1664,6 +2306,31 @@ async function renderProactive() {
   } }, '预览一条')
   stateCard.append(h('div', { class: 'proactive-actions' }, previewBtn, previewBox))
   wrap.append(stateCard)
+  const loadCandidates = async () => {
+    const target = acc || mine.id || ''
+    if (!target) {
+      candidateSlot.textContent = '没有在线账号，无法计算候选。'
+      candidateCount.textContent = '候选 —'
+      return
+    }
+    const r = await api('/api/proactive/status?account_id=' + encodeURIComponent(target) + '&with_candidates=1')
+      .catch(() => ({ ok: false, accounts: [] }))
+    const item = (r.accounts || [])[0] || {}
+    const cs = item.candidates || []
+    candidateCount.textContent = `候选 ${cs.length} 人`
+    candidateSlot.innerHTML = ''
+    if (!cs.length) {
+      candidateSlot.append(h('div', { class: 'proactive-hint' }, '当前没有候选：可能还没聊够、沉默不够、今天到上限，或还在退避。'))
+      return
+    }
+    for (const c of cs.slice(0, 5)) {
+      candidateSlot.append(h('div', { class: 'proactive-cand' },
+        h('b', {}, c.name || c.qq),
+        h('span', { class: 'proactive-score' }, Number(c.score || 0).toFixed(2)),
+        h('div', { class: 'proactive-reason' }, c.reason || '')))
+    }
+  }
+  setTimeout(loadCandidates, 30)
 
   wrap.append(h('div', { class: 'card' },
     h('div', { class: 'card-title' }, '开关'),
@@ -1689,8 +2356,8 @@ async function renderProactive() {
 
   wrap.append(h('div', { class: 'card' },
     h('div', { class: 'card-title' }, '时间与门槛'),
-    number('proactive.quiet_start', '安静开始', '23 = 晚上 11 点', 1, '点'),
-    number('proactive.quiet_end', '安静结束', '8 = 早上 8 点', 1, '点'),
+    number('proactive.quiet_start', '安静开始', '0~24；0/24 同一时点；0~24 全天静默，0~0/24~24 不静默', 1, '点'),
+    number('proactive.quiet_end', '安静结束', '0~24，0 和 24 等价', 1, '点'),
     number('proactive.min_messages', '至少聊过', '低于这个数不主动', 1, '条'),
     number('proactive.min_days', '认识至少', '新联系人先观察', 1, '天'),
     number('proactive.score_threshold', '候选分阈值', '越高越挑人', 0.05, '分'),
@@ -1710,11 +2377,14 @@ async function renderProactive() {
   wrap.append(logCard)
 }
 
-async function renderBackup() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
+async function renderBackup(container = null) {
+  const wrap = container || (() => {
+    const main = $('#main')
+    main.innerHTML = ''
+    const w = h('div', { class: 'main-inner' })
+    main.append(w)
+    return w
+  })()
   let items = []
   const listBox = h('div', { class: 'wb-list' })
   const refresh = async () => {
@@ -1771,8 +2441,17 @@ async function renderBackup() {
     toast('已暂存；重启 Novabot 后生效', 'ok')
   })
   const countBadge = h('span', { class: 'badge' }, String(items.length))
-  wrap.append(pageHead('备份与恢复', '配置、记忆、人格、表情、权限和会话数据打成一个包',
-    createBtn, h('button', { class: 'btn btn-ghost btn-sm', onclick: () => upload.click() }, '导入备份'), upload))
+  if (!container) {
+    wrap.append(pageHead('备份与恢复', '配置、记忆、人格、表情、权限和会话数据打成一个包',
+      createBtn, h('button', { class: 'btn btn-ghost btn-sm', onclick: () => upload.click() }, '导入备份'), upload))
+  } else {
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'wb-card-head' },
+        h('div', {},
+          h('div', { class: 'card-title', style: 'margin:0' }, '整机数据快照打包与恢复', h('span', { class: 's-scope s-scope-global' }, '🌐 系统全局')),
+          h('div', { class: 'hint', style: 'margin-top:3px' }, '包含全部 Bot 的配置、记忆、人格、表情、权限与会话数据。')),
+        h('div', { style: 'display:flex;gap:8px' }, createBtn, h('button', { class: 'btn btn-ghost btn-sm', onclick: () => upload.click() }, '导入备份'), upload))))
+  }
   wrap.append(h('div', { class: 'card' },
     h('div', { class: 'card-title' }, '备份文件', countBadge),
     h('div', { class: 'hint' }, '备份放在 data/backups。导入只暂存，重启后才替换；替换前会自动留一份 pre-restore 备份。'),
@@ -1802,16 +2481,22 @@ async function openSetupWizard() {
       h('label', { class: 'perm-row' }, master, h('span', {}, '总开关'), h('span', { class: 'muted', style: 'margin-left:auto' }, '关闭后不向 QQ 发任何消息')),
       h('label', { class: 'perm-row' }, dry, h('span', {}, '先试运行'), h('span', { class: 'muted', style: 'margin-left:auto' }, '只写日志，不真实发送')),
       h('div', { class: 'card-title', style: 'margin-top:16px' }, '3. 接入与模型'),
-      h('div', { class: 'muted' }, `当前账号 ${(gw.accounts || []).length} 个；模型由设置 → 模型页检测。`),
-      h('div', { class: 'hint' }, '接入页填 QQ/OneBot，模型页检测 DSH；都可以稍后再补。'),
+      h('div', { class: 'muted' }, `当前账号 ${(gw.accounts || []).length} 个；模型可在「模型与联动」页配置或检测。`),
+      h('div', { class: 'hint' }, '需要新设备全流程引导、环境补装或让大模型自动安装，点下方打开帮助中心。'),
+      h('div', { style: 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap' },
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); if (typeof openHelpModal === 'function') openHelpModal('install') } }, '打开新设备安装索引'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); if (typeof openHelpModal === 'function') openHelpModal('agent') } }, '复制 AI 自动安装提示词')),
       h('div', { class: 'proactive-actions', style: 'margin-top:20px' },
         h('button', { class: 'btn btn-primary', onclick: async () => {
           const set = async (key, value) => api('/api/settings/set', { method: 'POST', body: { key, value, account_id: '' } })
-          const r1 = await api('/api/system/owner', { method: 'POST', body: { qq: owner.value.trim() } }).catch(e => ({ ok: false, error: e.message }))
+          const ownerVal = owner.value.trim()
+          const r1 = ownerVal
+            ? await api('/api/system/owner', { method: 'POST', body: { qq: ownerVal } }).catch(e => ({ ok: false, error: e.message }))
+            : { ok: true }
           const r2 = await set('runtime.master_enabled', master.checked)
           const r3 = await set('runtime.dry_run', dry.checked)
           const r4 = await set('runtime.setup_done', true)
-          if (![r1, r2, r3, r4].every(x => x && x.ok)) return toast('保存失败', 'err')
+          if (![r1, r2, r3, r4].every(x => x && x.ok)) return toast((r1 && r1.error) || '保存失败', 'err')
           close(); toast('设置已保存', 'ok'); go('overview')
         } }, '完成'),
         h('button', { class: 'btn btn-ghost', onclick: async () => {
@@ -1824,123 +2509,584 @@ async function openSetupWizard() {
   requestAnimationFrame(() => mask.classList.add('show'))
 }
 
+function bridgeSettingsCard(values, refresh) {
+  const bridgeOn = values['llm.bridge_router_enabled'] === true
+  const bridgeSave = async (key, value) => {
+    const r = await api('/api/settings/set', {
+      method: 'POST',
+      body: { key, value, account_id: currentAccount },
+    }).catch(e => ({ ok: false, error: e.message }))
+    if (!r.ok) { toast(r.error || '保存失败', 'err'); return false }
+    values[key] = r.value
+    return true
+  }
+  const bridgeTag = (ok) => h('span', { class: 'tag ' + (ok ? 'ok' : 'warn') }, ok ? '已配置' : '未填写')
+  const bridgeSelect = (key, label, options) => {
+    const sel = h('select', { class: 'wide', style: 'max-width:260px' },
+      ...options.map(([value, text]) => h('option', { value, selected: String(values[key] ?? '') === value }, text)))
+    sel.addEventListener('change', async () => { if (await bridgeSave(key, sel.value)) refresh() })
+    return h('label', { class: 'perm-row' }, h('span', { style: 'min-width:140px' }, label), sel)
+  }
+  const bridgeInput = (key, label, placeholder = '', secret = false) => {
+    const current = String(values[key] ?? '')
+    const inp = h('input', {
+      type: secret ? 'password' : 'text', class: 'wide',
+      value: secret ? '' : current,
+      placeholder: secret && current ? '已设置，留空不改' : placeholder,
+    })
+    inp.addEventListener('change', () => {
+      if (secret && !inp.value.trim()) return
+      bridgeSave(key, inp.value.trim())
+    })
+    return h('div', { class: 'persona-field' }, h('label', {}, label), inp)
+  }
+  const bridgeTest = async (platform, note) => {
+    const endpoint = String(values[platform === 'trae' ? 'llm.trae_bridge_endpoint' : 'llm.openai_bridge_base_url'] || '').trim()
+    const token = String(values[platform === 'trae' ? 'llm.trae_bridge_token' : 'llm.openai_bridge_api_key'] || '').trim()
+    if (note) { note.textContent = '测试中…'; note.style.color = '' }
+    const r = await api('/api/settings/bridge/test', { method: 'POST', body: { platform, endpoint, token } })
+      .catch(e => ({ ok: false, error: e.message }))
+    if (note) {
+      note.textContent = r.ok ? `连接成功 · ${r.latency_ms}ms` : `失败：${r.error || r.detail || '无响应'}`
+      note.style.color = r.ok ? 'var(--ok)' : 'var(--err)'
+    }
+  }
+  const bridgeRow = (name, desc, control, ok, testPlatform = '') => {
+    const note = h('span', { class: 'muted', style: 'font-size:10px;text-align:right;line-height:1.5' }, '')
+    return h('div', {
+      class: 'perm-row', style: 'align-items:flex-start;gap:14px;padding:12px 0;border-top:1px solid var(--line)',
+    },
+      h('div', { style: 'min-width:170px' },
+        h('div', { style: 'font-weight:600' }, name),
+        h('div', { class: 'muted', style: 'font-size:11px;line-height:1.6;margin-top:4px' }, desc)),
+      h('div', { style: 'flex:1;min-width:240px' }, control),
+      h('div', { style: 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:150px' },
+        bridgeTag(ok),
+        testPlatform ? h('button', { class: 'btn btn-ghost btn-sm', onclick: () => bridgeTest(testPlatform, note) }, '测试连接') : null,
+        testPlatform ? note : null))
+  }
+
+  const bridgeCard = h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '桥接平台',
+      h('span', { class: 'tag ' + (bridgeOn ? 'ok' : 'warn') }, bridgeOn ? '多桥接已启用' : '未启用')),
+    h('div', { class: 'hint', style: 'margin-bottom:8px' },
+      bridgeOn
+        ? '注意：已启用多桥接，下面的选择会影响现有 bot。'
+        : '当前现有 bot 继续走 DSH。这里只保存待用配置，不会自动接管 bot。'),
+    h('label', { class: 'perm-row', style: 'padding:10px 0' },
+      (() => {
+        const cb = h('input', { type: 'checkbox' }); cb.checked = bridgeOn
+        cb.addEventListener('change', async () => {
+          if (cb.checked && !confirm('启用多桥接后，现有 bot 会按这里的选择切换平台。确认启用？')) { cb.checked = false; return }
+          if (await bridgeSave('llm.bridge_router_enabled', cb.checked)) refresh()
+        })
+        return cb
+      })(),
+      h('span', { style: 'font-weight:600' }, '启用多桥接'),
+      h('span', { class: 'muted', style: 'margin-left:auto;font-size:11px' }, '关闭时完全沿用现有 DSH 单桥接路径')),
+    bridgeRow('DSH', '现有默认；地址来自设置 → 模型 → Agent 地址',
+      h('div', { class: 'muted' }, String(values['llm.agent_endpoint'] || '未配置')),
+      Boolean(values['llm.agent_enabled'] && values['llm.agent_endpoint'])),
+    bridgeRow('TRAE', '独立试验桥；地址示例 http://127.0.0.1:9230/novabot/api/chat',
+      h('div', {},
+        bridgeInput('llm.trae_bridge_endpoint', 'TRAE 桥地址', 'http://127.0.0.1:9230/novabot/api/chat'),
+        bridgeInput('llm.trae_bridge_token', 'TRAE 桥令牌', '', true),
+        h('button', {
+          class: 'btn btn-ghost btn-sm', style: 'margin-top:6px',
+          onclick: async () => {
+            await bridgeSave('llm.trae_bridge_endpoint', 'http://127.0.0.1:9230/novabot/api/chat')
+            await bridgeSave('llm.trae_bridge_token', 'novabot-trae-local')
+            refresh()
+          },
+        }, '填入本机试验桥（不启用）')),
+      Boolean(values['llm.trae_bridge_endpoint']), 'trae'),
+    bridgeRow('OpenAI 兼容', '任何 OpenAI 兼容 API；只作为可选桥接',
+      h('div', {},
+        bridgeInput('llm.openai_bridge_base_url', 'base_url', 'http://127.0.0.1:9220/v1'),
+        bridgeInput('llm.openai_bridge_model', '模型名', 'gpt-4o'),
+        bridgeInput('llm.openai_bridge_api_key', 'API Key', '', true)),
+      Boolean(values['llm.openai_bridge_base_url'] && values['llm.openai_bridge_model']), 'openai'),
+    h('div', { class: 'card-subtitle', style: 'margin:14px 0 4px' }, '选择平台'),
+    bridgeSelect('llm.bridge_default', '默认平台', [['dsh', 'DSH'], ['trae', 'TRAE'], ['openai', 'OpenAI 兼容']]),
+    bridgeSelect('llm.owner_private_bridge', '主人私聊', [['follow', '跟随默认'], ['dsh', 'DSH'], ['trae', 'TRAE'], ['openai', 'OpenAI 兼容']]),
+    bridgeSelect('llm.group_bridge', '群聊', [['follow', '跟随默认'], ['dsh', 'DSH'], ['trae', 'TRAE'], ['openai', 'OpenAI 兼容']]),
+    h('label', { class: 'perm-row' },
+      (() => {
+        const cb = h('input', { type: 'checkbox' }); cb.checked = values['llm.bridge_failover'] !== false
+        cb.addEventListener('change', () => bridgeSave('llm.bridge_failover', cb.checked))
+        return cb
+      })(),
+      h('span', {}, '故障切换'),
+      h('span', { class: 'muted', style: 'margin-left:auto;font-size:11px' }, '只切连接/超时/5xx，不按回答内容切')))
+
+  return bridgeCard
+}
+
+function modelSettingsCard(values, refresh) {
+  const save = async (key, value) => {
+    const r = await api('/api/settings/set', { method: 'POST', body: { key, value, account_id: currentAccount } })
+      .catch(e => ({ ok: false, error: e.message }))
+    if (!r.ok) { toast(r.error || '保存失败', 'err'); return false }
+    values[key] = r.value
+    return true
+  }
+  const platform = String(values['llm.agent_type'] || 'dsh')
+  const platformSel = h('select', { class: 'wide', style: 'max-width:260px' },
+    ...[['dsh', 'DSH'], ['trae', 'TRAE'], ['antigravity', 'Antigravity']].map(([v, label]) => h('option', { value: v, selected: platform === v }, label)))
+  platformSel.addEventListener('change', async () => {
+    const next = platformSel.value
+    await save('llm.agent_type', next)
+    await save('llm.agent_enabled', true)
+    if (next === 'trae') {
+      await save('llm.bridge_router_enabled', true)
+      await save('llm.bridge_default', 'trae')
+      await save('llm.owner_private_bridge', 'follow')
+      await save('llm.group_bridge', 'follow')
+      if (!values['llm.trae_bridge_endpoint']) await save('llm.trae_bridge_endpoint', 'http://127.0.0.1:9230/novabot/api/chat')
+    } else {
+      await save('llm.bridge_router_enabled', false)
+    }
+    refresh()
+  })
+  const select = (key, label, options) => {
+    const el = h('select', { class: 'wide', style: 'max-width:300px' },
+      ...options.map(([v, text]) => h('option', { value: v, selected: String(values[key] ?? '') === v }, text)))
+    el.addEventListener('change', () => save(key, el.value))
+    return h('label', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, label), el)
+  }
+  const input = (key, label, placeholder = '', secret = false) => {
+    const current = String(values[key] ?? '')
+    const el = h('input', {
+      type: secret ? 'password' : 'text', class: 'wide',
+      value: secret ? '' : current,
+      placeholder: secret && current ? '已设置，留空不改' : placeholder,
+    })
+    el.addEventListener('change', () => {
+      if (secret && !el.value.trim()) return
+      save(key, el.value.trim())
+    })
+    return h('div', { class: 'persona-field' }, h('label', {}, label), el)
+  }
+  const dshCard = () => {
+    const current = String(values['llm.dsh_model'] || 'deepseek-flash')
+    const provider = String(values['llm.dsh_provider'] || '')
+    const isTrae = provider === 'newapi' || current.startsWith('traecode/') || current.startsWith('traework/')
+    const nativeSel = h('select', { class: 'wide', style: 'max-width:340px' })
+    const traeSel = h('select', { class: 'wide', style: 'max-width:340px' })
+    const nativeModels = [
+      ['deepseek-flash', 'DeepSeek-V4.1-Flash'],
+      ['deepseek-v4-pro', 'DeepSeek-V4-Pro'],
+    ]
+    const traeModels = [
+      ['traecode/DeepSeek-V4-Pro', 'Trae Code · DeepSeek-V4-Pro'],
+      ['traecode/glm-5.2', 'Trae Code · GLM-5.2'],
+      ['traecode/DeepSeek-V4-Flash', 'Trae Code · DeepSeek-V4-Flash'],
+    ]
+    const fillTrae = (models) => {
+      const unavailable = new Set(['glm-5.3', 'traecode/glm-5.3', 'deepseek-v4.1-flash', 'traecode/deepseek-v4.1-flash'])
+      const byName = new Map()
+      for (const [id, name] of models) {
+        if (unavailable.has(String(id))) continue
+        const key = String(name || id)
+        const prev = byName.get(key)
+        if (!prev || String(id).startsWith('traecode/') || String(id).startsWith('traework/')) byName.set(key, [id, name])
+      }
+      let list = [...byName.values()]
+      if (!list.some(([id]) => id === current) && current && (current.startsWith('traecode/') || current.startsWith('traework/'))) {
+        list = [[current, current], ...list]
+      }
+      traeSel.innerHTML = ''
+      traeSel.append(h('option', { value: '', selected: !isTrae }, '未选择 TRAE 模型'))
+      for (const [id, name] of list) {
+        const prefix = String(id).startsWith('traework/') ? 'Work · ' : (String(id).startsWith('traecode/') ? 'Code · ' : '')
+        traeSel.append(h('option', { value: id, selected: isTrae && current === id }, prefix + name))
+      }
+    }
+    nativeSel.append(h('option', { value: '', selected: isTrae }, '未选择 DSH 原生模型'))
+    for (const [id, name] of nativeModels) nativeSel.append(h('option', { value: id, selected: !isTrae && current === id }, name))
+    fillTrae(traeModels)
+    setTimeout(async () => {
+      const r = await api('/api/settings/trae/models' + (currentAccount ? '?account_id=' + encodeURIComponent(currentAccount) : ''))
+        .catch(() => null)
+      if (r?.ok && (r.models || []).length) {
+        fillTrae((r.models || []).map(x => [x.id, x.name || x.id]))
+      }
+    }, 30)
+    nativeSel.addEventListener('change', async () => {
+      if (!nativeSel.value) return
+      await save('llm.dsh_model', nativeSel.value)
+      await save('llm.dsh_provider', '')
+      refresh()
+    })
+    traeSel.addEventListener('change', async () => {
+      if (!traeSel.value) return
+      await save('llm.dsh_model', traeSel.value)
+      await save('llm.dsh_provider', 'newapi')
+      refresh()
+    })
+    return h('div', {},
+      h('div', { class: 'card-subtitle', style: 'margin:12px 0 4px' }, 'DSH 原生模型'),
+      h('div', { class: 'hint' }, '直接走 DSH 默认 DeepSeek 提供方。'),
+      h('div', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '模型'), nativeSel),
+      h('div', { class: 'card-subtitle', style: 'margin:14px 0 4px' }, 'TRAE 模型'),
+      h('div', { class: 'hint' }, '经 DSH 的 newapi 路由调用 Trae Code，仍然保留 DSH 工具/文件能力。'),
+      h('div', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '模型'), traeSel),
+      select('llm.dsh_reasoning_effort', '思考强度', [['low', 'Low'], ['high', 'High'], ['max', 'Max']]),
+      h('div', { class: 'card-subtitle', style: 'margin:14px 0 4px' }, '主人私聊覆盖'),
+      h('div', { class: 'hint' }, '只对主人私聊生效；留空则跟随上面的全局模型/强度。'),
+      select('llm.owner_private_model', '主人私聊模型', [
+        ['', '跟随 DSH 模型'], ['deepseek-flash', 'DSH · DeepSeek-V4.1-Flash'],
+        ['deepseek-v4-pro', 'DSH · DeepSeek-V4-Pro'],
+      ]),
+      select('llm.owner_private_reasoning_effort', '主人私聊思考强度', [
+        ['', '跟随全局'], ['low', 'Low'], ['high', 'High'], ['max', 'Max'],
+      ]),
+      select('llm.antigravity_model', '最终回复模型', [
+        ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+        ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-4-argon', 'Gemini 4 Argon'],
+        ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
+      ]),
+      select('llm.antigravity_effort', '最终回复挡位', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh']]),
+      (() => {
+        const cb = h('input', { type: 'checkbox' }); cb.checked = values['llm.antigravity_reply_enabled'] === true
+        cb.addEventListener('change', () => save('llm.antigravity_reply_enabled', cb.checked))
+        return h('label', { class: 'perm-row' }, cb, h('span', {}, '最终回复交给反重力'),
+          h('span', { class: 'muted' }, '更多功能替代勾选与分场景路由请前往「平台与联动」'),
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', style: 'margin-left:auto', onclick: () => go('platform') }, '打开联动面板 →'))
+      })(),
+      input('llm.agent_endpoint', 'DSH 地址', 'http://127.0.0.1:<端口>/novabot/api/chat'),
+      input('llm.agent_token', 'DSH 令牌', '', true))
+  }
+  const antigravityCard = () => {
+    const families = {
+      'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+      'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
+      'gemini-4-carbon': ['low', 'medium', 'high'],
+      'gemini-4-argon': ['low', 'medium', 'high'],
+      'gemini-3.8-flash': ['low', 'medium', 'high'],
+      'gemini-pro-orchestrator': ['neon', 'carbon', 'argon'],
+      'claude-opus-5-5': ['low', 'medium', 'high'],
+      'claude-sonnet-5-5': ['low', 'medium', 'high'],
+      'gpt-oss-120b': ['medium'],
+    }
+    const familySel = h('select', { class: 'wide', style: 'max-width:300px' })
+    const effortSel = h('select', { class: 'wide', style: 'max-width:180px' })
+    const ownerSel = h('select', { class: 'wide', style: 'max-width:180px' })
+    const fillEfforts = () => {
+      const family = familySel.value
+      const opts = families[family] || ['low', 'medium', 'high']
+      const current = String(values['llm.antigravity_effort'] || 'low')
+      effortSel.innerHTML = ''
+      for (const e of opts) effortSel.append(h('option', { value: e, selected: e === current }, e))
+      const owner = String(values['llm.antigravity_owner_private_effort'] || 'high')
+      ownerSel.innerHTML = ''
+      for (const e of opts) ownerSel.append(h('option', { value: e, selected: e === owner }, e))
+    }
+    for (const family of Object.keys(families)) {
+      familySel.append(h('option', { value: family, selected: family === String(values['llm.antigravity_model'] || 'gemini-4-neon') }, family))
+    }
+    fillEfforts()
+    familySel.addEventListener('change', async () => { await save('llm.antigravity_model', familySel.value); fillEfforts() })
+    effortSel.addEventListener('change', () => save('llm.antigravity_effort', effortSel.value))
+    ownerSel.addEventListener('change', () => save('llm.antigravity_owner_private_effort', ownerSel.value))
+    return h('div', {},
+      h('div', { class: 'card-subtitle', style: 'margin:12px 0 4px' }, 'Gemini / Antigravity'),
+      h('div', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '模型'), familySel),
+      h('div', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '默认挡位'), effortSel,
+        h('span', { class: 'muted' }, '群聊和其他人私聊')),
+      h('div', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, '主人私聊挡位'), ownerSel,
+        h('span', { class: 'muted' }, '默认 high')),
+      input('llm.antigravity_command', 'agy 路径', '%USERPROFILE%\\.gemini\\bin\\agy.exe'),
+      input('llm.antigravity_app_data_dir', '数据目录', 'antigravity'),
+      input('llm.antigravity_proxy', '代理', 'http://127.0.0.1:10808'),
+      input('llm.antigravity_timeout_sec', '单轮超时（秒）', '180'))
+  }
+  const traeCard = () => {
+    const defaultModels = [
+      ['traecode/DeepSeek-V4-Pro', 'TRAE · DeepSeek-V4-Pro'],
+      ['traecode/DeepSeek-V4-Flash', 'TRAE · DeepSeek-V4-Flash'],
+      ['traecode/glm-5.2', 'TRAE · GLM-5.2'],
+      ['traecode/Doubao-Seed-Code', 'TRAE · Doubao-Seed-Code'],
+    ]
+    const modelSel = h('select', { class: 'wide', style: 'max-width:320px' })
+    const fill = (models) => {
+      // 上游目录同时返回原始 ID 和 traecode/ 前缀别名，按名称去重。
+      const unavailable = new Set(['glm-5.3', 'traecode/glm-5.3', 'deepseek-v4.1-flash', 'traecode/deepseek-v4.1-flash'])
+      const byName = new Map()
+      for (const [id, name] of models) {
+        if (unavailable.has(String(id))) continue
+        const key = String(name || id)
+        const prev = byName.get(key)
+        if (!prev || String(id).startsWith('traecode/') || String(id).startsWith('traework/')) byName.set(key, [id, name])
+      }
+      models = [...byName.values()]
+      modelSel.innerHTML = ''
+      const current = String(values['llm.trae_model'] || 'traecode/DeepSeek-V4-Pro')
+      if (!models.some(([id]) => id === current)) models = [[current, current], ...models]
+      for (const [id, name] of models) modelSel.append(h('option', { value: id, selected: id === current }, name))
+      return models.length
+    }
+    fill(defaultModels)
+    modelSel.addEventListener('change', () => save('llm.trae_model', modelSel.value))
+    const detectNote = h('span', { class: 'muted', style: 'font-size:11px' }, '')
+    const detect = h('button', { class: 'btn btn-ghost btn-sm' }, '检测 TRAE 智能体')
+    detect.addEventListener('click', async () => {
+      detect.disabled = true; detectNote.textContent = '检测中…'
+      const r = await api('/api/settings/trae/models' + (currentAccount ? '?account_id=' + encodeURIComponent(currentAccount) : ''))
+        .catch(e => ({ ok: false, error: e.message }))
+      detect.disabled = false
+      if (!r.ok) { detectNote.textContent = r.error || '检测失败'; return }
+      const models = (r.models || []).map(x => [x.id, x.name || x.id])
+      const count = fill(models)
+      detectNote.textContent = `已检测到 ${count} 个模型`
+    })
+    const wrap = h('div', {},
+      h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+        h('span', { style: 'min-width:120px' }, '模型'),
+        modelSel, detect, detectNote),
+      select('llm.trae_reasoning_effort', '思考强度', [['low', 'Low'], ['high', 'High'], ['max', 'Max']]),
+      input('llm.trae_bridge_endpoint', 'TRAE 桥地址', 'http://127.0.0.1:9230/novabot/api/chat'),
+      input('llm.trae_bridge_token', 'TRAE 桥令牌', '', true),
+      h('div', { class: 'hint' }, '模型列表从 TRAE 桥的 /v1/models 自动读取；选好后下一轮对话生效。'))
+    setTimeout(async () => {
+      const r = await api('/api/settings/trae/models' + (currentAccount ? '?account_id=' + encodeURIComponent(currentAccount) : ''))
+        .catch(() => null)
+      if (r?.ok && (r.models || []).length) {
+        const count = fill((r.models || []).map(x => [x.id, x.name || x.id]))
+        detectNote.textContent = `自动检测到 ${count} 个模型`
+      }
+    }, 30)
+    return wrap
+  }
+  const body = h('div', {})
+  body.append(platform === 'trae' ? traeCard() : (platform === 'antigravity' ? antigravityCard() : dshCard()))
+  const enabled = h('input', { type: 'checkbox' }); enabled.checked = values['llm.agent_enabled'] !== false
+  enabled.addEventListener('change', () => save('llm.agent_enabled', enabled.checked))
+  const test = h('button', { class: 'btn btn-ghost btn-sm' }, '测试模型')
+  test.addEventListener('click', async () => {
+    test.disabled = true
+    const r = await api('/api/system/model/test', { method: 'POST', body: { account_id: currentAccount || '' } })
+      .catch(e => ({ ok: false, error: e.message }))
+    test.disabled = false
+    if (!r.ok) return toast(r.error || '模型测试失败', 'err')
+    toast(`模型回复：${r.reply || '空'}（${r.ms || 0}ms）`, 'ok')
+  })
+  return h('div', { class: 'card', id: 'model-settings-card' },
+    h('div', { class: 'card-title' }, '模型',
+      h('span', { class: 'tag ' + (platform === 'dsh' ? '' : 'ok') }, platform === 'trae' ? 'TRAE' : (platform === 'antigravity' ? 'Antigravity' : 'DSH'))),
+    h('div', { class: 'hint' }, '选择 Agent 平台后，下面就是这个平台自己的模型、思考强度和连接设置。'),
+    h('label', { class: 'perm-row' }, h('span', { style: 'min-width:120px' }, 'Agent 平台'), platformSel,
+      h('span', { class: 'muted', style: 'margin-left:auto;font-size:11px' }, '切换后会启用并应用对应平台设置')),
+    h('label', { class: 'perm-row' }, enabled, h('span', {}, '启用模型')),
+    body,
+    h('div', { class: 'proactive-actions' }, test,
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['模型'], '模型高级参数') }, '高级模型参数')))
+}
+
+let settingsTopTab = 'system'
+
 async function renderSettings() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['system', 'backup', 'expert'].includes(pendingSubTab)) {
+    settingsTopTab = pendingSubTab
+    pendingSubTab = ''
+  }
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
 
-  wrap.append(pageHead('设置', `改了立刻生效，标 ⚠ 的要重启 · ${accountLabel()}`, h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => { const r = await api('/api/system/model/detect', { method: 'POST', body: {} }).catch(e => ({ ok: false, error: e.message })); if (!r.ok) return toast(r.error || '没有检测到可用模型', 'err'); toast('已接入 ' + (r.endpoint || 'Agent'), 'ok'); go('settings') } }, '检测模型'), h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(null, '全部参数') }, '全部参数')))
+  wrap.append(pageHead(
+    '系统与参数总表',
+    '外观主题、全局安全与备份（整机生效），以及全量参数注册表专家视图',
+    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openSetupWizard() }, '重新走首次向导'),
+  ))
 
-  const search = h('input', {
-    type: 'text', class: 'wide', placeholder: '搜索参数（名称 / 说明 / key）',
-  })
-  search.addEventListener('input', () => filterSettings(search.value))
-  wrap.append(h('div', { class: 'card settings-search' }, search))
+  wrap.append(segmentedTabs([
+    ['system', '① 系统外观与全局安全'],
+    ['backup', '② 备份与恢复'],
+    ['expert', '③ 全量参数总表（专家视图）'],
+  ], settingsTopTab, (next) => {
+    settingsTopTab = next
+    renderSettings()
+  }))
 
-  // 主题切换
-  const THEMES = [
-    { id: 'light',    name: '纸白', color: 'linear-gradient(135deg,#f6f4ef 0 46%,#4f6bed 54% 100%)' },
-    { id: 'mist',     name: '晨雾', color: 'linear-gradient(135deg,#f2f5f8 0 46%,#0f9d8f 54% 100%)' },
-    { id: 'rose',     name: '藕荷', color: 'linear-gradient(135deg,#fbf4f6 0 46%,#b35c86 54% 100%)' },
-    { id: 'dark',     name: '石墨', color: 'linear-gradient(135deg,#17161a 0 46%,#7c9cff 54% 100%)' },
-    { id: 'midnight', name: '深蓝', color: 'linear-gradient(135deg,#10182b 0 46%,#5b9cff 54% 100%)' },
-    { id: 'forest',   name: '墨绿', color: 'linear-gradient(135deg,#131b16 0 46%,#5cc08a 54% 100%)' },
-  ]
-  const cur = document.documentElement.dataset.theme || 'light'
-  const themeRow = h('div', { class: 'theme-row' },
-    ...THEMES.map(t => h('button', {
-      class: 'theme-chip' + (t.id === cur ? ' on' : ''),
-      'data-theme-id': t.id,
-      onclick: () => setTheme(t.id),
-    },
-      h('span', { class: 'theme-swatch', style: `background:${t.color}` }),
-      h('span', {}, t.name))))
-  wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '外观'),
-    themeRow))
-
-  const safety = await api('/api/system/safety').catch(() => ({}))
-  const setGlobal = async (key, value) => {
-    const r = await api('/api/settings/set', { method: 'POST', body: { key, value, account_id: '' } })
-      .catch(e => ({ ok: false, error: e.message }))
-    if (!r.ok) return toast(r.error || '保存失败', 'err')
-    toast('已保存', 'ok')
+  if (settingsTopTab === 'backup') {
+    await renderBackup(wrap)
+    return
   }
-  const safetySwitch = (key, label, desc, on) => {
-    const cb = h('input', { type: 'checkbox' }); cb.checked = Boolean(on)
-    cb.addEventListener('change', async () => {
-      await setGlobal(key, cb.checked)
-      renderSettings()
-    })
-    return h('label', { class: 'perm-row' }, cb, h('span', {}, label),
-      h('span', { class: 'muted', style: 'margin-left:auto;font-size:10px' }, desc))
-  }
-  wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '运行安全',
-      h('span', { class: 'tag ' + (safety.master_enabled ? 'ok' : 'warn') }, safety.master_enabled ? '总开关开' : '总开关关'),
-      safety.dry_run ? h('span', { class: 'tag warn' }, '试运行') : null),
-    h('div', { class: 'perm-row' },
-      h('span', { style: 'min-width:90px' }, '主人 QQ'),
-      (() => {
-        const inp = h('input', { type: 'text', class: 'wide', value: safety.owner_qq || '', style: 'max-width:220px' })
-        const btn = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-          const r = await api('/api/system/owner', { method: 'POST', body: { qq: inp.value.trim() } }).catch(e => ({ ok: false, error: e.message }))
-          if (!r.ok) return toast(r.error || '保存失败', 'err')
-          toast('主人账号已更新', 'ok'); renderSettings()
-        } }, '保存')
-        return h('div', { style: 'display:flex;gap:8px;align-items:center;margin-left:auto' }, inp, btn)
-      })()),
-    h('div', { class: 'hint' }, '主人 QQ 是全局身份：改一次会同步到三个 bot、权限和人物归属。'),
-    safetySwitch('runtime.master_enabled', '总开关', '关闭后不向 QQ 发送任何消息，面板和连接仍可用', safety.master_enabled),
-    safetySwitch('runtime.dry_run', '全局试运行', '只写日志，不真正发送', safety.dry_run),
-    h('div', { class: 'proactive-actions' },
-      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openSetupWizard() }, '重新走设置向导'),
-      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('backup') }, '备份与恢复'))))
 
-  const [schema, valuesResp] = await Promise.all([
+  const [schema, valuesResp, safety] = await Promise.all([
     api('/api/settings/schema'),
     api('/api/settings/values' + accQuery()),
+    api('/api/system/safety').catch(() => ({})),
   ])
-  values = valuesResp.values || {}
+  if (mySeq !== _navSeq) return
+  const values = valuesResp.values || {}
   settingsCache = { schema, values }
-  const CONTEXT_GROUPS = new Set(['接入', '平台', '回复', '表情', '真实', '媒体', '文件', '隐私', '聊天', '模块', '人格', '记忆', '语音', '输出', '生活'])
-  const visibleGroups = schema.groups.filter(g => !CONTEXT_GROUPS.has(g.name))
 
+  if (settingsTopTab === 'system') {
+    const THEMES = [
+      { id: 'light',    name: '纸白', color: 'linear-gradient(135deg,#f6f4ef 0 46%,#4f6bed 54% 100%)' },
+      { id: 'mist',     name: '晨雾', color: 'linear-gradient(135deg,#f2f5f8 0 46%,#0f9d8f 54% 100%)' },
+      { id: 'rose',     name: '藕荷', color: 'linear-gradient(135deg,#fbf4f6 0 46%,#b35c86 54% 100%)' },
+      { id: 'dark',     name: '石墨', color: 'linear-gradient(135deg,#17161a 0 46%,#7c9cff 54% 100%)' },
+      { id: 'midnight', name: '深蓝', color: 'linear-gradient(135deg,#10182b 0 46%,#5b9cff 54% 100%)' },
+      { id: 'forest',   name: '墨绿', color: 'linear-gradient(135deg,#131b16 0 46%,#5cc08a 54% 100%)' },
+    ]
+    const cur = document.documentElement.dataset.theme || 'light'
+    const themeRow = h('div', { class: 'theme-row' },
+      ...THEMES.map(t => h('button', {
+        class: 'theme-chip' + (t.id === cur ? ' on' : ''),
+        'data-theme-id': t.id,
+        onclick: () => setTheme(t.id),
+      },
+        h('span', { class: 'theme-swatch', style: `background:${t.color}` }),
+        h('span', {}, t.name))))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '界面外观主题', h('span', { class: 's-scope s-scope-global' }, '🌐 本机界面')),
+      themeRow))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '全局运行开关与访问安全',
+        h('span', { class: 'tag ' + (safety.master_enabled !== false ? 'ok' : 'warn') }, safety.master_enabled !== false ? '总开关开' : '总开关关'),
+        safety.dry_run ? h('span', { class: 'tag warn' }, '试运行') : null),
+      h('div', { class: 'hint', style: 'margin-bottom:6px' }, '以下全部为进程级全局设置，无论顶栏选中哪个 Bot 均对整个 Novabot 生效；如需修改主人 QQ 请前往「权限与审批」。'),
+      settingSwitchRow('runtime.master_enabled', '消息发送总开关', '关闭后所有 Bot 停止向 QQ 发送消息，面板和连接保持可用', { ...values, 'runtime.master_enabled': safety.master_enabled !== false }, { onAfter: () => { checkStatus(); renderSettings() } }),
+      settingSwitchRow('runtime.dry_run', '全局试运行模式', '只生成回复写入日志，不真正发到 QQ', { ...values, 'runtime.dry_run': Boolean(safety.dry_run) }, { onAfter: () => { checkStatus(); renderSettings() } }),
+      settingSwitchRow('security.panel_remote', '允许远程访问管理面板', '关闭时仅限 127.0.0.1 本机访问', values, { restart: true, onAfter: renderSettings }),
+      settingTextRow('security.panel_password', '面板访问密码', '开启远程访问时必填', values, { secret: true, restart: true, onAfter: renderSettings }),
+      settingTextRow('platform.token', '外部平台接入令牌', '给 /api/platform/* 用的长期令牌，留空则复用面板密码', values, { secret: true, onAfter: renderSettings }),
+      settingNumberRow('security.rate_limit', 'API 请求限流', '面板接口每分钟上限', values, { min: 1, max: 1000, unit: '次/分', def: 60, onAfter: renderSettings })))
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, '服务监听与日志维护'),
+      settingNumberRow('server.port', '面板监听端口', '', values, { min: 1024, max: 65535, def: 19100, restart: true, onAfter: renderSettings }),
+      settingTextRow('server.host', '监听地址', '局域网访问请填 0.0.0.0', values, { placeholder: '127.0.0.1', restart: true, onAfter: renderSettings }),
+      settingTextRow('server.timezone', '系统时区', '', values, { placeholder: 'Asia/Shanghai', restart: true, onAfter: renderSettings }),
+      settingSelectRow('server.log_level', '日志级别', '排查问题可切至 debug', [
+        ['debug', 'debug'], ['info', 'info'], ['warning', 'warning'], ['error', 'error'],
+      ], values, { def: 'info', onAfter: renderSettings }),
+      settingNumberRow('debug.log_retention_days', '历史日志保留天数', '启动时自动清理超过该天数的日志文件', values, { min: 1, max: 365, def: 7, unit: '天', onAfter: renderSettings }),
+      settingSwitchRow('debug.token_log', '记录 Token 用量日志', '', values, { def: true, onAfter: renderSettings }),
+      settingSwitchRow('debug.decision_log', '记录回复决策日志', '', values, { def: false, onAfter: renderSettings }),
+      settingSwitchRow('debug.memory_log', '记录记忆检索日志', '', values, { def: false, onAfter: renderSettings })))
+    return
+  }
+
+  /* --- Tab 3: 全量参数总表（专家视图：全部 21+ 分组完整呈现，不阉割隐藏） --- */
+  let scopeFilter = 'all' // all | override | diff | global
+  const search = h('input', {
+    type: 'search',
+    id: 'expert-search-input',
+    placeholder: '搜索全部 200+ 参数（名称 / 说明 / key，如 collab / dsh / split）',
+    autocomplete: 'off',
+  })
+
+  const clearBotBtn = currentAccount ? h('button', {
+    class: 'btn btn-ghost btn-sm',
+    title: '清除当前 Bot 所有非身份参数的独立覆盖，全部恢复跟随全局默认',
+    onclick: async () => {
+      if (!confirm(`确定清除「${accountLabel()}」的全部独立参数覆盖（保留 QQ、端口、凭据和人格卡绑定），统一恢复跟随全局默认吗？`)) return
+      await api('/api/settings/reset?account_id=' + encodeURIComponent(currentAccount), { method: 'POST' })
+      toast('已清除当前 Bot 的独立覆盖，全部恢复继承全局', 'ok')
+      await refreshOverridesSummary(currentAccount)
+      renderSettings()
+    },
+  }, `清除本号全部独立覆盖 (${overridesSummaryCache.account_custom.size})`) : null
+
+  const filterBtns = {}
+  const filterSpecs = [
+    ['all', '全部参数'],
+    ['override', currentAccount ? `📌 本号覆盖 (${overridesSummaryCache.account_custom.size})` : '📌 已自定义全局'],
+    ['diff', `⚠️ 多 Bot 差异 (${Object.keys(overridesSummaryCache.by_key || {}).length})`],
+    ['global', '🌐 仅系统全局'],
+  ]
+  const filterBar = h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
+    ...filterSpecs.map(([id, label]) => {
+      const b = h('button', {
+        type: 'button',
+        class: 'btn btn-sm ' + (scopeFilter === id ? 'btn-primary' : 'btn-ghost'),
+        onclick: () => {
+          scopeFilter = id
+          for (const [k, el] of Object.entries(filterBtns)) el.className = 'btn btn-sm ' + (k === id ? 'btn-primary' : 'btn-ghost')
+          applyExpertFilter()
+        },
+      }, label)
+      filterBtns[id] = b
+      return b
+    }),
+    clearBotBtn)
+
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'expert-toolbar' }, search),
+    filterBar))
+
+  const visibleGroups = schema.groups || []
   const tabs = h('div', { class: 'settings-tabs' })
-  const cards = {}
   let selected = ''
   try { selected = localStorage.getItem('novabot-settings-group') || '' } catch {}
   if (!visibleGroups.some(g => g.name === selected)) selected = visibleGroups[0]?.name || ''
 
+  const listWrap = h('div', {})
+
+  const applyExpertFilter = () => {
+    const q = search.value.trim().toLowerCase()
+    const filteringAll = Boolean(q || scopeFilter !== 'all')
+    for (const card of listWrap.querySelectorAll('.settings-group')) {
+      const groupHit = (card.dataset.group || '').toLowerCase().includes(q)
+      const isSelected = card.dataset.group === selected
+      let visible = 0
+      for (const f of card.querySelectorAll('.field')) {
+        const key = f.dataset.key || ''
+        let scopeOk = true
+        if (scopeFilter === 'override') {
+          scopeOk = currentAccount ? overridesSummaryCache.account_custom.has(key) : overridesSummaryCache.global_custom.has(key)
+        } else if (scopeFilter === 'diff') {
+          scopeOk = Boolean((overridesSummaryCache.by_key[key] || []).length)
+        } else if (scopeFilter === 'global') {
+          scopeOk = isGlobalSettingKey(key)
+        }
+        const textOk = !q || groupHit || (f.dataset.search || '').includes(q)
+        const hit = scopeOk && textOk
+        f.style.display = hit ? '' : 'none'
+        if (hit) visible += 1
+      }
+      card.style.display = (!filteringAll && !isSelected) ? 'none' : (visible > 0 ? '' : 'none')
+      if (filteringAll && visible > 0) {
+        for (const head of card.querySelectorAll('.collapse-head')) {
+          head.classList.add('open')
+          const body = head.nextElementSibling
+          if (body && body.classList.contains('collapse-body')) body.classList.add('open')
+        }
+      }
+    }
+  }
+
   const showGroup = (name) => {
     selected = name
     try { localStorage.setItem('novabot-settings-group', name) } catch {}
-    for (const chip of tabs.querySelectorAll('.settings-tab')) {
-      chip.classList.toggle('on', chip.dataset.group === name)
-    }
-    filterSettings(search.value)
+    for (const chip of tabs.querySelectorAll('.settings-tab')) chip.classList.toggle('on', chip.dataset.group === name)
+    applyExpertFilter()
   }
 
   for (const g of visibleGroups) {
-    const chip = h('button', {
+    tabs.append(h('button', {
       class: 'settings-tab' + (g.name === selected ? ' on' : ''),
       'data-group': g.name,
-      onclick: () => { search.value = ''; showGroup(g.name) },
-    }, g.name)
-    tabs.append(chip)
-
+      onclick: () => { search.value = ''; scopeFilter = 'all'; showGroup(g.name) },
+    }, g.name, h('span', { class: 'muted', style: 'font-size:10px;margin-left:4px' }, String(g.params.length))))
     const card = h('div', { class: 'card settings-group' },
       h('div', { class: 'card-title' }, g.name,
         h('span', { class: 'badge' }, `${g.basic_count} 基础 · ${g.advanced_count} 高级`)),
       ...renderGroupBody(g, values))
     card.dataset.group = g.name
-    cards[g.name] = card
-    wrap.append(card)
+    listWrap.append(card)
   }
-  wrap.insertBefore(tabs, wrap.children[2] || null)
-  window.__settingsShowGroup = showGroup
-  window.__settingsSelected = () => selected
+
+  search.addEventListener('input', applyExpertFilter)
+  wrap.append(tabs, listWrap)
   showGroup(selected)
 }
 
@@ -1978,9 +3124,11 @@ function renderField(p, values) {
       save(p.key, nv)
     })
     ctl = sw
-  } else if (p.kind === 'enum') {
+  } else if (p.kind === 'enum' || (p.kind === 'str' && Array.isArray(p.options) && p.options.length)) {
     const sel = h('select', {})
-    for (const [v, label] of (p.options || [])) {
+    const opts = [...(p.options || [])]
+    if (val && !opts.some(([v]) => v === val)) opts.push([val, String(val)])
+    for (const [v, label] of opts) {
       sel.append(h('option', { value: v, selected: v === val || null }, label))
     }
     sel.addEventListener('change', () => save(p.key, sel.value))
@@ -1995,6 +3143,19 @@ function renderField(p, values) {
     })
     inp.addEventListener('change', () => save(p.key, Number(inp.value)))
     ctl = inp
+  } else if (p.kind === 'multiselect') {
+    const curSet = new Set(Array.isArray(val) ? val : [])
+    const wrapChecks = h('div', { class: 'approval-scopes-row' })
+    for (const [v, label] of (p.options || [])) {
+      const cb = h('input', { type: 'checkbox' })
+      cb.checked = curSet.has(v)
+      cb.addEventListener('change', () => {
+        if (cb.checked) curSet.add(v); else curSet.delete(v)
+        save(p.key, [...curSet])
+      })
+      wrapChecks.append(h('label', { class: 'approval-scope-chip' }, cb, h('span', {}, label)))
+    }
+    ctl = wrapChecks
   } else if (p.kind === 'list') {
     const tags = (Array.isArray(val) ? val : String(val || '').split(/[,，;；\s]+/))
       .map(x => String(x).trim()).filter(Boolean)
@@ -2078,12 +3239,14 @@ function renderField(p, values) {
     h('div', { class: 'field-info' },
       h('div', { class: 'field-name' },
         p.label,
-        p.restart ? h('span', { class: 'tag warn' }, '⚠ 重启生效') : null),
+        p.restart ? h('span', { class: 'tag warn' }, '⚠ 重启生效') : null,
+        renderScopeBadgeForKey(p.key, p.label, () => go(current))),
       p.desc ? h('div', { class: 'field-desc' }, p.desc) : null),
     h('div', { class: 'field-control' },
       ctl,
       p.unit ? h('span', { class: 'muted', style: 'font-size:11.5px;color:var(--text-tertiary)' }, p.unit) : null))
-  if (p.kind === 'list') field.classList.add('field-list')
+  if (p.kind === 'list' || p.kind === 'multiselect') field.classList.add('field-list')
+  field.dataset.key = p.key
   field.dataset.search = `${p.key} ${p.label} ${p.desc || ''}`.toLowerCase()
   return field
 }
@@ -2119,14 +3282,7 @@ function setTheme(id) {
 }
 
 async function save(key, value) {
-  try {
-    const r = await api('/api/settings/set', { method: 'POST', body: { key, value, account_id: currentAccount } })
-    if (!r.ok) return toast(r.error || '没存上', 'err')
-    if (settingsCache) settingsCache.values[key] = r.value
-    toast('已保存', 'ok')
-  } catch (e) {
-    toast('失败：' + e.message, 'err')
-  }
+  return saveSettingUnified(key, value)
 }
 
 /* ============================================================
@@ -2324,19 +3480,49 @@ function openRefModal(ref, engines) {
   mask.addEventListener('click', ev => { if (ev.target === mask) close() })
 }
 
+let voiceTopTab = 'tts'
+
 async function renderVoice() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['tts', 'media'].includes(pendingSubTab)) {
+    voiceTopTab = pendingSubTab
+    pendingSubTab = ''
+  }
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
-  wrap.append(pageHead('语音', '引擎、参考音和调试台 · 试听不会发到 QQ', h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['语音'], '语音参数') }, '语音参数')))
+  wrap.append(pageHead(
+    '语音与媒体',
+    `TTS 语音合成引擎与参考音库 · 图片/视频视觉看图与 Whisper 语音转写 · ${accountLabel()}`,
+    sectionSyncButton(voiceTopTab === 'tts' ? ['语音'] : ['媒体'], voiceTopTab === 'tts' ? '语音策略' : '媒体理解'),
+  ))
+
+  wrap.append(segmentedTabs([
+    ['tts', '① 语音合成 (TTS 引擎与参考音)'],
+    ['media', '② 视觉与听觉理解 (看图 / 视频 / Whisper)'],
+  ], voiceTopTab, (next) => {
+    voiceTopTab = next
+    renderVoice()
+  }))
 
   const vq = currentAccount ? ('?account_id=' + encodeURIComponent(currentAccount)) : ''
-  const [status, eng, refs] = await Promise.all([
+  const [status, eng, refs, valsResp] = await Promise.all([
     api('/api/voice/status' + vq).catch(() => ({})),
     api('/api/voice/engines' + vq).catch(() => ({ engines: [], types: [] })),
     api('/api/voice/refs' + vq).catch(() => ({ refs: [] })),
+    api('/api/settings/values' + vq).catch(() => ({ values: {} })),
   ])
+  if (mySeq !== _navSeq) return
+  const v = valsResp.values || {}
+
+  if (voiceTopTab === 'media') {
+    if (typeof buildMediaSettingsView === 'function') {
+      wrap.append(await buildMediaSettingsView(v, renderVoice))
+    }
+    return
+  }
+
   const engines = eng.engines || []
   const types = eng.types || []
   const refList = refs.refs || []
@@ -2350,19 +3536,16 @@ async function renderVoice() {
     stat('最近合成', (status.logs || []).length),
   ))
 
-  const rateInput = h('input', { type: 'number', min: '0', max: '100', step: '1', value: String(Number(status.convert_rate ?? 100)), style: 'width:90px' })
-  const rateSave = async () => {
-    const value = Math.max(0, Math.min(100, Number(rateInput.value) || 0))
-    rateInput.value = String(value)
-    const r = await api('/api/settings/set', { method: 'POST', body: { key: 'voice.convert_rate', value, account_id: currentAccount } })
-    if (!r.ok) return toast(r.error || '保存失败', 'err')
-    toast('概率已保存：' + value + '%', 'ok')
-  }
-  rateInput.addEventListener('change', rateSave)
   wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '发语音概率'),
-    h('div', { class: 'perm-row' }, h('span', {}, '满足触发条件后，这条回复转语音的概率'), rateInput, h('span', {}, '%')),
-    h('div', { class: 'hint' }, '满足条件时转成语音的概率；0 = 不转，100 = 全部转。')))
+    h('div', { class: 'card-title' }, '语音发送策略'),
+    settingSwitchRow('voice.enabled', '启用语音回复', '关闭后不触发 TTS 语音合成', v, { def: false, onAfter: renderVoice }),
+    settingSelectRow('voice.trigger_mode', '触发条件', '默认从不，按需开启', [
+      ['never', '从不'], ['asked', '对方明确要求时'], ['boss_only', '只对主人'], ['always', '每条都发'],
+    ], v, { def: 'never', onAfter: renderVoice }),
+    settingSwitchRow('voice.with_text', '文字和语音一起发', '关闭则只发语音；开启则附带原文字', v, { def: true, onAfter: renderVoice }),
+    settingNumberRow('voice.convert_rate', '发语音概率', '满足触发条件后按概率决定是否附带语音', v, { min: 0, max: 100, def: 100, unit: '%', onAfter: renderVoice }),
+    settingNumberRow('voice.reply_budget_sec', '单次合成超时预算', '超时自动回退纯文字，不卡住对话', v, { min: 0, max: 120, step: 0.5, def: 10, unit: '秒', onAfter: renderVoice })))
+
 
   const engBody = h('div', { class: 'wb-list' })
   const addEng = h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openEngineModal(null, types) }, '加引擎')
@@ -2586,9 +3769,10 @@ function personaCounter(el) {
 function openPersonaModal(card) {
   const isNew = !card
   const c = card || {}
-  const id = h('input', { type: 'text', class: 'wide', value: c.id || '', placeholder: '唯一 id，如 mybot' })
+  const id = h('input', { type: 'text', class: 'wide', value: c.id || '', placeholder: '唯一 id，如 ronova' })
   if (!isNew) { id.readOnly = true; id.title = 'id 创建后不可改' }
   const name = h('input', { type: 'text', class: 'wide', value: c.name || '', placeholder: '人格卡名字' })
+  const ownerTitle = h('input', { type: 'text', class: 'wide', value: c.owner_title || '', placeholder: '对主人的称呼，例如：老师、老板' })
   const alias = personaTagEditor(c.alias || [], '别名，回车添加')
   const tags = personaTagEditor(c.tags || [], '标签，回车添加')
   const identity = h('textarea', { rows: 3, placeholder: '一句话说明「你是谁」：身份、自我认知、和用户的关系' })
@@ -2607,7 +3791,6 @@ function openPersonaModal(card) {
   const habits = personaTagEditor(speech.habits || [], '口头禅 / 说话习惯，回车添加')
   const forbidden = personaTagEditor(speech.forbidden || [], '绝不能说的话，回车添加')
   const sass = h('input', { type: 'number', value: speech.sass ?? 0.5, min: 0, max: 1, step: 0.05 })
-  const emoji = h('input', { type: 'number', value: speech.emoji_level ?? 0.3, min: 0, max: 1, step: 0.05 })
   const boundaries = h('textarea', { rows: 4, placeholder: '一行一条边界，比如：不承认自己是 AI' })
   boundaries.value = (c.boundaries || []).join('\n')
 
@@ -2682,6 +3865,7 @@ function openPersonaModal(card) {
       field('标签', tags.el, '用于分类，比如：原神 / 傲娇 / 工作助手')),
     section('身份与背景', '这两段会直接进入 system prompt，写得越具体越稳定。',
       field('身份 / 自我认知', identity, personaCounter(identity)),
+      field('对主人的称呼', ownerTitle, '只影响怎么称呼；主人身份仍由主人 QQ 判断'),
       field('背景', background, personaCounter(background))),
     section('性格', '一行一个性格；权重 0-1 表示强度，触发场景可空。',
       traits.el),
@@ -2689,7 +3873,7 @@ function openPersonaModal(card) {
       h('div', { class: 'persona-form-grid' },
         field('句子长度', length), field('标点习惯', punctuation)),
       h('div', { class: 'persona-form-grid' },
-        field('毒舌程度 0-1', sass), field('表情频率 0-1', emoji)),
+        field('毒舌程度 0-1', sass)),
       field('口头禅 / 习惯', habits.el),
       field('禁用词 / 禁说', forbidden.el)),
     section('边界', '一行一条「绝对不能做」的事。', field('边界', boundaries)),
@@ -2711,17 +3895,17 @@ function openPersonaModal(card) {
         onclick: async () => {
           if (!name.value.trim()) return toast('名字不能为空', 'err')
           const payload = {
-            id: id.value.trim(), name: name.value.trim(),
+            id: id.value.trim(), name: name.value.trim(), owner_title: ownerTitle.value.trim(),
             alias: alias.get(), identity: identity.value.trim(), background: background.value.trim(),
             traits: traits.get(),
             speech: {
               length: length.value, punctuation: punctuation.value.trim(),
               habits: habits.get(), forbidden: forbidden.get(),
-              sass: Number(sass.value) || 0, emoji_level: Number(emoji.value) || 0,
+              sass: Number(sass.value) || 0,
             },
             boundaries: boundaries.value.split('\n').map(x => x.trim()).filter(Boolean),
             examples: samples.get(), tags: tags.get(), avatar: avatarState,
-            account_id: currentAccount,
+            account_id: isNew ? currentAccount : (c.account_id ?? ''),
             activate: activate.classList.contains('on'),
           }
           try {
@@ -2963,14 +4147,118 @@ function personaTagChips(tags, limit = 4) {
     (tags || []).length > limit ? h('span', { class: 'tag' }, '+' + ((tags || []).length - limit)) : null)
 }
 
+async function openPersonaImportModal() {
+  if (!currentAccount) return toast('先选择一个具体 bot，再导入人格卡', 'err')
+  const data = await api('/api/persona/library').catch(() => ({ cards: [] }))
+  const stubs = data.cards || []
+  // 卡库列表只返回摘要（id/名字/身份/标签），别名、口头禅、性格、示例都在详情里。
+  // 不补全就打开编辑器，会看到一片空白；此时保存等于把这些字段清空。
+  const cards = await Promise.all(stubs.map(async (c) => {
+    try {
+      const r = await api(`/api/persona/cards/${encodeURIComponent(c.id)}`)
+      return r.ok && r.card ? r.card : c
+    } catch { return c }
+  }))
+  const body = h('div', { class: 'modal-body', style: 'max-height:70vh;overflow:auto' })
+  if (!cards.length) {
+    body.append(h('div', { class: 'muted' }, '人格卡库是空的。之前的其他人格卡会出现在这里。'))
+  } else {
+    const grid = h('div', { class: 'persona-grid' })
+    for (const c of cards) {
+      const importBtn = h('button', { class: 'btn btn-primary btn-sm' }, '导入到当前 bot')
+      importBtn.addEventListener('click', async () => {
+        importBtn.disabled = true
+        const r = await api(`/api/persona/cards/${encodeURIComponent(c.id)}/import?account_id=${encodeURIComponent(currentAccount)}`, { method: 'POST', body: {} })
+          .catch(e => ({ ok: false, error: e.message }))
+        if (!r.ok) { importBtn.disabled = false; return toast(r.error || '导入失败', 'err') }
+        close()
+        toast(`已导入「${r.name || c.name || c.id}」`, 'ok')
+        go('persona')
+      })
+      const aliasLine = (c.alias || []).length
+        ? h('div', { class: 'persona-card-id' }, '别名：' + c.alias.join(' / '))
+        : null
+      const habitLine = (c.speech?.habits || []).length
+        ? h('div', { class: 'persona-card-id' }, '口头禅：' + c.speech.habits.slice(0, 6).join(' · '))
+        : null
+      grid.append(h('div', { class: 'persona-card' },
+        h('div', { class: 'persona-card-head' },
+          personaMonogram(c.name, '', personaAvatarUrl(c.id, c.avatar)),
+          h('div', { class: 'persona-card-title-wrap' },
+            h('div', { class: 'persona-card-name' }, c.name || c.id),
+            h('div', { class: 'persona-card-id' }, c.id))),
+        aliasLine,
+        h('div', { class: 'persona-card-desc' },
+          cleanPersonaText(c.identity || c.background || '还没有填写身份和背景').slice(0, 110)),
+        habitLine,
+        personaTagChips(c.tags),
+        h('div', { class: 'persona-card-actions' },
+          importBtn,
+          h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); openPersonaModal(c) } }, '编辑'))))
+    }
+    body.append(grid)
+  }
+  const modal = h('div', { class: 'modal', style: 'width:min(760px,92vw)' },
+    h('div', { class: 'modal-head' },
+      h('div', {}, h('div', { class: 'modal-title' }, '人格卡库'),
+        h('div', { class: 'modal-subtitle' }, '导入会复制成当前 bot 自己的卡，不改动原卡')),
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => close() }, '关闭')),
+    body)
+  const mask = h('div', { class: 'modal-mask' }, modal)
+  function close() { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+  mask.addEventListener('click', e => { if (e.target === mask) close() })
+  document.body.append(mask)
+  requestAnimationFrame(() => mask.classList.add('show'))
+}
+
+let personaTopTab = 'cards'
+
 async function renderPersona() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['cards', 'relations', 'life'].includes(pendingSubTab)) {
+    personaTopTab = pendingSubTab
+    pendingSubTab = ''
+  }
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
 
   const add = h('button', { class: 'btn btn-primary btn-sm', onclick: () => openPersonaModal(null) }, '新建人格卡')
-  wrap.append(pageHead('人格', `人格卡决定骨架；关键词和手写区管变化 · ${accountLabel()}`, add, h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['人格'], '人格参数') }, '人格参数')))
+  const importBtn = h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openPersonaImportModal() }, '导入人格卡')
+  wrap.append(pageHead(
+    '人格与生活',
+    `人格卡与唤醒词 · 关系好感演化 · 一周作息与主动私聊 · ${accountLabel()}`,
+    personaTopTab === 'cards' ? importBtn : null,
+    personaTopTab === 'cards' ? add : null,
+    personaTopTab === 'life' ? sectionSyncButton(['生活'], '生活主动') : null,
+  ))
+
+  wrap.append(segmentedTabs([
+    ['cards', '① 人格卡与唤醒词'],
+    ['relations', '② 关系与状态演化'],
+    ['life', '③ 日常作息与主动私聊'],
+  ], personaTopTab, (next) => {
+    personaTopTab = next
+    renderPersona()
+  }))
+
+  if (personaTopTab === 'relations') {
+    const v = (await api('/api/settings/values' + accQuery()).catch(() => ({ values: {} }))).values || {}
+    if (mySeq !== _navSeq) return
+    if (typeof buildRelationsSettingsView === 'function') {
+      wrap.append(buildRelationsSettingsView(v, renderPersona))
+    }
+    return
+  }
+  if (personaTopTab === 'life') {
+    await renderProactive(wrap)
+    return
+  }
+
+  if (typeof buildWakeWordsCard === 'function') {
+    wrap.append(await buildWakeWordsCard(renderPersona))
+  }
 
   const data = await api('/api/persona/cards' + accQuery()).catch(() => ({ cards: [], current: '' }))
   const stubs = data.cards || []
@@ -3043,13 +4331,12 @@ async function renderPersona() {
         },
       }, '删除')))
 
-  if (others.length) {
+  if (!active && cards.length) {
+    wrap.append(h('div', { class: 'card-title persona-grid-title' }, '人格卡', h('span', { class: 'badge' }, String(cards.length))))
+    wrap.append(h('div', { class: 'persona-grid' }, ...cards.map(cardEl)))
+  } else if (others.length) {
     wrap.append(h('div', { class: 'card-title persona-grid-title' }, '其他人格卡', h('span', { class: 'badge' }, String(others.length))))
     wrap.append(h('div', { class: 'persona-grid' }, ...others.map(cardEl)))
-  }
-  if (!active && cards.length) {
-    wrap.append(h('div', { class: 'card-title persona-grid-title' }, '所有人格卡', h('span', { class: 'badge' }, String(cards.length))))
-    wrap.append(h('div', { class: 'persona-grid' }, ...cards.map(cardEl)))
   }
 
   wrap.append(h('div', { class: 'hint', style: 'margin-top:12px' },
@@ -3063,11 +4350,14 @@ function moduleTag(text, kind = '') {
   return h('span', { class: 'tag module-tag ' + kind }, text)
 }
 
-async function renderModules() {
-  const main = $('#main')
-  main.innerHTML = ''
-  const wrap = h('div', { class: 'main-inner' })
-  main.append(wrap)
+async function renderModules(container = null) {
+  const wrap = container || (() => {
+    const main = $('#main')
+    main.innerHTML = ''
+    const w = h('div', { class: 'main-inner' })
+    main.append(w)
+    return w
+  })()
   let view = 'list'
 
   const moduleSwitch = (key, checked) => {
@@ -3091,20 +4381,25 @@ async function renderModules() {
 
   async function showList() {
     view = 'list'
-    wrap.innerHTML = ''
-    const [mods, song, files, detect] = await Promise.all([
+    if (!container) wrap.innerHTML = ''
+    else {
+      for (const el of [...wrap.children]) {
+        if (!el.classList.contains('page-head') && !el.classList.contains('seg-tabs')) el.remove()
+      }
+    }
+    const [mods, song, files] = await Promise.all([
       api('/api/modules' + (currentAccount ? '?account_id=' + encodeURIComponent(currentAccount) : '')).catch(() => ({ modules: [] })),
       api('/api/modules/song/status' + (currentAccount ? '?account_id=' + encodeURIComponent(currentAccount) : '')).catch(() => ({})),
       api('/api/files/status' + accountQuery()).catch(() => ({})),
-      api('/api/platform/detect').catch(() => null),
     ])
-    const dsh = detect?.dsh || {}
-    wrap.append(pageHead('模块', '翻唱和文件传输',
-      h('button', { class: 'btn btn-ghost btn-sm', onclick: showList }, '刷新'),
-      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['模块', '文件'], '模块参数') }, '模块参数')))
+    if (!container) {
+      wrap.append(pageHead('模块', '翻唱、B 站和文件传输',
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: showList }, '刷新'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['模块', '文件'], '模块参数') }, '模块参数')))
+    }
 
     wrap.append(h('div', { class: 'stat-grid' },
-      stat('可用模块', 2),
+      stat('可用模块', 4),
       stat('翻唱', song.ready ? '就绪' : (song.extract_ready ? '可提取' : (song.enabled ? '待配置' : '关'))),
       stat('文件', files.enabled ? '可用' : '关闭'),
     ))
@@ -3126,6 +4421,20 @@ async function renderModules() {
     )
     grid.append(songCard)
 
+    if (typeof biliModuleCard === 'function') {
+      try {
+        const biliCard = biliModuleCard(currentAccount)
+        if (biliCard) grid.append(biliCard)
+      } catch (e) { console.warn('B 站模块卡片渲染失败', e) }
+    }
+
+    if (typeof liveModuleCard === 'function') {
+      try {
+        const liveCard = liveModuleCard(currentAccount)
+        if (liveCard) grid.append(liveCard)
+      } catch (e) { console.warn('直播模块卡片渲染失败', e) }
+    }
+
       grid.append(h('div', { class: 'module-card' },
       h('div', { class: 'module-card-head' },
         h('div', { class: 'module-icon soon' }, icon('file')),
@@ -3143,9 +4452,18 @@ async function renderModules() {
 
   }
 
+  const clearSub = () => {
+    if (!container) wrap.innerHTML = ''
+    else {
+      for (const el of [...wrap.children]) {
+        if (!el.classList.contains('page-head') && !el.classList.contains('seg-tabs')) el.remove()
+      }
+    }
+  }
+
   async function showSong() {
     view = 'song'
-    wrap.innerHTML = ''
+    clearSub()
     const sq = currentAccount ? ('?account_id=' + encodeURIComponent(currentAccount)) : ''
     const status = await api('/api/modules/song/status' + sq).catch(() => ({ ok: false }))
     wrap.append(pageHead('B站翻唱', 'B 站搜视频 → 提取音频 → 换声 → 试听/下载 · 外部 RVC 引擎', h('button', {
@@ -3334,7 +4652,7 @@ async function renderModules() {
   async function showFiles() {
     const permLabel = (v) => ({ owner: '只主人', whitelist: '白名单', all: '所有人', off: '关闭' }[v] || v || '—')
     view = 'files'
-    wrap.innerHTML = ''
+    clearSub()
     const st = await api('/api/files/status' + accountQuery()).catch(() => ({}))
     wrap.append(pageHead('文件传输', '沙箱收发 · 默认只和主人 · 发文件需审批', h('button', {
       class: 'btn btn-ghost btn-sm', onclick: showList,
@@ -3399,82 +4717,6 @@ async function renderModules() {
     wrap.append(h('div', { class: 'card' }, h('div', { class: 'card-title' }, '待审批', h('span', { class: 'badge' }, String(pending.length))), pbox))
   }
 
-  async function showPermissions() {
-    view = 'permissions'
-    wrap.innerHTML = ''
-    const data = await api('/api/permissions' + accountQuery()).catch(() => ({}))
-    const profiles = data.profiles || {}
-    const labels = data.cap_labels || {}
-    let active = 'owner'
-    wrap.append(pageHead('权限分级', '主人权限单独设置；其他私聊/群聊三档覆盖；未编辑走默认', h('button', {
-      class: 'btn btn-ghost btn-sm', onclick: showList,
-    }, icon('arrow'), '返回模块')))
-
-    wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '默认档'),
-      h('div', { class: 'song-control-foot' },
-        h('span', { class: 'muted' }, '没单独编辑的私聊/群聊使用：'),
-        (() => {
-          const sel = h('select', {}, ...['tier1', 'tier2', 'tier3'].map(x => h('option', { value: x, selected: data.default_tier === x || null }, `${x} · ${profiles[x]?.name || ''}`)))
-          sel.addEventListener('change', async () => {
-            const r = await api('/api/permissions/default' + accountQuery(), { method: 'POST', body: { tier: sel.value } })
-            if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('默认档已更新', 'ok')
-          })
-          return sel
-        })())))
-
-    const profileBox = h('div', { class: 'perm-tabs' })
-    const editor = h('div', { class: 'card perm-editor' })
-    const drawEditor = () => {
-      const p = profiles[active] || {}
-      profileBox.innerHTML = ''
-      for (const [key, label] of [['owner', '主人权限'], ['tier1', '档位 1'], ['tier2', '档位 2'], ['tier3', '档位 3']]) {
-        profileBox.append(h('button', {
-          class: 'btn ' + (active === key ? 'btn-primary' : 'btn-ghost') + ' btn-sm',
-          onclick: () => { active = key; drawEditor() },
-        }, label))
-      }
-      editor.innerHTML = ''
-      editor.append(h('div', { class: 'card-title' }, p.name || active))
-      const checks = {}
-      for (const [cap, label] of Object.entries(labels)) {
-        const cb = h('input', { type: 'checkbox' })
-        cb.checked = Boolean(p[cap])
-        checks[cap] = cb
-        editor.append(h('label', { class: 'perm-row' }, cb, h('span', {}, label)))
-      }
-      editor.append(h('button', { class: 'btn btn-primary btn-sm', onclick: async () => {
-        const values = {}
-        for (const [cap, cb] of Object.entries(checks)) values[cap] = cb.checked
-        const r = await api('/api/permissions/profile' + accountQuery(), { method: 'POST', body: { key: active, values, name: p.name || '' } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err')
-        toast('权限档已保存', 'ok'); showPermissions()
-      } }, '保存这一档'))
-    }
-    drawEditor()
-    wrap.append(profileBox, editor)
-
-    const chats = data.chats || []
-    const overrideBox = h('div', { class: 'perm-chat-list' })
-    for (const c of chats.slice(0, 80)) {
-      const sel = h('select', {})
-      sel.append(h('option', { value: '' }, '默认（' + (data.default_tier || 'tier1') + '）'))
-      for (const t of ['tier1', 'tier2', 'tier3']) sel.append(h('option', { value: t, selected: data.overrides?.[c.key] === t || null }, t))
-      sel.addEventListener('change', async () => {
-        const r = await api('/api/permissions/override' + accountQuery(), { method: 'POST', body: { key: c.key, tier: sel.value } })
-        if (!r.ok) return toast(r.error || '保存失败', 'err'); toast('已更新', 'ok')
-      })
-      overrideBox.append(h('div', { class: 'perm-chat-row' },
-        h('div', { class: 'perm-chat-name' }, c.title || c.chat_id, h('div', { class: 'muted', style: 'font-size:10px' }, c.account_id + ' · ' + c.chat_type)),
-        sel))
-    }
-    if (!chats.length) overrideBox.append(h('div', { class: 'muted' }, '还没有聊天记录'))
-    wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '每个聊天单独设置', h('span', { class: 'badge' }, String(Object.keys(data.overrides || {}).length))),
-      h('div', { class: 'hint' }, '不动就按默认档；主人始终用「主人权限」档。'),
-      overrideBox))
-  }
-
   await showList()
 }
 
@@ -3518,99 +4760,104 @@ function goSettingsGroup(group) {
   go('settings')
 }
 
+let platformActiveTab = 'engines'
+
 async function renderPlatform() {
+  const mySeq = _navSeq
+  if (pendingSubTab && ['engines', 'takeover', 'scenes', 'bridges'].includes(pendingSubTab)) {
+    platformActiveTab = pendingSubTab
+    pendingSubTab = ''
+  }
+
+  const [vals, sess, detected] = await Promise.all([
+    api('/api/settings/values' + accQuery()).catch(() => ({ values: {} })),
+    api('/api/platform/sessions?limit=50').catch(() => ({ sessions: [] })),
+    api('/api/platform/detect').catch(() => null),
+  ])
+  if (mySeq !== _navSeq) return
   const main = $('#main')
   main.innerHTML = ''
   const wrap = h('div', { class: 'main-inner' })
   main.append(wrap)
-  wrap.append(pageHead('平台', 'DSH / TRAE / CodeBuddy 的 Agent 接入和会话映射', h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openGroupSettingsModal(['平台'], '平台参数') }, '平台参数')))
-
-  const [vals, sess, detected] = await Promise.all([
-    api('/api/settings/values').catch(() => ({ values: {} })),
-    api('/api/platform/sessions?limit=50').catch(() => ({ sessions: [] })),
-    api('/api/platform/detect').catch(() => null),
-  ])
   const v = vals.values || {}
-  const on = !!v['llm.agent_enabled'] || !!detected?.connected
-  const type = v['llm.agent_type'] || 'dsh'
-  const endpoint = v['llm.agent_endpoint'] || detected?.dsh?.chat_endpoint || ''
   const sessions = sess.sessions || []
   const dsh = (detected && detected.dsh) || {}
-  const dshStatus = dsh.status === 'connected' ? '已自动连接'
-    : dsh.status === 'online' ? '在线（未自动连接）'
-      : dsh.status === 'auth' ? '需要鉴权' : '离线'
+  const isPureAgy = String(v['llm.agent_type'] || 'dsh').toLowerCase() === 'antigravity'
+  const collabOn = !isPureAgy && Boolean(v['collab.enabled'])
+
+  wrap.append(pageHead(
+    '模型与联动',
+    isPureAgy
+      ? `纯反重力主底座、三场景模型策略与会话窗口 · ${accountLabel()}`
+      : `DSH 主底座、反重力功能替代与三场景对称策略表 · ${accountLabel()}`,
+    h('button', {
+      class: 'btn btn-ghost btn-sm',
+      onclick: async () => {
+        const r = await api('/api/system/model/test', { method: 'POST', body: { account_id: currentAccount || '' } })
+        if (!r.ok) return toast(r.error || '模型测试失败', 'err')
+        toast(`模型回复：${r.reply || '空'}（${r.ms || 0}ms）`, 'ok')
+      },
+    }, '测试当前模型'),
+    sectionSyncButton(['会话', '联动'], '模型与联动'),
+    h('button', { class: 'btn btn-secondary btn-sm', onclick: () => openSimulatorDrawer() }, '🧪 模拟三场景路由'),
+  ))
 
   wrap.append(h('div', { class: 'stat-grid' },
-    stat('Agent', on ? '开' : '关'),
-    stat('平台', type),
-    stat('会话', sessions.length),
-    stat('地址', endpoint ? '已填' : '未填'),
+    ...(isPureAgy ? [
+      stat('当前主底座', '反重力（独立）'),
+      stat('反重力默认模型', String(v['llm.antigravity_model'] || 'gemini-4-neon')),
+      stat('默认思考强度', String(v['llm.antigravity_effort'] || 'low').toUpperCase()),
+      stat('外部映射会话', sessions.length, '个'),
+    ] : [
+      stat('DSH 主底座', dsh.healthy ? '在线' : '离线'),
+      stat('DSH 默认模型', String(v['llm.dsh_model'] || 'deepseek-flash').replace(/^traecode\//, '')),
+      stat('反重力衍生', collabOn ? '已开启' : '未启用'),
+      stat('外部映射会话', sessions.length, '个'),
+    ]),
   ))
 
-  wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'wb-card-head' },
-      h('div', { class: 'card-title' }, '自动检测'),
-      h('button', {
-        class: 'btn btn-ghost btn-sm',
-        onclick: async () => {
-          await api('/api/platform/detect', { method: 'POST', body: {} })
-          toast('已重新检测', 'ok'); go('platform')
-        },
-      }, '立即检测')),
-    h('div', { class: 'wb-row' },
-      h('div', { class: 'wb-row-main' },
-        h('div', { class: 'wb-row-title' }, 'DSH 桥接 ', h('span', { class: 'tag ' + (dsh.healthy ? 'ok' : '') }, dshStatus)),
-        h('div', { class: 'wb-row-sub' }, `${dsh.url || ''} · ${dsh.error || (dsh.status === 'connected' ? 'Agent 已接上' : '等待插件')}`)),
-      h('div', { class: 'wb-row-side' }, h('span', { class: 'muted' }, '自动连接：' + (v['platform.auto_connect'] ? '开' : '关')))),
-    h('div', { class: 'wb-row' },
-      h('div', { class: 'wb-row-main' },
-        h('div', { class: 'wb-row-title' }, 'TRAE / CodeBuddy ', h('span', { class: 'tag' }, 'MCP')),
-        h('div', { class: 'wb-row-sub' }, `最近活动：TRAE ${detected?.trae?.sessions || 0} · CodeBuddy ${detected?.codebuddy?.sessions || 0} 个会话`)),
-      h('div', { class: 'wb-row-side' }, h('span', { class: 'muted' }, '插件调用即连接'))),
-  ))
+  wrap.append(segmentedTabs([
+    ['engines', '① 底座与默认模型'],
+    ['takeover', '② 反重力功能替代'],
+    ['scenes', '③ 三场景分布策略表'],
+    ['bridges', '④ 备用桥接与会话映射', sessions.length || ''],
+  ], platformActiveTab, (next) => {
+    platformActiveTab = next
+    renderPlatform()
+  }))
 
-  const card = (title, name, desc, body) => h('div', { class: 'card' },
-    h('div', { class: 'wb-card-head' },
-      h('div', { class: 'card-title' }, title),
-      h('span', { class: 'tag ' + (type === name && on ? 'ok' : '') }, type === name && on ? '当前' : '待配')),
-    h('div', { class: 'page-desc', style: 'margin:4px 0 8px' }, desc),
-    body,
-  )
-
-  wrap.append(card('DSH', 'dsh', '把 DSH 当前模型开成本地 HTTP；Novabot 用 /novabot/api/chat。', h('div', {},
-    h('div', { class: 'hint' }, '插件：dsh-plugin/novabot（拷到 DSH plugins 后重启 DSH）· 每个 bot 一个工作区 Novabot·标签名'),
-    h('div', { class: 'hint' }, '如果显示 HTTP 404 但已经安装：DSH 主进程还没重启；重启 DSH 后再点「立即检测」。'),
-    h('div', { class: 'hint' }, '设置 → 模型：Agent 类型选 DSH，地址填 http://127.0.0.1:<端口>/novabot/api/chat，开启「用外部 Agent 平台」'),
-    h('div', { class: 'hint' }, '群里默认只回 @ 和唤醒词；私聊必回。改规则去 设置 → 回复。'),
-    h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
-      const r = await api('/api/system/model/test', { method: 'POST', body: { account_id: currentAccount || '' } })
-      if (!r.ok) return toast(r.error || '模型测试失败', 'err')
-      toast(`模型回复：${r.reply || '空'}（${r.ms || 0}ms）`, 'ok')
-    } }, '测试模型'),
-    h('button', { class: 'btn btn-ghost btn-sm', onclick: () => goSettingsGroup('模型') }, '去模型设置'),
-  )))
-
-  const mcp = `{"mcpServers":{"novabot":{"command":"D:\\\\Novabot\\\\.venv\\\\Scripts\\\\python.exe","args":["-m","app.mcp_server"],"env":{"NOVABOT_DATABASE__PATH":"D:\\\\Novabot\\\\data\\\\novabot.db"}}}}`
-  wrap.append(card('TRAE / CodeBuddy', 'trae', '通过 MCP 直连 Novabot 的记忆和人格；不需要 Novabot 监听新端口。', h('div', {},
-    h('pre', { class: 'mcp-code' }, mcp),
-    h('div', { class: 'hint' }, '把这段放进 TRAE / CodeBuddy 的 MCP 配置；Python 用项目 .venv 的绝对路径。'),
-  )))
-
-  const table = h('div', { class: 'table-wrap' })
-  if (!sessions.length) {
-    table.append(h('div', { class: 'wb-empty' }, '还没有外部会话映射。Agent 第一次回复或 MCP 调用后会出现在这里。'))
+  if (platformActiveTab === 'engines') {
+    wrap.append(buildBaseEnginesTab(v, dsh, renderPlatform))
+  } else if (platformActiveTab === 'takeover') {
+    wrap.append(buildTakeoverTab(v, renderPlatform))
+  } else if (platformActiveTab === 'scenes') {
+    wrap.append(buildSceneStrategyMatrixTab(v, renderPlatform))
   } else {
-    table.append(h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, '平台'), h('th', {}, '外部会话'), h('th', {}, '映射到'), h('th', { class: 'num' }, '最后活跃'))),
-      h('tbody', {}, ...sessions.map(s => h('tr', {},
-        h('td', {}, h('span', { class: 'tag' }, s.platform)),
-        h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.session_id),
-        h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.chat_id),
-        h('td', { class: 'num' }, fmtTime(s.last_active)),
-      )))))
+    const mcp = `{"mcpServers":{"novabot":{"command":"D:\\\\Novabot\\\\.venv\\\\Scripts\\\\python.exe","args":["-m","app.mcp_server"],"env":{"NOVABOT_DATABASE__PATH":"D:\\\\Novabot\\\\data\\\\novabot.db"}}}}`
+    wrap.append(bridgeSettingsCard(v, renderPlatform))
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'wb-card-head' },
+        h('div', { class: 'card-title', style: 'margin:0' }, 'TRAE / CodeBuddy（MCP 记忆接入）'),
+        h('span', { class: 'tag' }, `活动会话 ${(detected?.trae?.sessions || 0) + (detected?.codebuddy?.sessions || 0)}`)),
+      h('div', { class: 'page-desc', style: 'margin:4px 0 8px' }, '供支持 MCP 的外部 IDE 直连查询 Novabot 记忆与人格设定。'),
+      h('pre', { class: 'mcp-code' }, mcp)))
+
+    const table = h('div', { class: 'table-wrap' })
+    if (!sessions.length) {
+      table.append(h('div', { class: 'wb-empty' }, '还没有外部会话映射。Agent 第一次回复或 MCP 调用后会出现在这里。'))
+    } else {
+      table.append(h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, '平台'), h('th', {}, '外部会话'), h('th', {}, '映射到'), h('th', { class: 'num' }, '最后活跃'))),
+        h('tbody', {}, ...sessions.map(s => h('tr', {},
+          h('td', {}, h('span', { class: 'tag' }, s.platform)),
+          h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.session_id),
+          h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.chat_id),
+          h('td', { class: 'num' }, fmtTime(s.last_active)),
+        )))))
+    }
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'wb-card-head' }, h('div', { class: 'card-title', style: 'margin:0' }, '外部会话映射'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: renderPlatform }, '刷新')),
+      table))
   }
-  wrap.append(h('div', { class: 'card' },
-    h('div', { class: 'wb-card-head' }, h('div', { class: 'card-title' }, '会话映射'),
-      h('button', { class: 'btn btn-ghost btn-sm', onclick: () => go('platform') }, '刷新')),
-    table))
 }

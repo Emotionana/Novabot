@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -20,9 +21,10 @@ log = logging.getLogger(__name__)
 
 
 class Cortex:
-    def __init__(self, db: Database, settings=None):
+    def __init__(self, db: Database, settings=None, vectors=None):
         self.db = db
         self.settings = settings
+        self.vectors = vectors
 
     # ==================================================================
     # 事实
@@ -115,6 +117,9 @@ class Cortex:
                     "UPDATE facts SET confidence = confidence * 0.6 WHERE id = ?", [old.id]
                 )
 
+        if self.vectors is not None:
+            with contextlib.suppress(Exception):
+                self.vectors.index("fact", str(fact_id), fact.account_id, fact.text)
         return fact_id, result
 
     def _compare(self, old: Fact, new: Fact) -> str:
@@ -249,7 +254,7 @@ class Cortex:
         sender_qq: str | None = None,
         source_eps: list[int] | None = None,
     ) -> int:
-        return self.db.insert(
+        gist_id = self.db.insert(
             """
             INSERT INTO gists
               (account_id, level, chat_id, sender_qq, period_from, period_to, text, source_eps, created_at, gone)
@@ -260,6 +265,10 @@ class Cortex:
                 text, json.dumps(source_eps or []), time.time(),
             ],
         )
+        if self.vectors is not None and text:
+            with contextlib.suppress(Exception):
+                self.vectors.index("gist", str(gist_id), account_id, text)
+        return gist_id
 
     def gists_of(
         self,
@@ -363,15 +372,9 @@ class Cortex:
         hit_score = math.log1p(fact.hits) / math.log1p(100)
 
         # 情绪加成拆两项
-        emo_consistent = 0.0
-        emo_arousal = 0.0
-        if valence is not None:
-            if mood == "bad" and valence < -0.3 or mood == "good" and valence > 0.3:
-                emo_consistent = 1.0
-            if emo_consistent:
-                emo_arousal = (arousal or 0) * 0.5
-
-        emo_score = 0.7 * emo_consistent + 0.3 * emo_arousal
+        # 情绪分：把当前对象的 valence/arousal 与事实来源情绪做相似度，
+        # 让情绪真正影响“哪条事实更该被召回”，而不是只给全库同一份加成。
+        emo_score = self._emotion_score(fact, valence, arousal)
 
         return (
             0.35 * time_score
@@ -381,6 +384,28 @@ class Cortex:
             + 0.20 * 0  # 语义相似度，没算向量时为 0
         )
 
+    def _emotion_score(self, fact: Fact, valence: float | None, arousal: float | None) -> float:
+        if valence is None:
+            return 0.5
+        source = getattr(fact, "source_ep", None)
+        if not source:
+            return 0.5
+        row = self.db.query_one(
+            "SELECT valence, arousal FROM emotions WHERE episode_id = ? LIMIT 1",
+            [source],
+        )
+        if row is None:
+            return 0.5
+        try:
+            fv = float(row["valence"] if row["valence"] is not None else 0.0)
+            fa = float(row["arousal"] if row["arousal"] is not None else 0.3)
+            av = float(arousal if arousal is not None else 0.3)
+        except (TypeError, ValueError):
+            return 0.5
+        sim_v = 1.0 - min(1.0, abs(float(valence) - fv) / 2.0)
+        sim_a = 1.0 - min(1.0, abs(av - fa))
+        return max(0.0, min(1.0, 0.7 * sim_v + 0.3 * sim_a))
+
     def recall(
         self,
         subject_id: str,
@@ -388,6 +413,8 @@ class Cortex:
         *,
         limit: int = 6,
         mood: str | None = None,
+        valence: float | None = None,
+        arousal: float | None = None,
         min_confidence: float = 0.6,
     ) -> list[Fact]:
         """取这个人最该带的几条事实。"""
@@ -396,7 +423,9 @@ class Cortex:
             min_confidence=min_confidence,
         )
         now = time.time()
-        scored = [(self.score(f, now, mood=mood), f) for f in facts]
+        scored = [(
+            self.score(f, now, mood=mood, valence=valence, arousal=arousal), f,
+        ) for f in facts]
         scored.sort(key=lambda x: -x[0])
         out = [f for _, f in scored[:limit]]
         for f in out:
@@ -413,6 +442,8 @@ class Cortex:
         chat_id: str,
         episodes: list[Episode],
         result: dict,
+        *,
+        profiles=None,
     ) -> dict[str, int]:
         """把模型蒸馏出来的东西落库。
 
@@ -424,7 +455,10 @@ class Cortex:
           "profile_updates": {...}
         }
         """
-        stats = {"facts": 0, "duplicate": 0, "superseded": 0, "conflict": 0, "gists": 0}
+        stats = {
+            "facts": 0, "duplicate": 0, "superseded": 0, "conflict": 0,
+            "gists": 0, "interests": 0,
+        }
 
         for f in result.get("facts", []):
             try:
@@ -450,6 +484,25 @@ class Cortex:
                     stats[how] += 1
             except Exception as e:
                 log.warning("写事实失败：%s | %s", f, e)
+
+        if profiles is not None:
+            for item in result.get("interests", []):
+                try:
+                    subject = str(item.get("subject") or "").strip()
+                    topic = str(item.get("topic") or "").strip()
+                    if not subject or not topic:
+                        continue
+                    kind = "dislike" if str(item.get("kind") or "").lower() == "dislike" else "like"
+                    confidence = float(item.get("confidence", 0.6))
+                    source_ep = _support_ep(item, episodes)
+                    profiles.add_interest(
+                        subject, account_id, topic[:40], kind=kind,
+                        weight=max(0.3, min(0.9, confidence)),
+                        evidence=source_ep,
+                    )
+                    stats["interests"] += 1
+                except Exception as e:  # noqa: BLE001
+                    log.warning("写兴趣失败：%s | %s", item, e)
 
         if result.get("gist"):
             from_time = episodes[0].event_at if episodes else time.time()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import json
 import os
 import socket
 import subprocess
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -24,7 +26,10 @@ ICON = ROOT / "assets" / "novabot.ico"
 BACKEND_PY = ROOT / ".venv" / "Scripts" / "pythonw.exe"
 
 
-import webview  # noqa: E402
+try:
+    import webview  # noqa: E402
+except ImportError:
+    webview = None  # type: ignore[assignment]
 
 from scripts._procutil import kill_tree  # noqa: E402
 
@@ -74,18 +79,186 @@ def _next_free_port(start: int) -> int:
     return 0
 
 
-def _already_running(port: int) -> bool:
+def _norm_path(p: str) -> str:
+    try:
+        return os.path.normcase(str(Path(p).resolve()))
+    except Exception:  # noqa: BLE001
+        return os.path.normcase(str(p or "").strip())
+
+
+def _health_info(port: int) -> dict | None:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1) as r:
-            return r.status == 200
+            if r.status != 200:
+                return None
+            data = json.loads(r.read().decode("utf-8"))
+            return data if isinstance(data, dict) else {"ok": True}
     except Exception:  # noqa: BLE001
+        return None
+
+
+def _same_instance_running(port: int) -> bool:
+    """只有确认端口上运行的是同一个 Novabot 目录才复用，绝不串连到别的版本/目录。"""
+    info = _health_info(port)
+    if not info:
         return False
+    remote_root = str(info.get("root") or "").strip()
+    if not remote_root:
+        return False
+    return _norm_path(remote_root) == _norm_path(str(ROOT))
+
+
+def _already_running(port: int) -> bool:
+    return _same_instance_running(port)
+
+
+class _JobObject:
+    """Windows 内核级作业对象：仅绑定 Novabot 自身的后端子进程树。
+
+    外部独立运行的 DSH、Antigravity IDE 等不在该 Job 内，绝不会受影响；
+    开启 BREAKAWAY_OK 允许外部连接插件脱离作业独立运行。
+    """
+
+    def __init__(self) -> None:
+        self.handle = None
+        if os.name != "nt":
+            return
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.CreateJobObjectW.restype = ctypes.c_void_p
+            h = k32.CreateJobObjectW(None, None)
+            if not h:
+                return
+
+            class BasicLimit(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32),
+                ]
+
+            class IoCounters(ctypes.Structure):
+                _fields_ = [("data", ctypes.c_uint64 * 6)]
+
+            class ExtendedLimit(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", BasicLimit),
+                    ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            info = ExtendedLimit()
+            # 0x2000 = KILL_ON_JOB_CLOSE, 0x0800 = BREAKAWAY_OK
+            info.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800
+            if k32.SetInformationJobObject(
+                ctypes.c_void_p(h), 9, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                self.handle = h
+            else:
+                k32.CloseHandle(ctypes.c_void_p(h))
+        except Exception:  # noqa: BLE001
+            self.handle = None
+
+    def assign(self, pid: int) -> None:
+        if not self.handle or not pid or os.name != "nt":
+            return
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.OpenProcess.restype = ctypes.c_void_p
+            # PROCESS_SET_QUOTA (0x0100) | PROCESS_TERMINATE (0x0001)
+            ph = k32.OpenProcess(0x0101, False, int(pid))
+            if ph:
+                try:
+                    k32.AssignProcessToJobObject(ctypes.c_void_p(self.handle), ctypes.c_void_p(ph))
+                finally:
+                    k32.CloseHandle(ctypes.c_void_p(ph))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self) -> None:
+        if self.handle and os.name == "nt":
+            h, self.handle = self.handle, None
+            with contextlib.suppress(Exception):
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(h))
+
+
+def _rotate_log(path: Path, max_bytes: int = 10 * 1024 * 1024) -> None:
+    try:
+        if path.is_file() and path.stat().st_size > max_bytes:
+            bak = path.with_suffix(path.suffix + ".1")
+            bak.unlink(missing_ok=True)
+            path.replace(bak)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _find_edge_or_chrome() -> str:
+    """查找系统内置 Edge 或 Chrome，用于 pywebview 不可用时的独立应用窗口兜底。"""
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for c in candidates:
+        if Path(c).is_file():
+            return c
+    return ""
+
+
+def _open_app_window_and_wait(url: str, data_dir: Path) -> bool:
+    """用 Edge/Chrome --app 模式打开独立桌面窗口并等待窗口关闭。"""
+    exe = _find_edge_or_chrome()
+    if not exe:
+        return False
+    profile = data_dir / "app-window"
+    profile.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(
+        [
+            exe,
+            f"--app={url}",
+            f"--user-data-dir={profile}",
+            "--window-size=1280,860",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ],
+        cwd=str(ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with contextlib.suppress(KeyboardInterrupt):
+        proc.wait()
+    return True
+
+
+def _open_fallback_ui(url: str, backend_proc: subprocess.Popen | None, *, smoke: bool) -> int:
+    if smoke:
+        return 1
+    if _open_app_window_and_wait(url, ROOT / "data"):
+        return 0
+    webbrowser.open(url)
+    if backend_proc is not None:
+        with contextlib.suppress(KeyboardInterrupt):
+            backend_proc.wait()
+    return 0
 
 
 class Desktop:
     def __init__(self) -> None:
         self.port = _port()
         self.proc: subprocess.Popen | None = None
+        self.job = _JobObject()
+        self._log_files: list = []
         self.window: webview.Window | None = None
         self.smoke = "--smoke" in sys.argv
         self._stopping = False
@@ -96,8 +269,13 @@ class Desktop:
             return False
         logs = ROOT / "data" / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        out = (logs / "desktop-server.out.log").open("ab")
-        err = (logs / "desktop-server.err.log").open("ab")
+        out_path = logs / "desktop-server.out.log"
+        err_path = logs / "desktop-server.err.log"
+        _rotate_log(out_path)
+        _rotate_log(err_path)
+        out = out_path.open("ab")
+        err = err_path.open("ab")
+        self._log_files = [out, err]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.proc = subprocess.Popen(
             [str(BACKEND_PY if BACKEND_PY.is_file() else sys.executable),
@@ -109,6 +287,7 @@ class Desktop:
             creationflags=flags,
             close_fds=True,
         )
+        self.job.assign(self.proc.pid)
         if not _health(self.port):
             self.stop_server()
             _message("Novabot 后端没有在 40 秒内启动。\n查看 data/logs/desktop-server.err.log。")
@@ -119,17 +298,34 @@ class Desktop:
         if self._stopping:
             return
         self._stopping = True
+        # 1. 先通知后端落盘用量、刷写 SQLite WAL（仅针对本实例端口）
         if self.proc is not None and self.proc.poll() is None:
-            # 先请求正常退出，让 uvicorn 跑完 lifespan；超时才强杀进程树。
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.port}/api/system/prepare_shutdown",
+                    data=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Host": f"127.0.0.1:{self.port}",
+                        "Origin": f"http://127.0.0.1:{self.port}",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=1.5):
+                    pass
+            except Exception:  # noqa: BLE001
+                pass
+            # 2. 直接杀掉 Novabot 后端整棵进程树（不单调 proc.terminate 以免漏掉内部子进程）
             with contextlib.suppress(Exception):
-                self.proc.terminate()
+                kill_tree(self.proc.pid)
             with contextlib.suppress(Exception):
-                self.proc.wait(timeout=3)
-            if self.proc.poll() is None:
-                with contextlib.suppress(Exception):
-                    kill_tree(self.proc.pid)
-                with contextlib.suppress(Exception):
-                    self.proc.wait(timeout=5)
+                self.proc.wait(timeout=4)
+        # 3. 关闭内核 Job 句柄兜底清场，释放日志文件句柄
+        self.job.close()
+        for f in self._log_files:
+            with contextlib.suppress(Exception):
+                f.close()
+        self._log_files.clear()
 
     def on_closing(self) -> bool:
         if self._stopping:
@@ -162,7 +358,8 @@ class Desktop:
                 self.window.destroy()
 
     def run(self) -> int:
-        existing = _already_running(self.port)
+        default_port = self.port
+        existing = _same_instance_running(self.port)
         if not existing and not _port_free(self.port):
             port = _next_free_port(self.port + 1)
             if not port:
@@ -171,9 +368,16 @@ class Desktop:
             self.port = port
         if not existing and not self.start_server():
             return 1
+        url = f"http://127.0.0.1:{self.port}/?desktop=1&v={int(time.time())}"
+        if webview is None:
+            try:
+                return _open_fallback_ui(f"http://127.0.0.1:{self.port}/", self.proc, smoke=self.smoke)
+            finally:
+                self.stop_server()
+        title = "Novabot" if self.port == default_port else f"Novabot ({self.port})"
         self.window = webview.create_window(
-            "Novabot",
-            f"http://127.0.0.1:{self.port}/?desktop=1",
+            title,
+            url,
             width=1280,
             height=860,
             min_size=(900, 600),
@@ -197,7 +401,8 @@ class Desktop:
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
                 import traceback
                 traceback.print_exc(file=f)
-            return 1
+            # 新设备或 Python 3.14+/3.15 下 pywebview/pythonnet 不兼容时，自动启用 Edge 独立应用窗口
+            return _open_fallback_ui(f"http://127.0.0.1:{self.port}/", self.proc, smoke=self.smoke)
         finally:
             self.stop_server()
         return 0

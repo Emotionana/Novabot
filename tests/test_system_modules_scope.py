@@ -15,3 +15,15 @@ def test_modules_use_account_switches(db):
     assert status["proactive"] == "ok"
     assert status["tools"] == "ok"
     assert status["gateway"] in ("ok", "off")
+
+
+def test_bili_row_follows_switch(db):
+    assert {r["id"]: r["status"] for r in collect(db)}["bili"] == "off"
+    Settings(db).set("bili.enabled", True)
+    assert {r["id"]: r["status"] for r in collect(db)}["bili"] == "ok"
+
+
+def test_live_row_follows_switch(db):
+    assert {r["id"]: r["status"] for r in collect(db)}["live"] == "off"
+    Settings(db).set("live.enabled", True)
+    assert {r["id"]: r["status"] for r in collect(db)}["live"] == "ok"

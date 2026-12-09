@@ -55,7 +55,7 @@ async def test_reply_to_bot_counts_as_called(settings, mem):
     llm = ScriptedLLM("嗯", "嗯")
     pipe = Pipeline(settings=settings, memory=mem, llm=llm)
 
-    first = await pipe.handle(group_msg("小助手你好", at=["10002"]))
+    first = await pipe.handle(group_msg("若娜瓦你好", at=["10002"]))
     assert first.replied
     bot_ep = first.bot_episode_id
     assert pipe._last_bot_reply["group:1"] == bot_ep

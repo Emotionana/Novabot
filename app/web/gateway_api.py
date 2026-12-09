@@ -17,6 +17,11 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/gateway", tags=["gateway"])
 
 
+class ResetSessionReq(BaseModel):
+    account_id: str = ""
+    chat_id: str = ""
+
+
 class AddAccountReq(BaseModel):
     id: str
     bot_qq: str = ""
@@ -72,6 +77,24 @@ async def status(request: Request):
         "accounts": _accounts_for_status(request, m),
         "summary": m.summary(),
     }
+
+
+@router.post("/session/reset")
+async def reset_session(req: ResetSessionReq, request: Request):
+    m = _manager(request)
+    accounts = [m.get(req.account_id)] if req.account_id else list(m.accounts.values())
+    results = []
+    for rt in accounts:
+        if rt is None:
+            continue
+        llm = getattr(getattr(rt, "pipeline", None), "llm", None)
+        reset = getattr(llm, "reset_session", None)
+        if not callable(reset):
+            results.append({"account_id": rt.id, "ok": False, "error": "当前模型不是 Agent/DSH"})
+            continue
+        epoch = reset(req.chat_id)
+        results.append({"account_id": rt.id, "ok": True, "epoch": epoch, "chat_id": req.chat_id})
+    return {"ok": bool(results), "results": results}
 
 
 @router.get("/account/{acc_id}")

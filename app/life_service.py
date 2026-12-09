@@ -347,18 +347,22 @@ class LifeService:
             next_activity=next_activity,
         )
 
-    def prompt_context(self, account_id: str, now: float | None = None) -> str:
+    def prompt_context(
+        self, account_id: str, now: float | None = None, *, compact: bool = False,
+    ) -> str:
+        """只报当前动作和下一个节点，不再每轮灌心情/精力。
+
+        compact 用于同一时段内的提醒；完整版用于时段切换或用户明确问生活。
+        """
         life = self.current(account_id, now)
         dt = datetime.fromtimestamp(float(now or time.time()), self._tz())
-        week = "一二三四五六日"[dt.weekday()]
+        if compact:
+            return f"【生活】{dt.strftime('%H:%M')} {life.activity}。"
         nxt = ""
         if life.next_at:
             nxt_dt = datetime.fromtimestamp(life.next_at, self._tz())
-            nxt = f"，下一个节点是 {nxt_dt.strftime('%H:%M')} {life.next_activity}"
-        return (
-            f"【此刻生活】今天是周{week} {dt.strftime('%H:%M')}，你在{life.activity}。"
-            f"精力 {life.energy:.1f}，心情{life.mood}{nxt}。"
-        )
+            nxt = f"，{nxt_dt.strftime('%H:%M')} {life.next_activity}"
+        return f"【生活·状态变化】{dt.strftime('%H:%M')} {life.activity}{nxt}。"
 
     def status(self, account_id: str, now: float | None = None) -> dict:
         now = float(now or time.time())

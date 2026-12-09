@@ -8,18 +8,18 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Novabot</title>
-<link rel="icon" type="image/png" href="/static/novabot-icon.png?v=20261109-47">
-<link rel="apple-touch-icon" href="/static/novabot-icon.png?v=20261109-47">
-<link rel="stylesheet" href="/static/app.css?v=20261109-47">
+<link rel="icon" type="image/png" href="/static/novabot-icon.png?v=20261207-02">
+<link rel="apple-touch-icon" href="/static/novabot-icon.png?v=20261207-02">
+<link rel="stylesheet" href="/static/app.css?v=20261207-02">
 </head>
 <body>
 
 <aside class="sidebar">
   <div class="brand">
-    <div class="brand-mark"><img src="/static/novabot-icon.png?v=20261109-47" alt="Novabot"></div>
+    <div class="brand-mark"><img src="/static/novabot-icon.png?v=20261207-02" alt="Novabot"></div>
     <div class="brand-text">
       <div class="brand-name">Novabot</div>
-      <div class="brand-sub">记忆 · 人格 · 对话</div>
+      <div class="brand-sub">记忆 · 人格 · 多模型</div>
     </div>
   </div>
   <nav class="nav" id="nav"></nav>
@@ -29,21 +29,29 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
   </div>
 </aside>
 
-<div class="topbar" id="topbar">
-  <div class="account-switch" id="account-switch"></div>
-  <div class="topbar-right">
-    <button class="btn btn-ghost btn-sm" id="safety-pill" onclick="go('settings')">运行状态</button>
-        <button class="btn btn-ghost btn-sm" onclick="openAccountsModal()">账号</button>
-    <button class="btn btn-ghost btn-sm" onclick="openAccountModal()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-           stroke-linecap="round" style="width:13px;height:13px">
-        <path d="M12 5v14M5 12h14"/>
-      </svg>
-      加账号
-    </button>
-    <button class="btn btn-ghost btn-sm" onclick="shutdownNovabot()">关闭</button>
+<header class="topbar" id="topbar">
+  <div class="topbar-left">
+    <div class="account-switch" id="account-switch"></div>
+    <div class="scope-bar" id="scope-bar"></div>
   </div>
-</div>
+  <div class="topbar-right">
+    <button class="btn btn-ghost btn-sm cmdk-trigger" onclick="openCommandPalette()" title="快速搜索页面或任意参数 (Ctrl+K)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="width:13px;height:13px">
+        <circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>
+      </svg>
+      <span>快搜</span>
+      <kbd>Ctrl K</kbd>
+    </button>
+    <button class="btn btn-ghost btn-sm" id="sim-btn" onclick="openSimulatorDrawer()" title="模拟权限能力包、三场景路由与干跑试聊">试聊模拟</button>
+    <button class="btn btn-ghost btn-sm approval-trigger" id="approval-btn" onclick="openApprovalsDrawer()" title="待审批请求、Staging 回滚与 Novabot 自动审批">
+      <span>审批</span>
+      <span class="approval-badge" id="approval-count" hidden></span>
+    </button>
+    <button class="btn btn-ghost btn-sm" onclick="openHelpModal('install')" title="打开帮助窗口：新设备安装索引、全模块指引与 AI 一键自动安装 (F1)">帮助</button>
+    <button class="btn btn-ghost btn-sm" onclick="openAccountsModal()" title="管理、新增或排序 Bot 账号">账号</button>
+    <button class="btn btn-ghost btn-sm btn-danger-hover" onclick="shutdownNovabot()" title="安全关闭 Novabot 自身进程">关闭</button>
+  </div>
+</header>
 
 <main class="main" id="main">
   <div class="main-inner">
@@ -56,9 +64,13 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
 
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.core.js?v=20261109-47"></script>
-<script src="/static/app.pages.js?v=20261109-47"></script>
-<script src="/static/app.chat.js?v=20261109-47"></script>
-<script src="/static/app.main.js?v=20261109-47"></script>
+<script src="/static/app.core.js?v=20261208-02"></script>
+<script src="/static/app.pages.js?v=20261208-02"></script>
+<script src="/static/app.collab.js?v=20261208-02"></script>
+<script src="/static/app.bili.js?v=20261208-02"></script>
+<script src="/static/app.live.js?v=20261208-02"></script>
+<script src="/static/app.chat.js?v=20261208-02"></script>
+<script src="/static/app.help.js?v=20261209-01"></script>
+<script src="/static/app.main.js?v=20261208-02"></script>
 </body>
 </html>

@@ -20,16 +20,16 @@ def _msg(account, text, chat="private:1", sender="10001"):
 
 def test_settings_are_per_account(db, settings):
     a = Settings(db, account_id="acc-a")
-    a.set("reply.wake_words", ["A"])
+    a.set("reply.blacklist_words", ["A"])
     other = Settings(db, account_id="acc-b")
-    assert a.get("reply.wake_words") == ["A"]
-    assert other.get("reply.wake_words") != ["A"]
+    assert a.get("reply.blacklist_words") == ["A"]
+    assert other.get("reply.blacklist_words") != ["A"]
 
 
 def test_memory_does_not_cross_accounts(db):
     mem = MemorySystem(db)
-    mem.remember(_msg("acc-a", "SECRET-A 小助手的记忆"))
-    mem.remember(_msg("acc-b", "SECRET-B 助手乙的记忆"))
+    mem.remember(_msg("acc-a", "SECRET-A 若娜瓦的记忆"))
+    mem.remember(_msg("acc-b", "SECRET-B 哥伦比娅的记忆"))
     ctx_b = mem.build_context(chat_id="private:1", sender_qq="10001", text="SECRET-A", account_id="acc-b")
     assert "SECRET-A" not in ctx_b
     assert "SECRET-B" not in ctx_b or "SECRET-A" not in ctx_b

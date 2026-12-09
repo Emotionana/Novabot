@@ -67,7 +67,7 @@ async def make_request(req: RequestIn, request: Request):
     r = svc.request(req.name, chat_id=chat_id, account_id=account, sender=req.sender)
     if not r.get("ok"):
         return r
-    if not svc._get("files.require_approval", True):
+    if not r.get("requires_approval"):
         gw = getattr(request.app.state, "gateway", None)
         try:
             if gw is not None:
@@ -103,8 +103,18 @@ def reject(req_id: str, request: Request, account_id: str = ""):
 @router.get("/download")
 def download(request: Request, box: str = "outbox", name: str = "", account_id: str = ""):
     svc = _svc(request, account_id)
-    root = svc.inbox if box == "inbox" else svc.outbox
-    p = (root / Path(name).name).resolve()
-    if root.resolve() not in p.parents or not p.is_file():
+    root = (svc.inbox if box == "inbox" else svc.outbox).resolve()
+    safe = Path(name).name
+    if not safe:
         return {"ok": False, "error": "文件不存在"}
+    p = (root / safe).resolve()
+    if root not in p.parents or not p.is_file():
+        p = None
+        if box == "inbox":
+            for cand in sorted(root.rglob("*"), key=lambda x: x.stat().st_mtime if x.is_file() else 0, reverse=True):
+                if cand.is_file() and cand.name == safe and root in cand.resolve().parents:
+                    p = cand.resolve()
+                    break
+        if p is None:
+            return {"ok": False, "error": "文件不存在"}
     return FileResponse(str(p), filename=p.name)

@@ -82,23 +82,56 @@ def collect(db, account_id: str = "") -> list[dict]:
         cfg, engines = None, []
     agent_on = on("llm.agent_enabled", False)
     agent_endpoint = ""
+    agent_type = "dsh"
+    agy_model = ""
     with contextlib.suppress(Exception):
         agent_endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
-    if agent_on and agent_endpoint:
-        llm_name = f"DSH Agent · {agent_endpoint.split('//')[-1]}"
+        agent_type = str(settings.get("llm.agent_type") or "dsh").strip().lower()
+        agy_model = str(settings.get("llm.antigravity_model") or "").strip()
+    if agent_on and agent_type == "antigravity":
+        llm_name = f"Antigravity · {agy_model or 'CLI'}"
+    elif agent_on and agent_endpoint:
+        llm_name = f"{agent_type.upper()} Agent · {agent_endpoint.split('//')[-1]}"
     elif agent_on:
-        llm_name = "DSH Agent · 未填地址"
+        llm_name = f"{agent_type.upper()} Agent · 未填地址"
     else:
         llm_name = (getattr(getattr(cfg, "llm", None), "default", "") or "")
     add("llm", "模型", "ok" if llm_name else "off", llm_name or "未配置 llm.default")
-    add("tokens", "用量统计", "ok" if db.table_exists("token_usage") else "off",
-        f"{counts.get('token_usage', 0)} 条" if db.table_exists("token_usage") else "还没有用量记录")
+
+    token_calls = 0
+    token_total = 0
+    with contextlib.suppress(Exception):
+        from .core.tokens import get_meter
+
+        t = get_meter().today()
+        token_calls = int(t.get("calls") or 0)
+        token_total = int(t.get("total") or 0)
+    if token_calls == 0:
+        with contextlib.suppress(Exception):
+            import json as _json
+            import time as _time
+
+            row = db.query_one("SELECT v FROM meta WHERE k = 'tokens.today'")
+            if row and row["v"]:
+                snap = _json.loads(row["v"])
+                if snap.get("day") == _time.strftime("%Y-%m-%d"):
+                    token_calls = int(snap.get("calls") or 0)
+                    token_total = int(snap.get("total") or 0)
+    add("tokens", "用量统计", "ok" if token_calls > 0 else "off",
+        f"今日 {token_calls} 次 / {token_total} tokens" if token_calls > 0 else "今日暂无用量记录")
 
     # --- 语音 ---
-    if engines and on("voice.enabled", False):
-        add("voice", "语音", "ok", ", ".join(engines))
-    elif engines:
-        add("voice", "语音", "off", f"引擎 {len(engines)} 个，开关关着")
+    voice_engines = list(engines)
+    with contextlib.suppress(Exception):
+        from .voice_engines import list_engines as _list_voice_engines
+
+        for ve in _list_voice_engines(db):
+            if ve.get("enabled") and ve.get("id") and ve["id"] not in voice_engines:
+                voice_engines.append(str(ve["id"]))
+    if voice_engines and on("voice.enabled", False):
+        add("voice", "语音", "ok", ", ".join(voice_engines))
+    elif voice_engines:
+        add("voice", "语音", "off", f"引擎 {len(voice_engines)} 个，开关关着")
     else:
         add("voice", "语音", "off", "没有配引擎")
 
@@ -113,7 +146,7 @@ def collect(db, account_id: str = "") -> list[dict]:
     # --- 主动 ---
     active = on("proactive.enabled", False)
     add("proactive", "主动私聊", "ok" if active else "off",
-        f"{counts.get('voice_refs', 0)} 参考音 / {counts.get('proactive_log', 0)} 条记录"
+        f"{counts.get('proactive_state', 0)} 联系人 / {counts.get('proactive_log', 0)} 条记录"
         if active else "默认关")
 
     # --- 蒸馏 ---
@@ -137,6 +170,23 @@ def collect(db, account_id: str = "") -> list[dict]:
     else:
         add("tools", "工具调用", "off", "tools.enabled 关着（省 token）")
 
+    # --- B 站 ---
+    if on("bili.enabled", False):
+        add("bili", "B 站模块", "ok",
+            f"{counts.get('bili_action', 0)} 次动作 / "
+            f"{counts.get('bili_comment', 0)} 条评论")
+    else:
+        add("bili", "B 站模块", "off", "默认关")
+
+    # --- B 站直播 ---
+    if on("live.enabled", False):
+        add("live", "B 站直播", "ok",
+            f"{counts.get('live_session', 0)} 场 / "
+            f"{counts.get('live_danmaku', 0)} 条弹幕 / "
+            f"{counts.get('live_reply', 0)} 条回复")
+    else:
+        add("live", "B 站直播", "off", "默认关")
+
     # --- 语音识别 / 向量 ---
     asr_api = False
     asr_local = False
@@ -151,7 +201,23 @@ def collect(db, account_id: str = "") -> list[dict]:
     else:
         add("asr", "语音识别", "off", "未配置识别模型")
     if on("memory.vector_enabled", False):
-        add("vector", "向量检索", "warn", "开关开着，但引擎还没接")
+        provider = str(settings.get("memory.embedding_provider") or "off")
+        model = str(settings.get("memory.embedding_model") or "")
+        jobs = 0
+        with contextlib.suppress(Exception):
+            jobs = int(db.scalar("SELECT COUNT(*) FROM embedding_jobs", default=0) or 0)
+        if provider == "off":
+            detail = f"本地哈希 / {counts.get('vectors', 0)} 条"
+        else:
+            try:
+                vecs = int(db.scalar(
+                    "SELECT COUNT(*) FROM vectors WHERE model=?",
+                    [f"{provider}:{model}"], default=0,
+                ) or 0)
+            except Exception:  # noqa: BLE001
+                vecs = 0
+            detail = f"{model or provider} / {vecs} 条 / 待补 {jobs}"
+        add("vector", "向量检索", "ok", detail)
     else:
         add("vector", "向量检索", "off", "未启用")
 

@@ -40,8 +40,12 @@ def test_life_plan_is_stored_once(db, settings):
 def test_life_prompt_and_status(db, settings):
     life = LifeService(db, settings)
     text = life.prompt_context("acc", at(20))
-    assert "此刻生活" in text
-    assert "精力" in text
+    assert "状态变化" in text
+    assert "生活" in text
+    assert "精力" not in text
+    compact = life.prompt_context("acc", at(20), compact=True)
+    assert compact.startswith("【生活】")
+    assert "困" not in compact and "精力" not in compact
 
     status = life.status("acc", at(20))
     assert status["ok"] is True

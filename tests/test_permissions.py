@@ -110,3 +110,60 @@ def test_default_tier_can_only_search(db, settings):
                 "profile", "whitelist", "group_admin", "invite_group",
                 "recommend_contact", "sticker_send", "sticker_collect", "sticker_manage"):
         assert default[cap] is False, cap
+
+
+def test_permission_service_hot_reloads_from_disk(db, settings):
+    """一个实例改写权限落盘后，运行中的另一个 PermissionService 实例必须立刻生效。"""
+    svc_running = PermissionService(db, settings)
+    assert svc_running.profile_for(_msg("group:1", sender="20002"), "10001")["id"] == "tier1"
+
+    svc_api = PermissionService(db, settings)
+    svc_api.set_admin("20002", True)
+
+    assert svc_running.is_admin("20002") is True
+    assert svc_running.profile_for(_msg("group:1", sender="20002"), "10001")["id"] == "admin"
+
+
+def test_collab_hook_blocks_mcp_cross_chat_and_subagent_and_workflow_bypasses():
+    from app.collab_hook import evaluate_hook
+
+    group_policy = {
+        "allow_read": False,
+        "allow_write": False,
+        "allow_delete": False,
+        "allow_web": False,
+        "allow_shell": False,
+        "chat_id": "group:999",
+        "account_id": "acc-a",
+        "is_owner_private": False,
+        "privacy_enabled": True,
+    }
+
+    # 1. MCP 跨会话读主人私聊（直接调用 & call_mcp_tool 包裹）都必须拦截
+    assert evaluate_hook(
+        {"toolCall": {"name": "novabot_recall", "args": {"session_id": "private:10001", "sender": "10001"}}},
+        group_policy,
+    )["decision"] == "deny"
+    assert evaluate_hook(
+        {"toolCall": {"name": "call_mcp_tool", "args": {
+            "ServerName": "novabot_novabot", "ToolName": "novabot_recall",
+            "Arguments": {"session_id": "private:10001", "sender": "10001"},
+        }}},
+        group_policy,
+    )["decision"] == "deny"
+    # 同会话 + 同账号允许
+    assert evaluate_hook(
+        {"toolCall": {"name": "novabot_recall", "args": {"session_id": "group:999", "account_id": "acc-a", "sender": "20002"}}},
+        group_policy,
+    )["decision"] == "allow"
+    # 跨账号拦截
+    assert evaluate_hook(
+        {"toolCall": {"name": "novabot_people", "args": {"account_id": "acc-b"}}},
+        group_policy,
+    )["decision"] == "deny"
+    # 2. allow_web=False 时拦截 novabot_web_search / novabot_send_resource / browser 子代理
+    assert evaluate_hook({"toolCall": {"name": "novabot_web_search", "args": {"query": "x"}}}, group_policy)["decision"] == "deny"
+    assert evaluate_hook({"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "browser"}}}, group_policy)["decision"] == "deny"
+    # 3. allow_shell=False 时拦截 run_workflow 和普通 subagent
+    assert evaluate_hook({"toolCall": {"name": "run_workflow", "args": {"Script": "print(1)"}}}, group_policy)["decision"] == "deny"
+    assert evaluate_hook({"toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self"}}}, group_policy)["decision"] == "deny"

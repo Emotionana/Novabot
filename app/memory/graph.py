@@ -189,7 +189,18 @@ class Graph:
 
     def vector_link(self, account_id: str, kind: str, ref_a: str, ref_b: str, sim: float) -> None:
         """向量建边：两条记忆相似。"""
-        if sim < 0.85:
+        threshold = 0.85
+        if self.settings is not None:
+            try:
+                from ..settings import Settings
+
+                st = Settings(self.db, account_id=account_id) if account_id else self.settings
+                v = st.get("memory.vector_sim_threshold")
+                if v is not None:
+                    threshold = float(v)
+            except Exception:  # noqa: BLE001
+                pass
+        if sim < threshold:
             return
         self.link(
             account_id, ref_a, ref_b, "similar_to",

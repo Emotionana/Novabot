@@ -1,4 +1,4 @@
-﻿"""账号管理。
+"""账号管理。
 
 界面上能加号、删号、改配置。
 配置存在数据库的 accounts 表里，重启也在。
@@ -44,6 +44,7 @@ class AccountIn(BaseModel):
     url: str = ""
     listen: str = ""
     token: str = ""
+    clear_token: bool = False
     # 开关
     enabled: bool = True
     auto_start: bool = True
@@ -153,8 +154,13 @@ class AccountStore:
         for key, col in field_map.items():
             if key not in data or data[key] is None:
                 continue
-            if key == "token" and data[key] in ("", TOKEN_MASK):
-                continue  # 界面显示的是打码值，别覆盖真 token
+            if key == "token":
+                if data.get("clear_token"):
+                    sets.append("token = ?")
+                    params.append("")
+                    continue
+                if data[key] in ("", TOKEN_MASK):
+                    continue  # 界面显示的是打码值，别覆盖真 token
             sets.append(f"{col} = ?")
             params.append(data[key])
 

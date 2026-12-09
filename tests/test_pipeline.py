@@ -70,7 +70,6 @@ async def run() -> int:
     s = Settings(db)
     s.set("security.owner_qq", "10001")
     s.set("gateway.bot_qq", "10002")
-    s.set("reply.wake_words", ["小助手"])
     s.set("reply.max_per_min", 0)      # 关掉限流，专心测流程
     s.set("reply.cooldown_sec", 0)
 
@@ -103,7 +102,7 @@ async def run() -> int:
 
     print()
     print("=== 群里被叫 → 回")
-    r = await pipe.handle(mk("小助手你在吗"))
+    r = await pipe.handle(mk("若娜瓦你在吗", at=["10002"]))
     print(f"  回了吗：{r.replied}  原因：{r.decision.reason}")
     assert r.replied
 
@@ -124,7 +123,7 @@ async def run() -> int:
     print()
     print("=== 屏蔽词")
     s.set("reply.blacklist_words", ["广告"])
-    r = await pipe.handle(mk("发个广告 小助手"))
+    r = await pipe.handle(mk("发个广告 若娜瓦"))
     print(f"  回了吗：{r.replied}  原因：{r.decision.reason}")
     assert not r.replied
 
@@ -133,7 +132,7 @@ async def run() -> int:
     s.set("output.split_chars", 20)   # 调低阈值方便测
     llm.answer = "第一句话写得长一点凑字数。第二句话也要长一些才行。第三句话继续凑够六十个字。第四句话再补一点点。"
     r = await pipe.handle(
-        mk("小助手说点什么", chat_type=ChatType.PRIVATE, chat_id="private:222", sender="222")
+        mk("若娜瓦说点什么", chat_type=ChatType.PRIVATE, chat_id="private:222", sender="222")
     )
     print(f"  拆成 {len(r.messages)} 条：")
     for m in r.messages:
@@ -144,7 +143,7 @@ async def run() -> int:
     print("=== Markdown 清理")
     llm.answer = "**加粗** 和 # 标题"
     r = await pipe.handle(
-        mk("小助手", chat_type=ChatType.PRIVATE, chat_id="private:333", sender="333")
+        mk("若娜瓦", chat_type=ChatType.PRIVATE, chat_id="private:333", sender="333")
     )
     print(f"  清理后：{r.text!r} → {r.messages[0].text!r}")
     assert "**" not in r.messages[0].text
@@ -157,7 +156,7 @@ async def run() -> int:
 
     pipe2 = Pipeline(settings=s, memory=mem, llm=FailLLM(), owner_qq="10001")
     r = await pipe2.handle(
-        mk("小助手", chat_type=ChatType.PRIVATE, chat_id="private:444", sender="444")
+        mk("若娜瓦", chat_type=ChatType.PRIVATE, chat_id="private:444", sender="444")
     )
     print(f"  回了吗：{r.replied}  错误：{r.error}")
     assert not r.replied and r.error
@@ -166,7 +165,7 @@ async def run() -> int:
     print("=== 没配模型")
     pipe3 = Pipeline(settings=s, memory=mem, llm=None, owner_qq="10001")
     r = await pipe3.handle(
-        mk("小助手", chat_type=ChatType.PRIVATE, chat_id="private:555", sender="555")
+        mk("若娜瓦", chat_type=ChatType.PRIVATE, chat_id="private:555", sender="555")
     )
     print(f"  回了吗：{r.replied}  错误：{r.error}")
     assert not r.replied
@@ -187,7 +186,7 @@ async def run() -> int:
     # 记一条我发过的消息 id
     my_ep = mem.remember(
         InboundMessage(account_id="default", chat_id="group:9", chat_type=ChatType.GROUP,
-                       group_id="9", sender_qq="self", sender_nick="小助手", text="我说的")
+                       group_id="9", sender_qq="self", sender_nick="若娜瓦", text="我说的")
     )
     pipe.note_bot_reply("group:9", my_ep)
 

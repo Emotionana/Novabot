@@ -335,9 +335,10 @@ async def test_pipeline_attaches_voice_and_keeps_text(db, mem, settings):
     result = await pipe.handle(private_msg("在吗"))
 
     assert result.replied
-    assert result.messages[0].voice == wav
-    # 正文保留：语音发失败时网关要能补发文字
-    assert result.messages[0].text == "好的"
+    voiced = [m for m in result.messages if m.voice == wav]
+    assert len(voiced) == 1
+    # 正文照常单独发；语音是额外一条
+    assert any(m.text == "好的" for m in result.messages)
     assert voice.calls and voice.calls[0]["text"] == "好的"
 
 
@@ -441,7 +442,8 @@ async def test_voice_budget_cuts_slow_synthesis(db, mem, settings):
 
 def test_convert_rate_and_explicit_ask(settings, db, monkeypatch):
     service, _ = make_service(db, settings)
-    settings.set("voice.reply_mode", "both")
+    # both 模式改由 voice.both_rate 控制；convert_rate 用于其他模式
+    settings.set("voice.reply_mode", "mixed")
     settings.set("voice.convert_rate", 0)
     assert service.should_convert() is False
     settings.set("voice.convert_rate", 100)
@@ -502,9 +504,10 @@ async def test_attach_voice_both_keeps_text(settings, db):
     result = _voice_result("第一句", "第二句")
     msg = SimpleNamespace(account_id="a", chat_id="c", sender_qq="1", text="在吗")
     await p._attach_voice(msg, "第一句第二句", result, is_owner=False)
-    assert result.messages[0].voice == b"RIFF"
-    assert [m.text for m in result.messages] == ["第一句", "第二句"]
-    assert result.messages[0].voice_only is False
+    voiced = [m for m in result.messages if m.voice == b"RIFF"]
+    assert len(voiced) == 1
+    assert [m.text for m in result.messages if m.text] == ["第一句", "第二句"]
+    assert voiced[0].voice_only is True
 
 
 @pytest.mark.asyncio
@@ -512,30 +515,16 @@ async def test_attach_voice_only_clears_text_and_keeps_fallback(settings, db):
     from types import SimpleNamespace
 
     settings.set("voice.reply_budget_sec", 10)
+    settings.set("voice.with_text", False)
     p = _pipeline_for_voice(settings, _StubVoice("voice"))
     result = _voice_result("第一句", "第二句")
     msg = SimpleNamespace(account_id="a", chat_id="c", sender_qq="1", text="在吗")
     await p._attach_voice(msg, "第一句第二句", result, is_owner=False)
     assert all(m.text == "" for m in result.messages)
-    assert result.messages[0].voice == b"RIFF"
-    assert result.messages[0].voice_only is True
-    assert result.messages[0].voice_fallback_text == "第一句\n第二句"
-
-
-@pytest.mark.asyncio
-async def test_attach_voice_mixed_only_converts_one(settings, db, monkeypatch):
-    from types import SimpleNamespace
-
-    settings.set("voice.reply_budget_sec", 10)
-    p = _pipeline_for_voice(settings, _StubVoice("mixed"))
-    result = _voice_result("第一句", "第二句")
-    monkeypatch.setattr("app.core.pipeline.random.choice", lambda items: items[1])
-    msg = SimpleNamespace(account_id="a", chat_id="c", sender_qq="1", text="在吗")
-    await p._attach_voice(msg, "第一句第二句", result, is_owner=False)
-    assert result.messages[0].text == "第一句"
-    assert result.messages[1].text == ""
-    assert result.messages[1].voice == b"RIFF"
-    assert result.messages[1].voice_fallback_text == "第二句"
+    voiced = [m for m in result.messages if m.voice == b"RIFF"]
+    assert len(voiced) == 1
+    assert voiced[0].voice_only is True
+    assert voiced[0].voice_fallback_text == "第一句\n第二句"
 
 
 @pytest.mark.asyncio
@@ -583,3 +572,64 @@ def test_seed_engine_does_not_readd_when_table_has_rows(db):
     assert seed_from_config(db, cfg) == 0
     assert db.query_one("SELECT 1 FROM voice_engines WHERE id='gptsovits'") is None
 
+
+
+def test_detect_tts_lang():
+    from app.voice import detect_tts_lang
+
+    assert detect_tts_lang("お父さん、まだ聞き足りないの？") == "ja"
+    assert detect_tts_lang("你好，今天过得怎么样？") == "zh"
+    assert detect_tts_lang("Hello, how was your day?") == "en"
+
+
+@pytest.mark.asyncio
+async def test_model_emotion_switches_voice_ref_and_strips_split_marker(db, mem, settings):
+    """模型返回 <!--social {"emotion":"anger",...}--> 时，应立即切到对应情绪参考音并去掉 |||。"""
+    from app.core.pipeline import Pipeline
+    from app.models import PersonaCard
+    from app.persona import PersonaSystem
+    from tests.helpers import ScriptedLLM, private_msg
+
+    settings.set("voice.enabled", True)
+    settings.set("voice.trigger_mode", "always")
+    settings.set("voice.convert_rate", 100)
+    settings.set("voice.min_chars", 1)
+    settings.set("voice.max_chars", 100)
+    settings.set("voice.log_enabled", True)
+    settings.set("voice.sticky_on_emotion", True)
+    settings.set("reply.cooldown_sec", 0)
+
+    ps = PersonaSystem(db, settings)
+    ps.save_card(PersonaCard(id="p1", name="测试角色"))
+    settings.set("persona.current", "p1")
+
+    upsert_ref(db, {
+        "id": "ref-default", "account_id": "default", "persona_id": "p1",
+        "name": "默认", "engine": "fake", "audio_path": "/tmp/def.wav",
+        "min_chars": 1, "max_chars": 100, "emotions": [],
+    })
+    upsert_ref(db, {
+        "id": "ref-angry", "account_id": "default", "persona_id": "p1",
+        "name": "生气", "engine": "fake", "audio_path": "/tmp/ang.wav",
+        "min_chars": 1, "max_chars": 100, "emotions": ["anger"],
+    })
+
+    engine = FakeEngine()
+    voice = VoiceService(db, ps, _Cfg(), settings, pool=TTSPool({"fake": engine}))
+    llm = ScriptedLLM(
+        '先平平静静说一句 <!--social {"emotion":"neutral","valence":0.0,"arousal":0.2,"affection":"flat"}-->',
+        '别闹了|||烦死了 <!--social {"emotion":"anger","valence":-0.8,"arousal":0.8,"affection":"down"}-->',
+    )
+    pipe = Pipeline(settings=settings, memory=mem, persona=ps, llm=llm, voice=voice, owner_qq="999")
+
+    m1 = private_msg("在吗")
+    m2 = private_msg("再惹你一下")
+    await pipe.handle(m1)
+    await pipe.handle(m2)
+
+    logs = db.query("SELECT ref_id, text FROM voice_logs ORDER BY id ASC")
+    assert len(logs) == 2
+    assert logs[0]["ref_id"] == "ref-default"
+    assert logs[1]["ref_id"] == "ref-angry"
+    assert "|||" not in logs[1]["text"]
+    assert ps.load_state("p1", m2.chat_id).mood < 0

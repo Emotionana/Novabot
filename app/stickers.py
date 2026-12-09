@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import random
 import re
 import time
+from io import BytesIO
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from .models import ChatType, InboundMessage
 
@@ -49,6 +52,23 @@ def sniff_image(data: bytes) -> str:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return ""
+
+
+def visual_signature(data: bytes) -> bytes:
+    """把图片解码成 16x16 灰度图，用于直接图像对比（GIF/WebP/PNG 同图可判重）。"""
+    try:
+        with Image.open(BytesIO(data)) as im:
+            im.seek(0)
+            im = im.convert("L").resize((16, 16))
+            return im.tobytes()
+    except Exception:  # noqa: BLE001
+        return b""
+
+
+def visual_distance(a: bytes, b: bytes) -> float:
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b, strict=False)) / len(a)
 
 
 def image_size(data: bytes) -> tuple[int, int]:
@@ -130,6 +150,7 @@ class StickerService:
             "ok": True, "account_id": self.account_id,
             "count": len(items), "enabled": bool(self._get("stickers.enabled", True)),
             "collect": bool(self._get("stickers.collect", False)),
+            "qq_sync": bool(self._get("stickers.qq_sync", True)),
             "auto_send": bool(self._get("stickers.auto_send", True)),
             "auto_private": int(self._get("stickers.auto_private", 6) or 0),
             "auto_group": int(self._get("stickers.auto_group", 12) or 0),
@@ -159,6 +180,30 @@ class StickerService:
                 return p if p.is_file() and self.root in p.resolve().parents else None
         return None
 
+    def thumb(self, md5: str, size: int = 160) -> Path | None:
+        """聊天/面板网格用的静态缩略图；不要直接往 WebView 塞几 MB 的 GIF。"""
+        src = self.image(md5)
+        if src is None:
+            return None
+        size = max(64, min(320, int(size or 160)))
+        out_dir = self.root / "thumbs"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{md5}-{size}.jpg"
+        try:
+            if out.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+                return out
+            with Image.open(src) as im:
+                im.seek(0)
+                im = im.convert("RGBA")
+                im.thumbnail((size, size))
+                bg = Image.new("RGB", im.size, (255, 255, 255))
+                bg.paste(im, mask=im.getchannel("A"))
+                bg.save(out, format="JPEG", quality=82, optimize=True)
+            return out
+        except Exception as e:  # noqa: BLE001
+            log.debug("生成表情缩略图失败 %s: %s", md5, e)
+            return None
+
     def add_bytes(self, data: bytes, *, name: str = "", tags: list[str] | None = None,
                   source: str = "manual", scope: str = "owner_only",
                   origin_chat: str = "") -> dict:
@@ -178,6 +223,20 @@ class StickerService:
         for it in lib["items"]:
             if it.get("md5") == md5:
                 return {"ok": True, "item": it, "existed": True}
+        # 原图字节不同但画面相同（GIF/WebP/不同压缩）：直接对比归一化图像。
+        signature = visual_signature(data)
+        if signature:
+            for it in lib["items"]:
+                old_sig = it.get("visual") or ""
+                if not old_sig:
+                    old_path = self.root / str(it.get("file") or "")
+                    if old_path.is_file():
+                        with contextlib.suppress(Exception):
+                            old_sig = visual_signature(old_path.read_bytes()).hex()
+                            if old_sig:
+                                it["visual"] = old_sig
+                if old_sig and visual_distance(signature, bytes.fromhex(old_sig)) <= 8.0:
+                    return {"ok": True, "item": it, "existed": True}
         ext = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}[mime]
         file = f"{md5}.{ext}"
         (self.root / file).write_bytes(data)
@@ -185,21 +244,48 @@ class StickerService:
             "md5": md5, "file": file, "name": str(name or "")[:12],
             "tags": [str(t)[:8] for t in (tags or []) if str(t).strip()][:5],
             "source": source, "origin_chat": origin_chat,
+            "permanent": source != "chat",
             "scope": scope if scope in SCOPES else "owner_only",
             "width": width, "height": height, "bytes": len(data), "mime": mime,
+            "visual": visual_signature(data).hex(),
             "enabled": True, "uses": 0, "last_used": 0, "created_at": time.time(),
             "description": "", "text": "", "emotion": "", "meaning": "",
+            "analysis_hint": "",
             "use_when": "", "avoid_when": "", "analyzed": False,
             "analysis_error": "", "analysis_at": 0,
             "emoji_id": "", "package_id": 0, "market_key": "",
         }
         lib["items"].append(item)
-        max_items = int(self._get("stickers.max_items", 1000) or 1000)
-        if len(lib["items"]) > max_items:
-            lib["items"].sort(key=lambda x: (x.get("uses", 0), x.get("last_used", 0)))
-            lib["items"] = lib["items"][-max_items:]
+        self._prune(lib)
         self._save(lib)
         return {"ok": True, "item": item}
+
+    def _prune(self, lib: dict) -> None:
+        """只清理偷来的表情；手动/原账号收藏永不删除。"""
+        max_items = max(1, int(self._get("stickers.max_items", 1000) or 1000))
+        overflow = len(lib["items"]) - max_items
+        if overflow <= 0:
+            return
+        candidates = [
+            it for it in lib["items"]
+            if it.get("source") == "chat" and not it.get("permanent")
+        ]
+        candidates.sort(key=lambda x: (
+            max(float(x.get("last_used") or 0), float(x.get("created_at") or 0)),
+            int(x.get("uses") or 0),
+            float(x.get("created_at") or 0),
+        ))
+        removed = candidates[:overflow]
+        if not removed:
+            return
+        removed_md5 = {str(it.get("md5") or "") for it in removed}
+        lib["items"] = [it for it in lib["items"] if str(it.get("md5") or "") not in removed_md5]
+        remaining_files = {str(it.get("file") or "") for it in lib["items"]}
+        for it in removed:
+            name = str(it.get("file") or "")
+            if name and name not in remaining_files:
+                with contextlib.suppress(OSError):
+                    (self.root / name).unlink()
 
     async def collect(self, msg: InboundMessage, *, allowed: bool) -> int:
         if not allowed or not self._get("stickers.enabled", True) or not self._get("stickers.collect", False):
@@ -247,7 +333,8 @@ class StickerService:
     def _terms(self, item: dict) -> list[str]:
         values = [
             item.get("name"), item.get("emotion"), item.get("meaning"),
-            item.get("use_when"), item.get("description"), item.get("text"),
+            item.get("analysis_hint"), item.get("use_when"),
+            item.get("description"), item.get("text"),
             *(item.get("tags") or []),
         ]
         return [str(x).strip() for x in values if str(x or "").strip()]
@@ -277,6 +364,26 @@ class StickerService:
                     best = max(best, 6)
         return best
 
+    @staticmethod
+    def _allow_random(item: dict) -> bool:
+        tags = [str(t).strip() for t in (item.get("tags") or [])]
+        return NEVER_RANDOM not in tags
+
+    def any_pick(self, msg: InboundMessage, *, owner_qq: str = "", exclude_md5: str = "") -> dict | None:
+        """不看语义，从可用库里随便挑一张；语义匹配不上时的兜底。"""
+        items = [
+            it for it in self._load()["items"]
+            if it.get("enabled", True) and self._allow_random(it)
+            and self.scope_ok(it, msg, owner_qq=owner_qq)
+        ]
+        if not items:
+            return None
+        if exclude_md5:
+            rest = [it for it in items if it.get("md5") != exclude_md5]
+            if rest:
+                items = rest
+        return random.choice(items)
+
     def pick(self, query: str, msg: InboundMessage, *, owner_qq: str = "", exclude_md5: str = "") -> dict | None:
         """按语义选；有多个贴合项时在靠前的候选里换一张，避免总发同一张。"""
         items = [it for it in self._load()["items"] if it.get("enabled", True) and self.scope_ok(it, msg, owner_qq=owner_qq)]
@@ -295,6 +402,15 @@ class StickerService:
                 fit = alternatives
         return random.choice(fit[:3])
 
+    def random_pick(self, msg: InboundMessage, *, owner_qq: str = "") -> dict | None:
+        """没有任何语义匹配时，从当前会话可用的表情里随机补一张。"""
+        items = [
+            it for it in self._load()["items"]
+            if it.get("enabled", True) and self._allow_random(it)
+            and self.scope_ok(it, msg, owner_qq=owner_qq)
+        ]
+        return random.choice(items) if items else None
+
     def auto_pick(self, text: str, msg: InboundMessage, *, owner_qq: str = "") -> dict | None:
         if not self._get("stickers.enabled", True) or not self._get("stickers.auto_send", True):
             return None
@@ -308,16 +424,18 @@ class StickerService:
         last = self._last_md5.get(key, "")
         pick = self.pick(text, msg, owner_qq=owner_qq, exclude_md5=last)
         if pick is None:
-            # 语义匹配不到时，从可用库里随机补一张，但尽量避开上一张。
+            # 语义匹配不到时，从可用库里随机补一张，但尽量避开上一张与标记“不随机”的图。
             items = [
                 it for it in self._load()["items"]
-                if it.get("enabled", True) and self.scope_ok(it, msg, owner_qq=owner_qq)
+                if it.get("enabled", True) and self._allow_random(it)
+                and self.scope_ok(it, msg, owner_qq=owner_qq)
                 and it.get("md5") != last
             ]
             if not items:
                 items = [
                     it for it in self._load()["items"]
-                    if it.get("enabled", True) and self.scope_ok(it, msg, owner_qq=owner_qq)
+                    if it.get("enabled", True) and self._allow_random(it)
+                    and self.scope_ok(it, msg, owner_qq=owner_qq)
                 ]
             if items:
                 pick = random.choice(items)
@@ -326,7 +444,7 @@ class StickerService:
             self._last_md5[key] = str(pick.get("md5") or "")
         return pick
 
-    async def analyze(self, md5: str, llm=None) -> dict:
+    async def analyze(self, md5: str, llm=None, hint: str = "") -> dict:
         """用视觉模型理解表情：画面、文字、情绪、含义、适用/不适用场景。"""
         lib = self._load()
         item = next((x for x in lib["items"] if x.get("md5") == md5), None)
@@ -335,16 +453,26 @@ class StickerService:
         path = self.root / str(item.get("file") or "")
         if not path.is_file():
             return {"ok": False, "error": "表情文件不存在"}
+        manual_hint = str(hint or item.get("analysis_hint") or "").strip()[:300]
+        if manual_hint:
+            item["analysis_hint"] = manual_hint
+            self._set_analysis(md5, {"analysis_hint": manual_hint})
         from .media_service import MediaService
 
         prompt = (
             "这是 QQ 聊天里的一个表情包。请认真理解它，不要只描述颜色。"
+            "如果输入是多帧动图拼成的多格图，按从左到右、从上到下的顺序理解动作和表情变化，不要只描述第一格。"
             "只输出一个 JSON，不要 Markdown："
             '{"description":"画面里是谁/什么，包含哪些动作","text":"图中文字，没有就空",'
             '"emotion":"最主要情绪，例如开心/无语/生气/委屈/疑惑/害羞/困/嘲讽",'
             '"meaning":"它在这个语境里表达什么意思","use_when":"适合在什么聊天场景发",'
             '"avoid_when":"什么场景不适合发"}'
         )
+        if manual_hint:
+            prompt += (
+                "人工描述（最高优先级，必须优先采用；图片只用于补充动作和细节，"
+                "不要否定、改写或忽略它）：" + manual_hint + "。"
+            )
         known = []
         if str(item.get("name") or "").strip():
             known.append(f"名称：{item['name']}")
@@ -358,7 +486,7 @@ class StickerService:
             prompt += "已有信息：" + "；".join(known) + "。请以图片为准重新判断。"
         try:
             raw = await MediaService(self.db, self.settings, llm or self.llm).vision_text(
-                path.read_bytes(), str(item.get("mime") or ""), prompt, max_tokens=500,
+                path.read_bytes(), str(item.get("mime") or ""), prompt, max_tokens=500, ocr=False,
             )
         except Exception as e:  # noqa: BLE001
             raw = f"分析失败：{e}"
@@ -371,7 +499,7 @@ class StickerService:
         except Exception:  # noqa: BLE001
             data = {"description": raw[:500], "meaning": raw[:300]}
         update = {
-            "description": str(data.get("description") or "")[:500],
+            "description": (manual_hint or str(data.get("description") or ""))[:500],
             "text": str(data.get("text") or "")[:100],
             "emotion": str(data.get("emotion") or "")[:20],
             "meaning": str(data.get("meaning") or "")[:300],
@@ -379,16 +507,15 @@ class StickerService:
             "avoid_when": str(data.get("avoid_when") or "")[:200],
             "analyzed": True, "analysis_error": "", "analysis_at": time.time(),
         }
-        # 情绪和模型给的短标签一起进标签，方便自然语言检索
-        tags = [str(x)[:8] for x in (item.get("tags") or []) if str(x).strip()]
-        if update["emotion"] and update["emotion"] not in tags:
-            tags.append(update["emotion"])
+        # 重新理解是覆盖标签，不是追加；旧分析标签不能越滚越多。
+        tags = []
+        if update["emotion"]:
+            tags.append(str(update["emotion"])[:8])
         for x in (data.get("tags") or []):
             tag = str(x).strip()[:8]
             if tag and tag not in tags:
                 tags.append(tag)
-        if tags:
-            update["tags"] = tags[:8]
+        update["tags"] = tags[:8]
         self._set_analysis(md5, update)
         return {"ok": True, "item": {**item, **update}}
 
@@ -423,20 +550,28 @@ class StickerService:
             await asyncio.sleep(0.2)
         return {"ok": True, "total": total, "done": done, "failed": failed}
 
-    async def analyze_pending(self, llm=None, *, limit: int = 0) -> int:
+    async def analyze_pending(self, llm=None, *, limit: int = 0, progress=None) -> int:
         """按顺序给未打标的表情补分析，避免一次并发几十个视觉请求。"""
         lib = self._load()
         pending = [it for it in lib["items"] if not it.get("analyzed") and it.get("file")]
         if limit > 0:
             pending = pending[:limit]
-        done = 0
-        for it in pending:
+        done = failed = 0
+        total = len(pending)
+        for idx, it in enumerate(pending, start=1):
+            name = str(it.get("name") or "")
             try:
                 r = await self.analyze(str(it.get("md5") or ""), llm)
                 if r.get("ok"):
                     done += 1
+                else:
+                    failed += 1
             except Exception as e:  # noqa: BLE001
+                failed += 1
                 log.debug("批量打标失败：%s", e)
+            if progress is not None:
+                with contextlib.suppress(Exception):
+                    progress(idx, total, failed, name)
             await asyncio.sleep(0.2)
         return done
 
@@ -457,15 +592,47 @@ class StickerService:
                 break
         self._save(lib)
 
-    def update(self, md5: str, *, name: str = "", tags: list[str] | None = None,
+    def find(self, query: str, *, limit: int = 5) -> list[dict]:
+        """按名字/标签/含义找表情，供自然语言管理命令使用。"""
+        q = re.sub(r"[\s，。！？、,.!?~～]+", "", str(query or ""))
+        if not q:
+            return []
+        scored: list[tuple[float, dict]] = []
+        for it in self._load()["items"]:
+            name = re.sub(r"[\s，。！？、,.!?~～]+", "", str(it.get("name") or ""))
+            tags = [re.sub(r"[\s，。！？、,.!?~～]+", "", str(x)) for x in (it.get("tags") or [])]
+            score = self._score(q, it)
+            if name and name == q:
+                score = max(score, 100)
+            elif name and (q in name or name in q):
+                score = max(score, 70)
+            if q in tags:
+                score = max(score, 80)
+            if score >= 2.5:
+                scored.append((score, it))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [it for _, it in scored[:max(1, limit)]]
+
+    def set_permanent(self, md5: str, permanent: bool = True) -> dict:
+        lib = self._load()
+        for it in lib["items"]:
+            if it.get("md5") == md5:
+                it["permanent"] = bool(permanent)
+                self._save(lib)
+                return {"ok": True, "item": it}
+        return {"ok": False, "error": "没有这张表情"}
+
+    def update(self, md5: str, *, name: str | None = None, tags: list[str] | None = None,
                scope: str = "", enabled: bool | None = None,
-               meaning: str = "", emotion: str = "",
-               use_when: str = "", avoid_when: str = "") -> dict:
+               description: str | None = None, text: str | None = None,
+               analysis_hint: str | None = None,
+               meaning: str | None = None, emotion: str | None = None,
+               use_when: str | None = None, avoid_when: str | None = None) -> dict:
         lib = self._load()
         for it in lib["items"]:
             if it.get("md5") != md5:
                 continue
-            if name:
+            if name is not None:
                 it["name"] = str(name)[:12]
             if tags is not None:
                 it["tags"] = [str(t)[:8] for t in tags if str(t).strip()][:5]
@@ -473,13 +640,19 @@ class StickerService:
                 it["scope"] = scope
             if enabled is not None:
                 it["enabled"] = bool(enabled)
-            if meaning:
+            if description is not None:
+                it["description"] = str(description)[:500]
+            if analysis_hint is not None:
+                it["analysis_hint"] = str(analysis_hint)[:300]
+            if text is not None:
+                it["text"] = str(text)[:100]
+            if meaning is not None:
                 it["meaning"] = str(meaning)[:300]
-            if emotion:
+            if emotion is not None:
                 it["emotion"] = str(emotion)[:20]
-            if use_when:
+            if use_when is not None:
                 it["use_when"] = str(use_when)[:200]
-            if avoid_when:
+            if avoid_when is not None:
                 it["avoid_when"] = str(avoid_when)[:200]
             self._save(lib)
             return {"ok": True, "item": it}

@@ -103,8 +103,10 @@ def stage_restore(zip_path: Path, data_dir: Path) -> dict:
             for name in names:
                 if name == MANIFEST:
                     continue
-                if not name.startswith("data/") or name.endswith("/"):
+                if not name.startswith("data/"):
                     raise ValueError(f"备份里有不允许的路径：{name}")
+                if name.endswith("/"):
+                    continue
                 rel = name[5:]
                 target = _safe_join(stage, rel)
                 target.parent.mkdir(parents=True, exist_ok=True)

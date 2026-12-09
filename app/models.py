@@ -49,6 +49,11 @@ class MediaItem:
     size: int = 0
     duration: float = 0.0
     name: str = ""
+    # 本地缓存路径：收到图片时先落盘，视觉分析时直接读这里
+    cached_path: str = ""
+    # 来源：direct 当前消息 / quote 引用消息
+    origin: str = "direct"
+    source_message_id: str = ""
 
 
 @dataclass(slots=True)
@@ -72,13 +77,22 @@ class InboundMessage:
     sender_level: SenderLevel = SenderLevel.MEMBER
     # 内容
     text: str = ""
+    # 唤醒判断专用的纯用户正文：不含 @昵称、引用、转发
+    wake_text: str | None = None
     message_id: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
     msg_type: MsgType = MsgType.TEXT
     reply_to: int | None = None
     reply_message_id: str = ""
     at_list: list[str] = field(default_factory=list)
+    # 被 @ 的人的显示名，和 at_list 一一对应；用于唤醒判断和提示词
+    at_names: list[str] = field(default_factory=list)
     media: list[MediaItem] = field(default_factory=list)
+    # 同一发送者在防抖窗口里连发的更早消息，合并给当前这一轮
+    batch_text: str = ""
+    batch_count: int = 0
+    # 权限不足时由动作层写入，供提示词说明
+    permission_note: str = ""
     # 戳一戳：不是普通消息，Attention 当唤醒处理；text 里带说明
     poke: bool = False
     # 时间
@@ -113,6 +127,8 @@ class OutboundMessage:
     voice_fallback_text: str = ""
     # 图片路径
     image: str | None = None
+    # 视频路径或 URL
+    video: str | None = None
     # 普通文件路径 / 文件名（OneBot 文件上传）
     file: str | None = None
     file_name: str = ""
@@ -235,7 +251,6 @@ class SpeechStyle:
     habits: list[str] = field(default_factory=list)
     forbidden: list[str] = field(default_factory=list)
     sass: float = 0.5
-    emoji_level: float = 0.3
 
 
 @dataclass(slots=True)
@@ -251,6 +266,7 @@ class PersonaCard:
     account_id: str = ""
     name: str = ""
     avatar: str = ""
+    owner_title: str = ""
     alias: list[str] = field(default_factory=list)
     identity: str = ""
     background: str = ""

@@ -65,7 +65,8 @@ def start_backend(db, *, command: str = "", workdir: str = "", port: int = 0) ->
     log_path.parent.mkdir(parents=True, exist_ok=True)
     flags = 0
     if os.name == "nt":
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB：外部协议端脱离 Novabot 进程作业，不随窗口误杀
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x01000000
     try:
         with log_path.open("ab") as out:
             out.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] start: {command} (cwd={cwd})\n".encode())

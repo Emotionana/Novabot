@@ -3,30 +3,18 @@ setlocal
 title Stop Novabot
 cd /d "%~dp0"
 
-set "PY=%~dp0.venv\Scripts\python.exe"
-set "PORT=%~1"
-if not defined PORT (
-    if exist "%PY%" (
-        for /f "delims=" %%p in ('"%PY%" "%~dp0scripts\get_port.py" 2^>nul') do set "PORT=%%p"
-    )
-)
-if not defined PORT set "PORT=19100"
-
-echo Stopping Novabot on port %PORT% ...
-
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":%PORT%" ^| findstr "LISTENING"') do (
-    taskkill /T /F /PID %%a >nul 2>&1
-)
+echo Stopping Novabot in "%~dp0" ...
 
 powershell -NoLogo -NoProfile -NonInteractive -Command ^
-  "$me=$PID; $pids=@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $me -and $_.Name -match '^python' -and $_.CommandLine -match 'uvicorn[ ]+app\.main' } | Select-Object -ExpandProperty ProcessId); foreach ($p in $pids) { taskkill /T /F /PID $p | Out-Null }"
+  "$me=$PID; $root=[Regex]::Escape(('%~dp0').TrimEnd('\')); $pids=@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $me -and $_.Name -match '^pythonw?\.exe$' -and $_.CommandLine -match $root -and ($_.CommandLine -match 'uvicorn[ ]+app\.main' -or $_.CommandLine -match 'desktop\.py') } | Select-Object -ExpandProperty ProcessId); foreach ($p in $pids) { taskkill /T /F /PID $p 2>$null | Out-Null }"
 
-ping -n 3 127.0.0.1 >nul
+ping -n 2 127.0.0.1 >nul
+
 powershell -NoLogo -NoProfile -NonInteractive -Command ^
-  "$left=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^python' -and $_.CommandLine -match 'uvicorn[ ]+app\.main' }); if ($left.Count -gt 0) { $left | ForEach-Object { taskkill /T /F /PID $_.ProcessId | Out-Null }; exit 1 }"
+  "$me=$PID; $root=[Regex]::Escape(('%~dp0').TrimEnd('\')); $left=@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $me -and $_.Name -match '^pythonw?\.exe$' -and $_.CommandLine -match $root -and ($_.CommandLine -match 'uvicorn[ ]+app\.main' -or $_.CommandLine -match 'desktop\.py') }); if ($left.Count -gt 0) { $left | ForEach-Object { taskkill /T /F /PID $_.ProcessId 2>$null | Out-Null }; exit 1 }"
 
 if errorlevel 1 (
-    echo Some Novabot processes were still running and were killed.
+    echo Some Novabot processes in this folder were still running and were killed.
 ) else (
     echo Novabot stopped.
 )

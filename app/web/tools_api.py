@@ -32,14 +32,24 @@ class ReminderPatch(BaseModel):
     when: str | None = None
 
 
-def _owner(request: Request) -> tuple[str, str]:
-    """返回 (owner_qq, account_id)。笔记/提醒必须挂在主人名下。"""
+def _owner(request: Request, account_id: str = "") -> tuple[str, str]:
+    """返回 (owner_qq, account_id)。笔记/提醒优先按指定账号解析主人 QQ。"""
     db = request.app.state.db
+    acc = str(account_id or request.query_params.get("account_id") or "").strip()
     try:
-        owner = str(Settings(db).get("security.owner_qq") or "")
+        owner = str(Settings(db, account_id=acc).get("security.owner_qq") or "")
     except Exception:  # noqa: BLE001
         owner = ""
-    return owner, str(request.query_params.get("account_id") or "")
+    if not acc:
+        try:
+            row = db.query_one("SELECT id FROM accounts WHERE enabled = 1 AND id != 'default' ORDER BY sort_order, id LIMIT 1")
+            if row:
+                acc = str(row["id"])
+                if not owner:
+                    owner = str(Settings(db, account_id=acc).get("security.owner_qq") or "")
+        except Exception:  # noqa: BLE001
+            pass
+    return owner, acc
 
 
 def _tz(db):
@@ -105,7 +115,7 @@ def add_note(req: NoteIn, request: Request):
     body = (req.body or "").strip()
     if not body:
         return {"ok": False, "error": "内容不能为空"}
-    owner, _ = _owner(request)
+    owner, acc = _owner(request, req.account_id)
     if not owner:
         return {"ok": False, "error": "先在「设置 → 安全」里填主人 QQ"}
     db = request.app.state.db
@@ -114,7 +124,7 @@ def add_note(req: NoteIn, request: Request):
         "INSERT INTO notes (account_id, person_qq, chat_id, title, body, tags, created_at, updated_at) "
         "VALUES (?,?,?,?,?,?,?,?)",
         [
-            req.account_id,
+            req.account_id or acc,
             owner,
             f"private:{owner}",
             (req.title or "").strip() or body[:20],
@@ -139,7 +149,7 @@ def add_reminder(req: ReminderIn, request: Request):
     text = (req.text or "").strip()
     if not text:
         return {"ok": False, "error": "提醒内容不能为空"}
-    owner, _ = _owner(request)
+    owner, acc = _owner(request, req.account_id)
     if not owner:
         return {"ok": False, "error": "先在「设置 → 安全」里填主人 QQ"}
     db = request.app.state.db
@@ -153,7 +163,7 @@ def add_reminder(req: ReminderIn, request: Request):
         "INSERT INTO reminders "
         "(account_id, person_qq, chat_id, text, due_at, status, attempts, created_at) "
         "VALUES (?,?,?,?,?,?,?,?)",
-        [req.account_id, owner, f"private:{owner}", text[:500], due, "pending", 0, now],
+        [req.account_id or acc, owner, f"private:{owner}", text[:500], due, "pending", 0, now],
     )
     return {"ok": True, "id": reminder_id, "due": format_when(due, tz)}
 

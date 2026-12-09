@@ -16,7 +16,7 @@ from ..db import Database
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 SCHEMA_FILE = Path(__file__).parent / "schema.sql"
 
 
@@ -507,12 +507,23 @@ def _migrate_v15(db: Database) -> None:
         db.execute("ALTER TABLE persona_cards ADD COLUMN avatar TEXT")
 
 
+def _migrate_v17(db: Database) -> None:
+    """人格卡记录对主人的称呼；主人身份仍由 owner_qq 判断。"""
+    cols = {r["name"] for r in db.query("PRAGMA table_info(persona_cards)")}
+    if "owner_title" not in cols:
+        db.execute("ALTER TABLE persona_cards ADD COLUMN owner_title TEXT DEFAULT ''")
+
+
 def _migrate_v16(db: Database) -> None:
-    """参考音/语音日志按账号隔离；旧数据保留为全局参考音（account_id 为空）。"""
+    """参考音/语音日志按账号隔离；已有若娜瓦参考音归到 acc-ronova。"""
     for table in ("voice_refs", "voice_logs"):
         cols = {r["name"] for r in db.query(f"PRAGMA table_info({table})")}
         if "account_id" not in cols:
             db.execute(f"ALTER TABLE {table} ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
+    db.execute(
+        "UPDATE voice_refs SET account_id = 'acc-ronova' "
+        "WHERE account_id = '' AND (id LIKE 'ronova-%' OR name LIKE '%若娜瓦%')"
+    )
 
 
 MIGRATIONS: list[tuple[int, MigrationStep]] = [
@@ -542,6 +553,7 @@ MIGRATIONS: list[tuple[int, MigrationStep]] = [
     (14, _migrate_v14),
     (15, _migrate_v15),
     (16, _migrate_v16),
+    (17, _migrate_v17),
 ]
 
 
@@ -700,8 +712,13 @@ def table_counts(db: Database) -> dict[str, int]:
         "notes", "reminders", "tool_calls", "documents", "doc_chunks",
         # 运行
         "pending_distill", "jobs", "audit", "settings",
-        # 生活
-        "life_days", "life_events",
+        # 生活 / 主动
+        "life_days", "life_events", "proactive_state", "proactive_log",
+        # B 站模块
+        "bili_credential", "bili_seen", "bili_action", "bili_comment",
+        "bili_daily", "bili_session",
+        # B 站直播模块
+        "live_room", "live_session", "live_danmaku", "live_reply", "live_cache",
     )
     out: dict[str, int] = {}
     for t in tables:

@@ -67,9 +67,7 @@ class Database:
         FastAPI 的同步接口会在线程池不同线程里建连接；只关当前线程那条，
         进程退出时文件可能还被占着。这里统一收。
         """
-        con = getattr(self._local, "con", None)
-        if con is not None:
-            self._local.con = None
+        self._local = threading.local()
         with self._lock:
             conns = list(self._conns)
             self._conns.clear()

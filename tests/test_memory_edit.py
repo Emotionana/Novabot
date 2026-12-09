@@ -64,3 +64,14 @@ def test_edit_and_soft_delete_by_account(db):
 
     r = c.patch(f"/api/data/episodes/{ids['episode_id']}", json={"text": "改对话", "account_id": "acc-b"}, headers=h)
     assert r.status_code == 404
+
+
+def test_fact_tier_can_be_changed_without_text(db):
+    ids = _seed(db)
+    c = _client(db)
+    h = {"X-Novabot-Edit": "1"}
+    r = c.patch(f"/api/data/facts/{ids['fact_id']}", json={"tier": 3, "account_id": "acc-a"}, headers=h)
+    assert r.status_code == 200
+    assert db.scalar("SELECT tier FROM facts WHERE id=?", [ids["fact_id"]]) == 3
+    r = c.patch(f"/api/data/facts/{ids['fact_id']}", json={"tier": 4, "account_id": "acc-a"}, headers=h)
+    assert r.status_code == 400

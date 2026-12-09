@@ -13,14 +13,26 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..settings import Settings
+
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/data", tags=["data"])
 
 
+class PersonEditIn(BaseModel):
+    account_id: str = ""
+    style: str | None = None
+    persona: str | None = None
+    handle: str | None = None
+    familiarity: float | None = None
+    affection: float | None = None
+
+
 class MemoryEditIn(BaseModel):
     text: str = ""
     name: str = ""
+    tier: int | None = None
     account_id: str = ""
 
 
@@ -55,33 +67,46 @@ def _db(request: Request):
 
 
 @router.get("/people")
-def people(request: Request, limit: int = 200, q: str = "", account_id: str = "",
-           sort: str = "recent"):
+def people(request: Request, limit: int = 40, offset: int = 0, q: str = "",
+           account_id: str = "", sort: str = "recent"):
     db = _db(request)
-    where = []
+    where = ["people.gone = 0"]
     params: list = []
     if account_id:
-        where.append("account_id = ?")
+        where.append("people.account_id = ?")
         params.append(account_id)
     if q:
-        where.append("(name LIKE ? OR alias LIKE ? OR qq LIKE ? OR EXISTS (SELECT 1 FROM person_group_names g WHERE g.qq = people.qq AND g.account_id = people.account_id AND g.card LIKE ?))")
+        where.append("(people.name LIKE ? OR people.alias LIKE ? OR people.qq LIKE ? OR EXISTS (SELECT 1 FROM person_group_names g WHERE g.qq = people.qq AND g.account_id = people.account_id AND g.card LIKE ?))")
         params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
-    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    clause = " WHERE " + " AND ".join(where)
     order = {
-        "recent": "last_seen DESC",
-        "messages": "msg_count DESC, last_seen DESC",
-        "name": "COALESCE(NULLIF(name, ''), qq) COLLATE NOCASE ASC, qq",
-        "first": "first_seen ASC",
-    }.get(sort, "last_seen DESC")
-    lim = max(1, min(int(limit or 200), 500))
+        "recent": "people.last_seen DESC",
+        "messages": "people.msg_count DESC, people.last_seen DESC",
+        "affection": "COALESCE(r.affection, CASE WHEN people.is_owner = 1 THEN 1.0 ELSE 0.5 END) DESC, people.last_seen DESC",
+        "familiarity": "COALESCE(r.familiarity, CASE WHEN people.is_owner = 1 THEN 1.0 ELSE 0.0 END) DESC, people.last_seen DESC",
+        "name": "COALESCE(NULLIF(people.name, ''), people.qq) COLLATE NOCASE ASC, people.qq",
+        "first": "people.first_seen ASC",
+    }.get(sort, "people.last_seen DESC")
+    lim = max(1, min(int(limit or 40), 200))
+    off = max(0, int(offset or 0))
     total = int(db.scalar(f"SELECT COUNT(*) FROM people{clause}", params, default=0) or 0)
+    settings = Settings(db, account_id=account_id)
+    persona_id = str(settings.get("persona.current") or "")
+    full_owner = bool(settings.get("persona.owner_full_affection", True))
+    full_familiarity = bool(settings.get("persona.owner_full_familiarity", True))
     rows = db.query(
-        f"SELECT * FROM people{clause} ORDER BY {order} LIMIT ?",
-        [*params, lim],
+        f"SELECT people.*, r.familiarity AS rel_familiarity, r.affection AS rel_affection "
+        f"FROM people LEFT JOIN persona_relations r "
+        f"ON r.persona_id=? AND r.account_id=people.account_id AND r.person_qq=people.qq"
+        f"{clause} ORDER BY {order} LIMIT ? OFFSET ?",
+        [persona_id, *params, lim, off],
     )
     return {
         "ok": True,
         "total": total,
+        "offset": off,
+        "limit": lim,
+        "has_more": (off + len(rows)) < total,
         "people": [
             {
                 "qq": r["qq"],
@@ -94,6 +119,14 @@ def people(request: Request, limit: int = 200, q: str = "", account_id: str = ""
                 "msg_count": r["msg_count"] or 0,
                 "last_seen": r["last_seen"],
                 "is_owner": bool(r["is_owner"]),
+                "familiarity": float(
+                    r["rel_familiarity"] if r["rel_familiarity"] is not None
+                    else (1.0 if r["is_owner"] and full_familiarity else 0.0)
+                ),
+                "affection": float(
+                    r["rel_affection"] if r["rel_affection"] is not None
+                    else (1.0 if r["is_owner"] and full_owner else 0.5)
+                ),
                 "avatar": (
                     f"https://q1.qlogo.cn/g?b=qq&nk={r['qq']}&s=100"
                     if str(r["qq"]).isdigit() else ""
@@ -149,6 +182,20 @@ def person_detail(request: Request, qq: str, account_id: str = ""):
             [qq],
         )
 
+    settings = Settings(db, account_id=row["account_id"])
+    persona_id = str(settings.get("persona.current") or "")
+    relation = None
+    if persona_id:
+        from ..persona import PersonaSystem
+        ps = PersonaSystem(db, settings)
+        relation = ps.load_relation(persona_id, row["account_id"], qq)
+    owner_qq = str(settings.get("security.owner_qq") or "")
+    is_owner = bool(owner_qq and str(qq) == owner_qq)
+    relation_locked = {
+        "familiarity": bool(is_owner and settings.get("persona.owner_full_familiarity", True)),
+        "affection": bool(is_owner and settings.get("persona.owner_full_affection", True)),
+    }
+
     group_rows = db.query(
         """SELECT g.group_id, g.card, g.first_seen, g.last_seen, c.title
            FROM person_group_names g
@@ -160,6 +207,8 @@ def person_detail(request: Request, qq: str, account_id: str = ""):
     return {
         "ok": True,
         "person": dict(row),
+        "relation": relation,
+        "relation_locked": relation_locked,
         "group_names": [
             {"group_id": g["group_id"], "card": g["card"],
              "title": g["title"] or "", "first_seen": g["first_seen"], "last_seen": g["last_seen"]}
@@ -171,39 +220,101 @@ def person_detail(request: Request, qq: str, account_id: str = ""):
     }
 
 
+@router.post("/person/{qq}/edit")
+def edit_person(qq: str, req: PersonEditIn, request: Request):
+    _require_edit(request)
+    db = _db(request)
+    account_id = str(req.account_id or "").strip()
+    row = db.query_one(
+        "SELECT * FROM people WHERE qq = ? AND (account_id = ? OR ? = '')",
+        [qq, account_id, account_id],
+    )
+    if row is None:
+        return {"ok": False, "error": "没有这个人"}
+    acc = str(row["account_id"] or account_id)
+    fields = {}
+    for key in ("style", "persona", "handle"):
+        value = getattr(req, key)
+        if value is not None:
+            fields[key] = str(value).strip()[:200]
+    if fields:
+        sets = ", ".join(f"{k}=?" for k in fields)
+        db.execute(
+            f"UPDATE people SET {sets}, updated_at=? WHERE qq=? AND account_id=?",
+            [*fields.values(), time.time(), qq, acc],
+        )
+    settings = Settings(db, account_id=acc)
+    owner_qq = str(settings.get("security.owner_qq") or "")
+    is_owner = bool(owner_qq and str(qq) == owner_qq)
+    full_aff = bool(settings.get("persona.owner_full_affection", True))
+    full_fam = bool(settings.get("persona.owner_full_familiarity", True))
+    persona_id = str(settings.get("persona.current") or "")
+    if persona_id and (req.familiarity is not None or req.affection is not None):
+        if is_owner and full_fam and req.familiarity is not None:
+            return {"ok": False, "error": "主人默认满熟悉度已开启，先关闭再修改"}
+        if is_owner and full_aff and req.affection is not None:
+            return {"ok": False, "error": "主人默认满好感已开启，先关闭再修改"}
+        from ..persona import PersonaSystem
+        ps = PersonaSystem(db, settings)
+        ps.set_relation(
+            persona_id, acc, qq,
+            familiarity=req.familiarity, affection=req.affection,
+        )
+    return {"ok": True}
+
+
 @router.get("/episodes")
 def episodes(request: Request, chat_id: str = "", limit: int = 50, offset: int = 0,
-             account_id: str = "", q: str = ""):
+             before_id: int = 0, account_id: str = "", q: str = ""):
     db = _db(request)
-    where = ["gone = 0"]
+    where = ["e.gone = 0"]
     params: list = []
     if chat_id:
-        where.append("chat_id = ?")
+        where.append("e.chat_id = ?")
         params.append(chat_id)
     if account_id:
-        where.append("account_id = ?")
+        where.append("e.account_id = ?")
         params.append(account_id)
+    if before_id and int(before_id) > 0:
+        where.append("e.id < ?")
+        params.append(int(before_id))
     if q:
-        where.append("(text LIKE ? OR sender_nick LIKE ? OR sender_qq LIKE ?)")
-        params.extend([f"%{q}%"] * 3)
+        where.append("(e.text LIKE ? OR e.sender_nick LIKE ? OR e.sender_card LIKE ? OR e.sender_qq LIKE ?)")
+        params.extend([f"%{q}%"] * 4)
+    lim = max(1, min(int(limit or 50), 200))
+    off = max(0, int(offset or 0))
     clause = " WHERE " + " AND ".join(where)
     rows = db.query(
-        f"SELECT * FROM episodes{clause} ORDER BY event_at DESC LIMIT ? OFFSET ?",
-        [*params, limit, offset],
+        f"SELECT e.id, e.account_id, e.chat_id, e.chat_type, e.sender_qq, e.sender_nick, e.sender_card, "
+        f"e.text, e.event_at, e.distilled, a.bot_qq, a.bot_uin "
+        f"FROM episodes e LEFT JOIN accounts a ON a.id = e.account_id"
+        f"{clause} ORDER BY e.event_at DESC, e.id DESC LIMIT ? OFFSET ?",
+        [*params, lim + 1, off],
     )
+    has_more = len(rows) > lim
+    rows = rows[:lim]
+    out = []
+    for r in rows:
+        bot_qq = str(r["bot_qq"] or r["bot_uin"] or "").strip()
+        sqq = str(r["sender_qq"] or "").strip()
+        is_self = sqq == "self" or (bool(bot_qq) and sqq == bot_qq)
+        out.append({
+            "id": r["id"],
+            "account_id": r["account_id"] or "",
+            "account_qq": bot_qq,
+            "chat_id": r["chat_id"],
+            "chat_type": r["chat_type"] or ("group" if str(r["chat_id"] or "").startswith("group:") else "private"),
+            "sender_qq": sqq,
+            "sender": r["sender_card"] or r["sender_nick"] or sqq or "未知",
+            "is_self": is_self,
+            "text": r["text"] or "",
+            "at": r["event_at"],
+            "distilled": bool(r["distilled"]),
+        })
     return {
         "ok": True,
-        "episodes": [
-            {
-                "id": r["id"],
-                "chat_id": r["chat_id"],
-                "sender": r["sender_nick"] or r["sender_qq"],
-                "text": r["text"] or "",
-                "at": r["event_at"],
-                "distilled": bool(r["distilled"]),
-            }
-            for r in rows
-        ],
+        "has_more": has_more,
+        "episodes": out,
     }
 
 
@@ -277,22 +388,51 @@ def delete_episode(episode_id: int, request: Request, account_id: str = ""):
 def edit_fact(fact_id: int, req: MemoryEditIn, request: Request):
     _require_edit(request)
     text = req.text.strip()
-    if not text:
+    if not text and req.tier is None:
         raise HTTPException(status_code=400, detail="内容不能为空")
     _owned_row(_db(request), "facts", "id", fact_id, req.account_id)
-    sql = "UPDATE facts SET text = ? WHERE id = ?"
-    params: list = [text[:8000], fact_id]
+    sets: list[str] = []
+    params: list = []
+    if text:
+        sets.append("text = ?")
+        params.append(text[:8000])
+    if req.tier is not None:
+        tier = int(req.tier)
+        if tier < 0 or tier > 3:
+            raise HTTPException(status_code=400, detail="重要度只能是 0-3")
+        sets.append("tier = ?")
+        params.append(tier)
+    if not sets:
+        raise HTTPException(status_code=400, detail="没有要修改的内容")
+    params.append(fact_id)
+    sql = "UPDATE facts SET " + ", ".join(sets) + " WHERE id = ?"
     if req.account_id:
         sql += " AND account_id = ?"
         params.append(req.account_id)
     _db(request).execute(sql, params)
+    if text:
+        try:
+            from ..memory.vectors import VectorIndex
+
+            row = _db(request).query_one("SELECT account_id FROM facts WHERE id = ?", [fact_id])
+            acc = str(row["account_id"] or "") if row else req.account_id
+            VectorIndex(_db(request), Settings(_db(request), account_id=acc)).index("fact", str(fact_id), acc, text[:8000])
+        except Exception:  # noqa: BLE001
+            pass
     return {"ok": True, "id": fact_id}
 
 
 @router.delete("/facts/{fact_id}")
 def delete_fact(fact_id: int, request: Request, account_id: str = ""):
     _require_edit(request)
-    return _soft_delete(_db(request), "facts", "id", fact_id, account_id)
+    res = _soft_delete(_db(request), "facts", "id", fact_id, account_id)
+    try:
+        from ..memory.vectors import VectorIndex
+
+        VectorIndex(_db(request)).delete("fact", str(fact_id), account_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return res
 
 
 @router.patch("/gists/{gist_id}")
@@ -308,13 +448,28 @@ def edit_gist(gist_id: int, req: MemoryEditIn, request: Request):
         sql += " AND account_id = ?"
         params.append(req.account_id)
     _db(request).execute(sql, params)
+    try:
+        from ..memory.vectors import VectorIndex
+
+        row = _db(request).query_one("SELECT account_id FROM gists WHERE id = ?", [gist_id])
+        acc = str(row["account_id"] or "") if row else req.account_id
+        VectorIndex(_db(request), Settings(_db(request), account_id=acc)).index("gist", str(gist_id), acc, text[:8000])
+    except Exception:  # noqa: BLE001
+        pass
     return {"ok": True, "id": gist_id}
 
 
 @router.delete("/gists/{gist_id}")
 def delete_gist(gist_id: int, request: Request, account_id: str = ""):
     _require_edit(request)
-    return _soft_delete(_db(request), "gists", "id", gist_id, account_id)
+    res = _soft_delete(_db(request), "gists", "id", gist_id, account_id)
+    try:
+        from ..memory.vectors import VectorIndex
+
+        VectorIndex(_db(request)).delete("gist", str(gist_id), account_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return res
 
 
 def _count(db, table: str, account_id: str, where: str = "") -> int:
@@ -427,16 +582,66 @@ def search(request: Request, q: str, limit: int = 20, account_id: str = ""):
 
 
 @router.get("/chats")
-def chats(request: Request, limit: int = 50, account_id: str = ""):
+def chats(request: Request, limit: int = 80, account_id: str = "",
+          include_internal: bool = False, q: str = ""):
     db = _db(request)
+    where = []
+    params: list = []
     if account_id:
-        rows = db.query(
-            "SELECT * FROM chats WHERE account_id = ? ORDER BY last_seen DESC LIMIT ?",
-            [account_id, limit],
-        )
-    else:
-        rows = db.query("SELECT * FROM chats ORDER BY last_seen DESC LIMIT ?", [limit])
-    return {"ok": True, "chats": [dict(r) for r in rows]}
+        where.append("c.account_id = ?")
+        params.append(account_id)
+    if not include_internal:
+        where.append("c.chat_id NOT LIKE 'dsh:%' AND c.chat_id NOT LIKE 'internal:%' AND c.chat_id NOT LIKE 'translate:%'")
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    lim = max(1, min(int(limit or 80), 200))
+    rows = db.query(
+        f"SELECT c.chat_id, c.account_id, c.chat_type, c.group_id, c.title, c.msg_count, c.last_seen, "
+        f"a.name AS account_name, a.bot_qq, a.bot_uin "
+        f"FROM chats c LEFT JOIN accounts a ON a.id = c.account_id"
+        f"{clause} ORDER BY c.last_seen DESC LIMIT ?",
+        [*params, lim],
+    )
+    # 批量补全私聊对象的称呼与最近一条消息预览，避免 N+1 卡顿
+    priv_qqs = sorted({
+        str(r["chat_id"])[8:].split("#", 1)[0]
+        for r in rows if str(r["chat_id"] or "").startswith("private:")
+    })
+    people_names: dict[str, str] = {}
+    if priv_qqs:
+        placeholders = ",".join("?" for _ in priv_qqs)
+        for pr in db.query(f"SELECT qq, name FROM people WHERE qq IN ({placeholders}) AND name IS NOT NULL AND name <> ''", priv_qqs):
+            people_names[str(pr["qq"])] = str(pr["name"])
+
+    out = []
+    ql = (q or "").strip().lower()
+    for r in rows:
+        cid = str(r["chat_id"] or "")
+        ctype = str(r["chat_type"] or ("group" if cid.startswith("group:") else "private"))
+        raw_title = str(r["title"] or "").strip()
+        peer_qq = ""
+        gid = ""
+        if cid.startswith("private:"):
+            peer_qq = cid[8:].split("#", 1)[0].strip()
+            display_name = people_names.get(peer_qq) or (raw_title if raw_title and raw_title != "self" else peer_qq)
+        else:
+            gid = str(r["group_id"] or cid.replace("group:", "")).strip()
+            display_name = raw_title if raw_title and raw_title != "self" else f"群 {gid}"
+        item = {
+            "chat_id": cid,
+            "account_id": str(r["account_id"] or ""),
+            "account_name": str(r["account_name"] or r["account_id"] or ""),
+            "account_qq": str(r["bot_qq"] or r["bot_uin"] or "").strip(),
+            "peer_qq": peer_qq,
+            "group_id": gid,
+            "chat_type": ctype,
+            "title": display_name,
+            "msg_count": int(r["msg_count"] or 0),
+            "last_seen": r["last_seen"],
+        }
+        if ql and ql not in display_name.lower() and ql not in cid.lower() and ql not in item["account_name"].lower():
+            continue
+        out.append(item)
+    return {"ok": True, "chats": out}
 
 
 @router.get("/stats")

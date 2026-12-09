@@ -87,3 +87,4 @@ def test_owner_title_in_prompt(settings, mem):
     assert r.error is None
     assert "老板" in llm.calls[0]
     assert "哥哥" in llm.calls[0]
+    assert "临时换称呼" in llm.calls[0]

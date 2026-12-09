@@ -17,20 +17,20 @@ DEFAULT_PROFILES = {
               "file_send": True, "song": True, "avatar": True, "profile": True,
               "whitelist": True, "group_admin": True,
               "invite_group": True, "recommend_contact": True,
-              "sticker_send": True, "sticker_collect": True, "sticker_manage": True,
-              "web": True},
+              "sticker_send": True, "sticker_collect": True, "sticker_manage": True, "social_action": True, "snowluma_query": True,
+              "web": True, "fast_mode": True},
     "admin": {"name": "管理员权限", "read": False, "write": False, "delete": False, "shell": False,
               "file_send": False, "song": True, "avatar": True, "profile": True,
               "whitelist": True, "group_admin": True,
               "invite_group": True, "recommend_contact": True,
-              "sticker_send": True, "sticker_collect": True, "sticker_manage": True,
-              "web": True},
+              "sticker_send": True, "sticker_collect": True, "sticker_manage": True, "social_action": True, "snowluma_query": True,
+              "web": True, "fast_mode": False},
     "tier1": {"name": "默认", "read": False, "write": False, "delete": False, "shell": False,
               "file_send": False, "song": False, "avatar": False, "profile": False,
               "whitelist": False, "group_admin": False,
               "invite_group": False, "recommend_contact": False,
-              "sticker_send": False, "sticker_collect": False, "sticker_manage": False,
-              "web": True},
+              "sticker_send": False, "sticker_collect": False, "sticker_manage": False, "social_action": False, "snowluma_query": False,
+              "web": True, "fast_mode": False},
 }
 
 CAP_LABELS = {
@@ -49,7 +49,10 @@ CAP_LABELS = {
     "sticker_send": "发表情包",
     "sticker_collect": "收藏表情包",
     "sticker_manage": "管理表情库",
+    "social_action": "要求戳/贴表情",
+    "snowluma_query": "查询 SnowLuma 状态",
     "web": "联网搜索",
+    "fast_mode": "DSH 完全权限 / 反重力极速模式",
 }
 
 FIXED_TIERS = ("owner", "admin", "tier1")
@@ -68,9 +71,22 @@ class PermissionService:
             self.file = Path(getattr(db, "path", ".")).parent / "permissions" / f"{safe}.json"
         else:
             self.file = Path(getattr(db, "path", ".")).parent / "permissions.json"
+        self._mtime: int = 0
         self.data = self._load()
 
+    def _file_mtime(self) -> int:
+        try:
+            return self.file.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _refresh_if_changed(self) -> None:
+        m = self._file_mtime()
+        if m != self._mtime:
+            self.data = self._load()
+
     def _load(self) -> dict:
+        self._mtime = self._file_mtime()
         raw = {}
         try:
             raw = json.loads(self.file.read_text(encoding="utf-8"))
@@ -111,7 +127,7 @@ class PermissionService:
         default = "tier1"
         overrides = raw.get("overrides") if isinstance(raw.get("overrides"), dict) else {}
         users = raw.get("users") if isinstance(raw.get("users"), dict) else {}
-        users = {str(k): str(v) for k, v in users.items() if str(v) in ("tier1", "tier2", "tier3")}
+        users = {str(k): str(v) for k, v in users.items() if str(v) in profiles and str(v) != "owner"}
         admins = raw.get("admins") if isinstance(raw.get("admins"), list) else []
         admins = [str(x).strip() for x in admins if str(x).strip().isdigit()]
         return {"profiles": profiles, "default_tier": default, "overrides": overrides,
@@ -122,8 +138,10 @@ class PermissionService:
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.file)
+        self._mtime = self._file_mtime()
 
     def view(self) -> dict:
+        self._refresh_if_changed()
         return {
             "ok": True,
             "profiles": self.data["profiles"],
@@ -222,9 +240,11 @@ class PermissionService:
         return {"ok": True, "admins": self.data["admins"]}
 
     def is_admin(self, qq: str) -> bool:
+        self._refresh_if_changed()
         return str(qq or "") in (self.data.get("admins") or [])
 
     def profile_for(self, msg, owner_qq: str = "") -> dict:
+        self._refresh_if_changed()
         # 权限跟账号走：主人在群里也保持主人档；普通用户可设账号级档位
         if owner_qq and str(msg.sender_qq) == str(owner_qq):
             key = "owner"
@@ -238,9 +258,65 @@ class PermissionService:
             if key not in self.data["profiles"] or key == "owner":
                 key = "tier1"
         p = dict(self.data["profiles"][key])
+        # 极速模式默认只对主人私聊生效；主人在群聊发言时除非该群单独覆盖开启，否则不误开。
+        if key == "owner" and str(getattr(msg, "chat_id", "") or "").startswith("group:"):
+            ov_key = f"{getattr(msg, 'account_id', '') or 'default'}|{getattr(msg, 'chat_id', '')}"
+            ov_tier = (self.data.get("overrides") or {}).get(ov_key)
+            ov_prof = self.data["profiles"].get(ov_tier) if ov_tier else None
+            if not (ov_prof and ov_prof.get("fast_mode")):
+                p["fast_mode"] = False
         p["id"] = key
         p["prompt"] = self.prompt(key)
         return p
+
+    def simulate(self, *, sender_qq: str, chat_id: str, account_id: str = "", owner_qq: str = "") -> dict:
+        """模拟计算某一轮的能力包与命中原因（供权限模拟器与反重力能力包共用）。"""
+        self._refresh_if_changed()
+        sender = str(sender_qq or "").strip()
+        cid = str(chat_id or "private:0").strip()
+        acc = str(account_id or getattr(self.settings, "account_id", "") or "default").strip()
+        owner = str(owner_qq or self.settings.get("security.owner_qq") or "").strip()
+
+        if owner and sender == owner:
+            key = "owner"
+            reason = "命中规则 1：发送者 QQ 等于主人 QQ（owner 档）"
+        elif sender in (self.data.get("admins") or []):
+            key = "admin"
+            reason = "命中规则 2：发送者 QQ 在管理员名单中（admin 档）"
+        else:
+            user_key = (self.data.get("users") or {}).get(sender)
+            if user_key in self.data["profiles"] and user_key != "owner":
+                key = user_key
+                reason = f"命中规则 3：账号专属档位（{self.data['profiles'][key].get('name') or key}）"
+            else:
+                ov_key = f"{acc}|{cid}"
+                ov = self.data["overrides"].get(ov_key)
+                if ov in self.data["profiles"] and ov != "owner":
+                    key = ov
+                    reason = f"命中规则 4：当前会话覆盖档位（{ov_key} → {key}）"
+                else:
+                    key = self.data["default_tier"] if self.data["default_tier"] in self.data["profiles"] else "tier1"
+                    reason = f"命中规则 5：未单独指定，落入默认档位（{key}）"
+
+        raw_p = self.data["profiles"][key]
+        caps = {cap: bool(raw_p.get(cap)) for cap in CAP_LABELS}
+        ws_root = str((Path("workspaces") / acc).resolve())
+        return {
+            "ok": True,
+            "actor": sender,
+            "account_id": acc,
+            "chat_id": cid,
+            "profile": key,
+            "profile_name": raw_p.get("name") or key,
+            "reason": reason,
+            "caps": caps,
+            "workspace": ws_root if caps.get("read") else "",
+            "workspace_mode": (
+                "staging_rw" if caps.get("write") else ("readonly" if caps.get("read") else "isolated_empty")
+            ),
+            "allowed_labels": [CAP_LABELS[c] for c, on in caps.items() if on],
+            "denied_labels": [CAP_LABELS[c] for c, on in caps.items() if not on],
+        }
 
     def prompt(self, key: str) -> str:
         p = self.data["profiles"][key]
@@ -252,6 +328,8 @@ class PermissionService:
                 ("whitelist", "加白名单"), ("group_admin", "群管"),
                 ("invite_group", "拉群/退群"), ("recommend_contact", "推荐联系人/删除联系人"),
                 ("sticker_send", "发表情包"), ("sticker_collect", "收藏表情"),
+        ("social_action", "要求戳/贴表情"),
+        ("snowluma_query", "查询 SnowLuma 状态"),
             ) if p.get(cap)
         ]
         return (

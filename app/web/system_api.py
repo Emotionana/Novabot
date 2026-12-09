@@ -42,53 +42,57 @@ def _spawn_stop_script() -> None:
         os._exit(1)
 
 
-async def _stop_later(delay: float = 0.5) -> None:
+def _flush_state(state) -> None:
+    """退出前落盘今日 token 用量并刷写 SQLite WAL。"""
+    import json
+
+    d = getattr(state, "db", None)
+    if d is None:
+        return
+    with contextlib.suppress(Exception):
+        meter = getattr(state, "meter", None)
+        if meter is not None:
+            d.execute(
+                "INSERT OR REPLACE INTO meta (k, v, updated_at) VALUES ('tokens.today', ?, ?)",
+                [json.dumps(meter.snapshot_today()), time.time()],
+            )
+    with contextlib.suppress(Exception):
+        d.checkpoint("PASSIVE")
+
+
+async def _stop_later(state=None, delay: float = 0.5) -> None:
+    if state is not None:
+        _flush_state(state)
     await asyncio.sleep(delay)
     _spawn_stop_script()
 
 
-async def _ui_watchdog(state) -> None:
-    """页面关闭信号优先；心跳停止 15 秒兜底。"""
-    while True:
-        await asyncio.sleep(1)
-        now = time.time()
-        pending = float(getattr(state, "pagehide_shutdown_at", 0) or 0)
-        if pending and now >= pending:
-            log.warning("页面关闭信号超过宽限时间，关闭 Novabot")
-            await _stop_later(0.1)
-            return
-        last = float(getattr(state, "ui_last_beat", 0) or 0)
-        if last and now - last > 30:
-            log.warning("前端心跳超过 30 秒，关闭 Novabot")
-            await _stop_later(0.1)
-            return
-
-
 @router.post("/heartbeat")
-async def heartbeat(request: Request):
-    state = request.app.state
-    state.ui_last_beat = time.time()
-    state.pagehide_shutdown_at = 0
-    task = getattr(state, "ui_watchdog", None)
-    if task is None or task.done():
-        state.ui_watchdog = asyncio.create_task(_ui_watchdog(state))
+async def heartbeat():
+    """保留兼容空口；桌面端生命周期由 desktop.py 直接接管，不再因网页关闭误杀进程。"""
     return {"ok": True}
 
 
 @router.post("/pagehide")
-async def pagehide(request: Request):
-    """关闭窗口时页面先 pagehide；给刷新留 4 秒，新页面心跳会撤销。"""
-    state = request.app.state
-    state.pagehide_shutdown_at = time.time() + 4
-    task = getattr(state, "ui_watchdog", None)
-    if task is None or task.done():
-        state.ui_watchdog = asyncio.create_task(_ui_watchdog(state))
+async def pagehide():
+    """保留兼容空口。"""
+    return {"ok": True}
+
+
+@router.post("/prepare_shutdown")
+async def prepare_shutdown(request: Request):
+    """桌面壳退出前调用：落盘状态并停止网关，不额外拉外部脚本。"""
+    _flush_state(request.app.state)
+    gw = getattr(request.app.state, "gateway", None)
+    if gw is not None:
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(gw.stop_all(), timeout=1.0)
     return {"ok": True}
 
 
 @router.post("/shutdown")
-async def shutdown():
-    asyncio.create_task(_stop_later())
+async def shutdown(request: Request):
+    asyncio.create_task(_stop_later(request.app.state))
     return {"ok": True}
 
 
@@ -108,17 +112,33 @@ def safety(request: Request):
 
 class OwnerIn(BaseModel):
     qq: str
+    account_id: str = ""
 
 
 @router.post("/owner")
 def set_owner(req: OwnerIn, request: Request):
-    """改主人账号：同时写全局、所有账号、人物归属和运行中的 pipeline。"""
+    """改主人账号：指定 account_id 时只改这个 bot；留空时改全局和所有账号。"""
     from ..settings import Settings
 
     qq = str(req.qq or "").strip()
     if not qq:
         return {"ok": False, "error": "主人 QQ 不能为空"}
     db = request.app.state.db
+    account_id = str(req.account_id or "").strip()
+    if account_id:
+        Settings(db, account_id=account_id).set("security.owner_qq", qq)
+        with contextlib.suppress(Exception):
+            db.execute(
+                "UPDATE people SET is_owner = CASE WHEN qq = ? THEN 1 ELSE 0 END WHERE account_id = ?",
+                [qq, account_id],
+            )
+        gw = getattr(request.app.state, "gateway", None)
+        rt = gw.get(account_id) if gw is not None and hasattr(gw, "get") else None
+        pipeline = getattr(rt, "pipeline", None)
+        if pipeline is not None:
+            pipeline.owner_qq = qq
+        return {"ok": True, "owner_qq": qq, "account_id": account_id}
+
     Settings(db).set("security.owner_qq", qq)
     rows = db.query("SELECT id FROM accounts")
     for row in rows:

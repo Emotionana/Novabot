@@ -102,6 +102,8 @@ class FileService:
             return bool(owner) and str(msg.sender_qq) == owner
         if mode == "all":
             return True
+        if owner and str(msg.sender_qq) == owner:
+            return True
         if msg.chat_type == ChatType.GROUP:
             return str(msg.group_id or "") in self._id_set("security.group_whitelist")
         return str(msg.sender_qq) in self._id_set("security.private_whitelist")
@@ -110,11 +112,14 @@ class FileService:
         if not self.enabled:
             return False
         mode = str(self._get("files.send_to", "owner"))
+        owner = self._owner()
         if mode == "off":
             return False
         if mode == "owner":
-            return chat_id == f"private:{self._owner()}"
+            return bool(owner) and chat_id == f"private:{owner}"
         if mode == "all":
+            return True
+        if owner and chat_id == f"private:{owner}":
             return True
         if chat_id.startswith("group:"):
             return chat_id[6:] in self._id_set("security.group_whitelist")
@@ -226,6 +231,10 @@ class FileService:
             rows.append(record)
             self._save_pending(rows)
             requires = bool(self._get("files.require_approval", True))
+            if str(self._get("security.approval_mode", "owner_auto") or "owner_auto") == "novabot_auto":
+                requires = False
+            elif str(self._get("security.approval_mode", "owner_auto") or "owner_auto") == "manual_all":
+                requires = True
             return {
                 "ok": True, "id": record["id"], "name": path.name, "path": str(path),
                 "requires_approval": requires,

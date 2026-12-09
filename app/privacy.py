@@ -109,14 +109,17 @@ class PrivacyGuard:
             terms = [str(x).strip() for x in (self.settings.get("privacy.secret_terms") or []) if str(x).strip()]
         except KeyError:
             terms = []
+        redacted = text
+        changed = False
         if terms:
-            low = text.casefold()
             for term in terms:
-                if term.casefold() in low:
+                if term.casefold() in redacted.casefold():
                     log.warning("隐私脱敏：%s / %s / secret_term", msg.chat_id, msg.sender_qq)
-                    return re.sub(re.escape(term), "……", text, flags=re.I) or "……"
+                    redacted = re.sub(re.escape(term), "……", redacted, flags=re.I) or "……"
+                    changed = True
         # 只有明确在说联系方式时才拦；普通数字/订单号不误伤
-        if policy.block_contacts and CONTACT_RE.search(text) and CONTACT_CONTEXT_RE.search(text):
+        if policy.block_contacts and CONTACT_RE.search(redacted) and CONTACT_CONTEXT_RE.search(redacted):
             log.warning("隐私脱敏：%s / %s / contact", msg.chat_id, msg.sender_qq)
-            return CONTACT_RE.sub("……", text) or "……"
-        return None
+            redacted = CONTACT_RE.sub("……", redacted) or "……"
+            changed = True
+        return redacted if changed else None

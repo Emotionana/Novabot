@@ -34,7 +34,8 @@ def test_group_action_denied_for_default_tier(db, settings):
         is_owner=False,
     ))
     assert r is not None
-    assert "不允许" in r.text
+    assert r.defer is True
+    assert r.text == ""
 
 
 def test_avatar_without_connection_is_honest(db, settings):
@@ -101,3 +102,63 @@ def test_song_command_phrases_are_model_gated(db, settings):
 
     chat_router = ActionRouter(db, settings, llm=_IntentLLM("CHAT"))
     assert asyncio.run(chat_router.handle(_msg("你唱歌好听吗"), is_owner=True)) is None
+
+
+def test_snowluma_query_permission(db, settings):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.actions import ActionRouter
+    from app.models import ChatType, InboundMessage
+
+    class Client:
+        connected = True
+        async def call(self, action, params, **kw):
+            return {"data": {"online": True, "good": True, "time": 123, "version": "test"}}
+
+    gateway = SimpleNamespace(accounts={"a": SimpleNamespace(client=Client())})
+    settings.set("security.owner_qq", "10001")
+    router = ActionRouter(db, settings, gateway=gateway)
+    owner = InboundMessage(account_id="a", chat_id="private:10001", chat_type=ChatType.PRIVATE, sender_qq="10001")
+    other = InboundMessage(account_id="a", chat_id="private:20002", chat_type=ChatType.PRIVATE, sender_qq="20002")
+    ok = asyncio.run(router._snowluma_status(owner, True))
+    denied = asyncio.run(router._snowluma_status(other, False))
+    assert "在线" in ok.text
+    assert denied is None
+
+
+def test_action_router_uses_settings_account_id(db):
+    from types import SimpleNamespace
+
+    from app.settings import Settings
+
+    settings = Settings(db, account_id="a1")
+    client = SimpleNamespace(connected=True)
+    gateway = SimpleNamespace(get=lambda account_id: SimpleNamespace(client=client) if account_id == "a1" else None)
+    router = ActionRouter(db, settings, gateway=gateway)
+    assert router.account_id == "a1"
+    assert router._client() is client
+
+
+def test_filename_rename_is_not_bot_profile_rename(db, settings):
+    settings.set("security.owner_qq", "10001")
+    router = ActionRouter(db, settings)
+    assert asyncio.run(router.handle(_msg("名字改成《恶作剧》-哥伦比娅"), is_owner=True)) is None
+    assert asyncio.run(router.handle(_msg("以后你叫小若"), is_owner=True)) is not None
+
+
+def test_profile_rename_is_model_gated(db, settings):
+    settings.set("security.owner_qq", "10001")
+    chat_router = ActionRouter(db, settings, llm=_IntentLLM("CHAT"))
+    assert asyncio.run(chat_router.handle(_msg("以后你叫小若"), is_owner=True)) is None
+    action_router = ActionRouter(db, settings, llm=_IntentLLM("ACTION"))
+    r = asyncio.run(action_router.handle(_msg("以后你叫小若"), is_owner=True))
+    assert r is not None and r.handled
+
+
+def test_natural_sticker_save_intent(settings):
+    router = ActionRouter(settings.db, settings, llm=_IntentLLM("ADD"))
+    assert asyncio.run(router._sticker_manage_action("娅娅，这个表情拿去用，叫摇一摇", has_media=True)) == "ADD"
+    assert asyncio.run(router._sticker_manage_action("把这张表情添加到表情库，叫摇一摇", has_media=True)) == "ADD"
+    chat = ActionRouter(settings.db, settings, llm=_IntentLLM("CHAT"))
+    assert asyncio.run(chat._sticker_manage_action("这个表情是什么", has_media=False)) == "CHAT"

@@ -95,3 +95,71 @@ def test_group_leave_removes_whitelist(db, settings):
         "self_id": "99999", "user_id": "99999", "group_id": "12345",
     }))
     assert "12345" not in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
+
+
+def test_group_join_does_not_send_into_new_group(db, settings):
+    settings.set("security.owner_qq", "10001")
+    manager = FakeManager(db, settings)
+    rt = FakeRT(db, settings, FakeLLM())
+    manager.accounts["a1"] = rt
+    svc = AccessService(manager)
+
+    asyncio.run(svc.handle_event("a1", {
+        "post_type": "notice", "notice_type": "group_increase",
+        "self_id": "99999", "user_id": "99999",
+        "operator_id": "10001", "group_id": "54321",
+    }))
+    assert manager.sent and manager.sent[0][0] == "private:10001"
+    assert "已加入" in manager.sent[0][1]
+    assert "54321" in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
+    assert db.scalar("SELECT COUNT(*) FROM access_requests") == 0
+
+
+def test_unauthorized_group_join_leaves_and_tells_owner(db, settings):
+    settings.set("security.owner_qq", "10001")
+    manager = FakeManager(db, settings)
+    rt = FakeRT(db, settings, FakeLLM())
+    manager.accounts["a1"] = rt
+    svc = AccessService(manager)
+
+    asyncio.run(svc.handle_event("a1", {
+        "post_type": "notice", "notice_type": "group_increase",
+        "self_id": "99999", "user_id": "99999",
+        "operator_id": "20002", "group_id": "54321",
+    }))
+    assert ("set_group_leave", {"group_id": 54321}) in rt.client.calls
+    assert manager.sent and manager.sent[0][0] == "private:10001"
+    assert "没有邀请权限" in manager.sent[0][1]
+    assert "54321" not in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
+
+
+def test_private_leave_by_group_id_requires_confirmation(db, settings):
+    settings.set("security.owner_qq", "10001")
+    manager = FakeManager(db, settings)
+    rt = FakeRT(db, settings, FakeLLM())
+    manager.accounts["a1"] = rt
+    Settings(db, account_id="a1").set("security.group_whitelist", ["1121989750"])
+    svc = AccessService(manager)
+
+    async def run():
+        assert await svc.handle_message("a1", rt, _msg("退出群 1121989750")) is True
+        assert manager.sent and manager.sent[0][0] == "private:10001"
+        assert await svc.handle_message("a1", rt, _msg("好")) is True
+        assert ("set_group_leave", {"group_id": 1121989750}) in rt.client.calls
+        assert "1121989750" not in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
+
+    asyncio.run(run())
+
+
+def test_private_leave_denied_for_non_owner(db, settings):
+    settings.set("security.owner_qq", "10001")
+    manager = FakeManager(db, settings)
+    rt = FakeRT(db, settings, FakeLLM())
+    manager.accounts["a1"] = rt
+    svc = AccessService(manager)
+
+    async def run():
+        assert await svc.handle_message("a1", rt, _msg("退出群 1121989750", sender="20002")) is False
+        assert not manager.sent
+
+    asyncio.run(run())

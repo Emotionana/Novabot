@@ -50,7 +50,6 @@ def main() -> int:
     db = Database(tmp / "test.db")
     s = Settings(db)
     s.set("gateway.bot_qq", "10002")
-    s.set("reply.wake_words", ["小助手", "小助"])
     s.set("security.owner_qq", "10001")
     s.set("reply.group_rate_max_msgs", 0)
 
@@ -58,7 +57,8 @@ def main() -> int:
     state = ChatState()
 
     def check(name: str, msg: InboundMessage, expect: Action, *, owner=False, st=None, last_bot=None):
-        d = attn.judge(msg, st or ChatState(), is_owner=owner, last_bot_reply_id=last_bot)
+        d = attn.judge(msg, st or ChatState(), is_owner=owner, last_bot_reply_id=last_bot,
+                       bot_names=["若娜瓦", "瓦瓦"])
         mark = "✓" if d.action == expect else "✗"
         print(f"  {mark} {name:28s} → {d.action:6s}  {d.reason}")
         if d.action != expect:
@@ -72,8 +72,8 @@ def main() -> int:
     print()
     print("=== @ 和唤醒词")
     check("@ 机器人", mk_msg("@我 你好", at=["10002"]), Action.REPLY)
-    check("含唤醒词", mk_msg("小助手你在干嘛"), Action.REPLY)
-    check("别名也能叫", mk_msg("小助"), Action.REPLY)
+    check("含唤醒词", mk_msg("若娜瓦你在干嘛"), Action.REPLY)
+    check("别名也能叫", mk_msg("瓦瓦"), Action.REPLY)
     check("回复我的消息", mk_msg("对", reply_to=123), Action.REPLY, last_bot=123)
 
     print()
@@ -82,16 +82,16 @@ def main() -> int:
 
     print()
     print("=== 噪音筛（@ 了我但内容没东西）")
-    check("@ + 纯表情", mk_msg("[CQ:face,id=1]", at=["10002"]), Action.IGNORE)
-    check("@ + 单字", mk_msg("嗯", at=["10002"]), Action.IGNORE)
-    check("@ + 纯链接", mk_msg("https://b23.tv/xxx", at=["10002"]), Action.IGNORE)
+    check("@ + 纯表情", mk_msg("[CQ:face,id=1]", at=["10002"]), Action.REPLY)
+    check("@ + 单字", mk_msg("嗯", at=["10002"]), Action.REPLY)
+    check("@ + 纯链接", mk_msg("https://b23.tv/xxx", at=["10002"]), Action.REPLY)
     check("@ + 有内容", mk_msg("今天天气怎么样", at=["10002"]), Action.REPLY)
-    check("叫我+表情也算有内容", mk_msg("[CQ:face,id=1] 小助手"), Action.REPLY)
+    check("叫我+表情也算有内容", mk_msg("[CQ:face,id=1] 若娜瓦"), Action.REPLY)
 
     print()
     print("=== 屏蔽词")
     s.set("reply.blacklist_words", ["广告", "代练"])
-    check("含屏蔽词", mk_msg("发个广告 小助手"), Action.IGNORE)
+    check("含屏蔽词", mk_msg("发个广告 若娜瓦"), Action.IGNORE)
 
     print()
     print("=== 群聊模式（先关掉限流和冷却，单独测模式）")
@@ -103,7 +103,7 @@ def main() -> int:
     check("每条都回", mk_msg("随便说点"), Action.REPLY)
 
     s.set("reply.group_mode", "never")
-    check("从不主动回", mk_msg("小助手你好"), Action.REPLY)  # 被叫还是回
+    check("从不主动回", mk_msg("若娜瓦你好"), Action.REPLY)  # 被叫还是回
     check("从不回且没叫", mk_msg("随便"), Action.IGNORE)
 
     s.set("reply.group_mode", "random")
@@ -151,15 +151,15 @@ def main() -> int:
     print("=== 重要度打分")
     base = mk_msg("随便")
     print(f"  群聊普通     {attn.score_importance(base):.2f}")
-    print(f"  群聊被叫     {attn.score_importance(mk_msg('小助手')):.2f}")
-    print(f"  @ 且有问号   {attn.score_importance(mk_msg('小助手 你怎么看？', at=['10002'])):.2f}")
+    print(f"  群聊被叫     {attn.score_importance(mk_msg('若娜瓦')):.2f}")
+    print(f"  @ 且有问号   {attn.score_importance(mk_msg('若娜瓦 你怎么看？', at=['10002'])):.2f}")
     print(f"  主人私聊     {attn.score_importance(mk_msg('在吗', chat_type=ChatType.PRIVATE), is_owner=True):.2f}")
 
     print()
     print("=== 继续接话")
     s.set("reply.group_mode", "mention")
     st5 = ChatState(pending_followup=time.time() + 8, followup_sender="111", recent_senders=["111"])
-    d = attn.judge(mk_msg("接着刚才那句"), st5)
+    d = attn.judge(mk_msg("接着刚才那句"), st5, bot_names=["若娜瓦", "瓦瓦"])
     print(f"  {'✓' if d.action == Action.REPLY else '✗'} 窗口内接着说    → {d.action}  {d.reason}")
 
     db.close()
@@ -176,7 +176,6 @@ def test_followup_window_only_replies_to_waker(db, settings):
     from app.core.attention import Action, Attention, ChatState
 
     settings.set("gateway.bot_qq", "10002")
-    settings.set("reply.wake_words", ["小助"])
     settings.set("reply.followup_sec", 30)
     settings.set("reply.followup_sender_only", True)
     settings.set("reply.group_rate_max_msgs", 0)
@@ -184,20 +183,20 @@ def test_followup_window_only_replies_to_waker(db, settings):
 
     attn = Attention(settings)
     state = ChatState()
-    first = attn.judge(mk_msg("小助", sender="111"), state)
+    first = attn.judge(mk_msg("瓦瓦", sender="111"), state, bot_names=["瓦瓦"])
     assert first.action == Action.REPLY
     state.recent_senders = ["111"]
 
-    other = attn.judge(mk_msg("继续", sender="222"), state)
+    other = attn.judge(mk_msg("继续", sender="222"), state, bot_names=["瓦瓦"])
     assert other.action == Action.IGNORE
     assert other.rule == "followup_other_sender"
 
     # 另一个人明确唤醒，应该能再开一个窗口，而不是覆盖/吞掉 A。
-    other_wake = attn.judge(mk_msg("小助", sender="222"), state)
+    other_wake = attn.judge(mk_msg("瓦瓦", sender="222"), state, bot_names=["瓦瓦"])
     assert other_wake.action == Action.REPLY
     assert set(state.followups) == {"111", "222"}
 
-    old_sender = attn.judge(mk_msg("继续", sender="111"), state)
+    old_sender = attn.judge(mk_msg("继续", sender="111"), state, bot_names=["瓦瓦"])
     assert old_sender.action == Action.REPLY
 
 
@@ -206,7 +205,6 @@ def test_owner_can_reawaken_during_other_followup(db, settings):
     from app.core.attention import Action, Attention, ChatState
 
     settings.set("gateway.bot_qq", "10002")
-    settings.set("reply.wake_words", ["小助"])
     settings.set("reply.followup_sec", 30)
     settings.set("reply.followup_sender_only", True)
     settings.set("reply.group_rate_max_msgs", 0)
@@ -214,10 +212,10 @@ def test_owner_can_reawaken_during_other_followup(db, settings):
 
     attn = Attention(settings)
     state = ChatState()
-    attn.judge(mk_msg("小助", sender="111"), state, bot_names=["小助"])
+    attn.judge(mk_msg("瓦瓦", sender="111"), state, bot_names=["瓦瓦"])
     state.recent_senders = ["111"]
 
-    owner = attn.judge(mk_msg("小助", sender="10001"), state, is_owner=True, bot_names=["小助"])
+    owner = attn.judge(mk_msg("瓦瓦", sender="10001"), state, is_owner=True, bot_names=["瓦瓦"])
     assert owner.action == Action.REPLY
 
 
@@ -226,11 +224,135 @@ def test_persona_alias_wakes_without_legacy_wake_words(db, settings):
     from app.core.attention import Action, Attention, ChatState
 
     settings.set("gateway.bot_qq", "10002")
-    settings.set("reply.wake_words", [])
     settings.set("reply.group_mode", "mention")
     settings.set("reply.group_rate_max_msgs", 0)
 
     d = Attention(settings).judge(
-        mk_msg("乙乙"), ChatState(), bot_names=["助手乙", "乙乙"]
+        mk_msg("娅娅"), ChatState(), bot_names=["哥伦比娅", "娅娅"]
     )
     assert d.action == Action.REPLY
+
+
+def test_at_only_message_wakes_bot(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    settings.set("reply.group_rate_max_msgs", 0)
+    attn = Attention(settings)
+    d = attn.judge(mk_msg("", at=["10002"]), ChatState())
+    assert d.action == Action.REPLY
+
+
+def test_called_name_bypasses_noise_filters(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    settings.set("reply.ignore_min_chars", 5)
+    settings.set("reply.ignore_stickers", True)
+    attn = Attention(settings)
+    assert attn.judge(mk_msg("瓦瓦"), ChatState(), bot_names=["瓦瓦"]).action == Action.REPLY
+    assert attn.judge(mk_msg("瓦瓦 [CQ:face,id=1]"), ChatState(), bot_names=["瓦瓦"]).action == Action.REPLY
+
+
+
+def test_unauthorized_sl_ignored_without_wake(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("security.owner_qq", "10001")
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    attn = Attention(settings)
+    assert attn.judge(mk_msg("#sl", sender="20002"), ChatState()).action == Action.IGNORE
+    assert attn.judge(mk_msg("#sl", sender="20002", at=["10002"]), ChatState()).action == Action.REPLY
+
+
+def test_authorized_sl_runs_without_wake(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("security.owner_qq", "10001")
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    d = Attention(settings).judge(mk_msg("#sl", sender="10001"), ChatState(), is_owner=True)
+    assert d.action == Action.REPLY
+    assert d.rule == "sl_command"
+
+
+def test_model_vocative_mention_is_ignored(db, settings):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.core.attention import Action, Attention, ChatState
+
+    class LLM:
+        def __init__(self, ans): self.ans = ans
+        async def chat(self, **kw): return SimpleNamespace(text=self.ans)
+
+    settings.set("security.owner_qq", "10001")
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+
+    attn = Attention(settings, LLM("MENTION"))
+    mention = mk_msg("若娜瓦好可爱", sender="20002")
+    assert asyncio.run(attn.judge_async(mention, ChatState(), bot_names=["若娜瓦"])).action == Action.IGNORE
+
+    CALL = Attention(settings, LLM("CALL"))
+    called = mk_msg("若娜瓦，你在吗", sender="20002")
+    assert asyncio.run(CALL.judge_async(called, ChatState(), bot_names=["若娜瓦"])).action == Action.REPLY
+
+    at = mk_msg("若娜瓦好可爱", sender="20002", at=["10002"])
+    assert asyncio.run(attn.judge_async(at, ChatState(), bot_names=["若娜瓦"])).action == Action.REPLY
+
+
+def test_at_all_does_not_wake_even_with_name(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("security.owner_qq", "10001")
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    attn = Attention(settings)
+    msg = mk_msg("若娜瓦，你在吗", sender="10001", at=["all"])
+    assert attn.judge(msg, ChatState(), is_owner=True, bot_names=["若娜瓦"]).action == Action.IGNORE
+    both = mk_msg("若娜瓦，你在吗", sender="10001", at=["all", "10002"])
+    assert attn.judge(both, ChatState(), is_owner=True, bot_names=["若娜瓦"]).action == Action.REPLY
+    settings.set("reply.at_all_wake", True)
+    assert attn.judge(msg, ChatState(), is_owner=True, bot_names=["若娜瓦"]).action == Action.REPLY
+
+
+def test_private_empty_card_does_not_reply(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("security.owner_qq", "10001")
+    settings.set("reply.private_always", True)
+    msg = mk_msg("", chat_type=ChatType.PRIVATE, chat_id="private:10001", sender="10001")
+    d = Attention(settings).judge(msg, ChatState(), is_owner=True)
+    assert d.action == Action.IGNORE
+    assert d.rule == "private_empty"
+
+
+def test_persona_alias_is_case_insensitive(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    settings.set("reply.group_rate_max_msgs", 0)
+    attn = Attention(settings)
+    assert attn.judge(mk_msg("columbina 在吗"), ChatState(), bot_names=["Columbina"]).action == Action.REPLY
+    assert attn.judge(mk_msg("COLUMBINA 在吗"), ChatState(), bot_names=["Columbina"]).action == Action.REPLY
+
+
+def test_at_other_same_name_does_not_wake_bot(db, settings):
+    from app.core.attention import Action, Attention, ChatState
+
+    settings.set("gateway.bot_qq", "10002")
+    settings.set("reply.group_mode", "mention")
+    settings.set("reply.group_rate_max_msgs", 0)
+    attn = Attention(settings)
+    msg = mk_msg("@小明 在吗", sender="20002", at=["12345"])
+    d = attn.judge(msg, ChatState(), bot_names=["小明"])
+    assert d.action == Action.IGNORE
+
+    typed = mk_msg("小明 在吗", sender="20002", at=["12345"])
+    d2 = attn.judge(typed, ChatState(), bot_names=["小明"])
+    assert d2.action == Action.REPLY

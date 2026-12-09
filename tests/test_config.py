@@ -50,7 +50,7 @@ def test_gateway_accounts_are_nested_one_level(tmp_path, monkeypatch):
 [gateway]
 enabled = true
 
-[gateway.accounts.demo]
+[gateway.accounts.ronova]
 platform = "qq"
 bot_qq = "10002"
 onebot_url = "ws://127.0.0.1:3001"
@@ -59,8 +59,8 @@ onebot_token = "t"
     )
 
     assert cfg.gateway.enabled is True
-    assert list(cfg.gateway.accounts) == ["demo"]
-    assert cfg.gateway.accounts["demo"]["onebot_url"] == "ws://127.0.0.1:3001"
+    assert list(cfg.gateway.accounts) == ["ronova"]
+    assert cfg.gateway.accounts["ronova"]["onebot_url"] == "ws://127.0.0.1:3001"
 
 
 def test_voice_engines_are_nested_one_level(tmp_path, monkeypatch):

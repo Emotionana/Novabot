@@ -18,7 +18,68 @@ log = logging.getLogger(__name__)
 
 # 目前所有实现都走 OpenAI 兼容协议；写错 type 时明确报出来，不要静默
 SUPPORTED_TYPES = {"", "openai_compat", "openai", "deepseek", "ollama", "vllm", "qwen", "moonshot",
-                   "dsh", "trae", "codebuddy", "agent", "agent_http"}
+                   "dsh", "trae", "codebuddy", "antigravity", "agent", "agent_http"}
+
+
+def _build_bridge_router(settings, cfg):
+    if settings is None:
+        return None
+    if not bool(_setting(settings, "llm.bridge_router_enabled", False)):
+        return None
+    from .agent import AgentAdapter
+    from .router import BridgeRouter
+
+    bridges = {}
+    try:
+        endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
+        if endpoint and bool(settings.get("llm.agent_enabled")):
+            bridges["dsh"] = AgentAdapter(
+                platform=str(settings.get("llm.agent_type") or "dsh"),
+                endpoint=endpoint,
+                token=str(settings.get("llm.agent_token") or ""),
+                timeout=float(settings.get("llm.agent_timeout_sec") or 180),
+                db=getattr(settings, "db", None),
+                settings=settings,
+                name="agent",
+            )
+    except Exception as e:  # noqa: BLE001
+        log.warning("DSH 桥接初始化失败：%s", e)
+    try:
+        endpoint = str(settings.get("llm.trae_bridge_endpoint") or "").strip()
+        if endpoint:
+            bridges["trae"] = AgentAdapter(
+                platform="trae",
+                endpoint=endpoint,
+                token=str(settings.get("llm.trae_bridge_token") or ""),
+                timeout=float(settings.get("llm.agent_timeout_sec") or 180),
+                db=getattr(settings, "db", None),
+                settings=settings,
+                name="agent",
+            )
+    except Exception as e:  # noqa: BLE001
+        log.warning("TRAE 桥接初始化失败：%s", e)
+    try:
+        base = str(settings.get("llm.openai_bridge_base_url") or "").strip()
+        model = str(settings.get("llm.openai_bridge_model") or "").strip()
+        if base and model:
+            from .openai_compat import OpenAICompatAdapter
+
+            bridges["openai"] = OpenAICompatAdapter(
+                name="openai_bridge",
+                base_url=base,
+                api_key=str(settings.get("llm.openai_bridge_api_key") or ""),
+                model=model,
+                timeout=float(_setting(settings, "llm.timeout_sec", 120)),
+                max_retries=int(_setting(settings, "llm.retry", 2)),
+            )
+    except Exception as e:  # noqa: BLE001
+        log.warning("OpenAI 桥接初始化失败：%s", e)
+    if not bridges:
+        return None
+    default = str(settings.get("llm.bridge_default") or "dsh")
+    failover = bool(settings.get("llm.bridge_failover", True))
+    log.info("多桥接已启用：%s，默认 %s", ", ".join(bridges), default)
+    return BridgeRouter(bridges, default=default, failover=failover)
 
 
 def build_llm(cfg, settings=None, account_id: str = "", *, model_name: str = ""):
@@ -27,16 +88,27 @@ def build_llm(cfg, settings=None, account_id: str = "", *, model_name: str = "")
         getattr(cfg, "llm", None), "default", ""
     )
     if settings is not None:
+        router = _build_bridge_router(settings, cfg)
+        if router is not None:
+            return router
         try:
             agent_on = bool(settings.get("llm.agent_enabled"))
+            agent_type = str(settings.get("llm.agent_type") or "dsh")
             endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
+            token = str(settings.get("llm.agent_token") or "")
+            if agent_type == "trae":
+                endpoint = str(settings.get("llm.trae_bridge_endpoint") or "").strip() or endpoint
+                token = str(settings.get("llm.trae_bridge_token") or "") or token
+            if agent_type == "antigravity":
+                from .antigravity import AntigravityAdapter
+                return AntigravityAdapter(settings=settings, account_id=account_id)
             if agent_on and endpoint:
                 from .agent import AgentAdapter
 
                 return AgentAdapter(
-                    platform=str(settings.get("llm.agent_type") or "dsh"),
+                    platform=agent_type,
                     endpoint=endpoint,
-                    token=str(settings.get("llm.agent_token") or ""),
+                    token=token,
                     timeout=float(settings.get("llm.agent_timeout_sec") or 180),
                     db=getattr(settings, "db", None),
                     settings=settings,

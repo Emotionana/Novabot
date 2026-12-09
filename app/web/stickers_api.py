@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ..settings import Settings
 from ..stickers import StickerService
+from ..stickers_sync import QQStickerSync
 
 router = APIRouter(prefix="/api/stickers", tags=["stickers"])
 
@@ -69,7 +70,58 @@ async def analyze_all(request: Request, account_id: str = ""):
 
 @router.get("/analyze_all/status")
 def analyze_all_status(account_id: str = ""):
-    return {"ok": True, "job": _ANALYZE_JOBS.get(account_id or "")}
+    return {"ok": True, "job": _ANALYZE_JOBS.get(account_id or "default")}
+
+
+@router.post("/analyze_pending")
+async def analyze_pending(request: Request, account_id: str = ""):
+    svc = _svc(request, account_id)
+    key = "pending:" + (account_id or svc.account_id)
+    current = _ANALYZE_JOBS.get(key)
+    if current and current.get("status") == "running":
+        return {"ok": True, "job": current}
+    total = len([x for x in svc.list() if x.get("file") and not x.get("analyzed")])
+    job = {
+        "status": "running", "total": total, "done": 0, "failed": 0,
+        "current": "", "started_at": time.time(), "finished_at": 0,
+    }
+    _ANALYZE_JOBS[key] = job
+    llm = _llm(request, account_id)
+
+    def progress(done: int, total_: int, failed: int, name: str) -> None:
+        job.update({"done": done, "total": total_, "failed": failed, "current": name})
+
+    async def run() -> None:
+        try:
+            result = await svc.analyze_pending(llm, progress=progress)
+            job.update({
+                "status": "done", "done": int(result or 0),
+                "failed": int(job.get("failed") or 0),
+                "finished_at": time.time(),
+            })
+        except Exception as e:  # noqa: BLE001
+            job.update({"status": "error", "error": str(e)[:300], "finished_at": time.time()})
+
+    asyncio.create_task(run())
+    return {"ok": True, "job": job}
+
+
+@router.get("/analyze_pending/status")
+def analyze_pending_status(account_id: str = ""):
+    return {"ok": True, "job": _ANALYZE_JOBS.get("pending:" + (account_id or "default"))}
+
+
+@router.post("/sync_qq")
+async def sync_qq(request: Request, account_id: str = ""):
+    """按账号把 QQ 收藏和本地表情库做一次双向互补。"""
+    acc = account_id or request.query_params.get("account_id", "")
+    gw = getattr(request.app.state, "gateway", None)
+    rt = gw.get(acc) if gw is not None else None
+    if rt is None:
+        return {"ok": False, "error": "没有这个账号"}
+    svc = _svc(request, acc)
+    result = await QQStickerSync(acc, Settings(request.app.state.db, account_id=acc), svc, getattr(rt, "client", None)).sync()
+    return result
 
 
 @router.get("")
@@ -80,6 +132,14 @@ def list_stickers(request: Request, account_id: str = "", q: str = "", scope: st
 @router.get("/status")
 def status(request: Request, account_id: str = ""):
     return _svc(request, account_id).status()
+
+
+@router.get("/thumb/{md5}")
+def thumb(md5: str, request: Request, account_id: str = "", size: int = 160):
+    p = _svc(request, account_id).thumb(md5, size=size)
+    if p is None:
+        return {"ok": False, "error": "没有这张表情"}
+    return FileResponse(str(p), media_type="image/jpeg", filename=p.name)
 
 
 @router.get("/image/{md5}")
@@ -175,29 +235,37 @@ async def import_qq(req: ImportQQIn, request: Request):
 
 class UpdateIn(BaseModel):
     account_id: str = ""
-    name: str = ""
-    tags: list[str] = []
+    name: str | None = None
+    tags: list[str] | None = None
     scope: str = ""
     enabled: bool | None = None
-    meaning: str = ""
-    emotion: str = ""
-    use_when: str = ""
-    avoid_when: str = ""
+    description: str | None = None
+    text: str | None = None
+    analysis_hint: str | None = None
+    meaning: str | None = None
+    emotion: str | None = None
+    use_when: str | None = None
+    avoid_when: str | None = None
 
 
 @router.post("/{md5}/update")
 def update(md5: str, req: UpdateIn, request: Request):
     return _svc(request, req.account_id).update(
         md5, name=req.name, tags=req.tags, scope=req.scope, enabled=req.enabled,
+        description=req.description, text=req.text, analysis_hint=req.analysis_hint,
         meaning=req.meaning, emotion=req.emotion,
         use_when=req.use_when, avoid_when=req.avoid_when,
     )
 
 
+class AnalyzeIn(BaseModel):
+    hint: str = ""
+
+
 @router.post("/{md5}/analyze")
-async def analyze(md5: str, request: Request, account_id: str = ""):
+async def analyze(md5: str, request: Request, account_id: str = "", req: AnalyzeIn | None = None):
     svc = _svc(request, account_id)
-    return await svc.analyze(md5, _llm(request, account_id))
+    return await svc.analyze(md5, _llm(request, account_id), hint=(req.hint if req else ""))
 
 
 @router.delete("/{md5}")

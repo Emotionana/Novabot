@@ -107,11 +107,21 @@ class AccessService:
         return text or f"{subject}，要同意吗？"
 
     async def _classify(self, rt, text: str) -> str:
+        # 先做确定性判断；确认请求的“同意/拒绝”不值得依赖小模型。
+        low = str(text or "").strip().lower()
+        if low in ("同意", "可以", "好", "行", "确认", "是", "嗯", "对", "ok", "yes", "approve"):
+            return "YES"
+        if low in ("不同意", "不行", "拒绝", "取消", "不要", "不", "算了", "no", "reject"):
+            return "NO"
+        if any(x in low for x in ("不同意", "不行", "拒绝", "取消", "不要", "算了")):
+            return "NO"
+        if any(x in low for x in ("同意", "可以", "确认", "批准")):
+            return "YES"
         result = await self._model_text(
             rt,
             "判断用户是否同意一个访问请求。只回答 YES、NO 或 UNCLEAR，不要输出别的。",
             f"用户回复：{text[:300]}",
-            max_tokens=5,
+            max_tokens=24,
         )
         val = result.upper()
         if "YES" in val or "同意" in result or "可以" in result:
@@ -177,12 +187,52 @@ class AccessService:
             if notice == "group_increase" and self_id and str(event.get("user_id") or "") == self_id:
                 group_id = str(event.get("group_id") or "")
                 requester = str(event.get("operator_id") or event.get("invitor_id") or "")
+                # 有些 OneBot 入群通知不带 operator_id；回查刚刚同意的邀请，
+                # 否则会把主人拉的群误判成“未知操作者”。
+                if group_id and not requester and self.db is not None:
+                    try:
+                        row = self.db.query_one(
+                            "SELECT requester_qq FROM access_requests "
+                            "WHERE account_id=? AND target_id=? AND kind IN ('group_invite','group_join') "
+                            "AND status='accepted' ORDER BY id DESC LIMIT 1",
+                            [rt.id, group_id],
+                        )
+                        if row:
+                            requester = str(row["requester_qq"] or "")
+                    except Exception as e:  # noqa: BLE001
+                        log.debug("回查入群邀请失败：%s", e)
+                # 被拉进群时已经入群，不再往新群发确认。
                 if group_id and requester and self._allowed(rt, requester, "invite_group", f"group:{group_id}"):
-                    return await self._create(
-                        rt, kind="group_join", target_id=group_id, requester=requester,
-                        chat_id=f"group:{group_id}", flag="",
-                        subject=f"我被拉进群 {group_id}",
-                    )
+                    self._whitelist_add(rt.id, "security.group_whitelist", group_id)
+                    log.info("已加入群 %s，直接同步群白名单", group_id)
+                    owner = str(self._settings(rt.id).get("security.owner_qq") or "")
+                    if owner:
+                        try:
+                            await self.manager.send_to_chat(
+                                rt.id, f"private:{owner}",
+                                f"我被 {requester} 拉进群 {group_id}，已加入并同步白名单。",
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("告知主人加群失败：%s", e)
+                elif group_id:
+                    # 没有邀请权限：退出新群，并私聊告知主人。
+                    try:
+                        if rt.client is not None:
+                            await rt.client.call("set_group_leave", {
+                                "group_id": int(group_id) if group_id.isdigit() else group_id,
+                            })
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("退出未授权群 %s 失败：%s", group_id, e)
+                    owner = str(self._settings(rt.id).get("security.owner_qq") or "")
+                    if owner:
+                        who = requester or "未知操作者"
+                        try:
+                            await self.manager.send_to_chat(
+                                rt.id, f"private:{owner}",
+                                f"我被 {who} 拉进群 {group_id}，但对方没有邀请权限，已退出。",
+                            )
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("告知主人未授权拉群失败：%s", e)
                 return True
 
             if notice == "friend_add":
@@ -248,10 +298,11 @@ class AccessService:
             if ok:
                 self._whitelist_add(account_id, "security.private_whitelist", target)
         elif kind == "leave_group":
-            if client is not None and target:
-                await client.call("set_group_leave", {"group_id": int(target) if target.isdigit() else target})
-            self._whitelist_remove(account_id, "security.group_whitelist", target)
-        elif kind == "delete_friend":
+            if ok:
+                if client is not None and target:
+                    await client.call("set_group_leave", {"group_id": int(target) if target.isdigit() else target})
+                self._whitelist_remove(account_id, "security.group_whitelist", target)
+        elif kind == "delete_friend" and ok:
             if client is not None and target:
                 await client.call("delete_friend", {"user_id": int(target) if target.isdigit() else target})
             self._whitelist_remove(account_id, "security.private_whitelist", target)
@@ -282,6 +333,21 @@ class AccessService:
         text = (msg.text or "").strip()
         if not text:
             return False
+        if msg.chat_type is ChatType.PRIVATE:
+            # 私聊里允许带群号退群；群号只接受 5–12 位，避免误把普通聊天当命令。
+            leave = re.search(
+                r"(?:退出|退|离开).{0,6}(?:群|群聊)[：:\s]*(\d{5,12})",
+                text,
+            )
+            if leave:
+                group_id = leave.group(1)
+                if not self._allowed(rt, str(msg.sender_qq), "invite_group", msg.chat_id):
+                    return False
+                return await self._create(
+                    rt, kind="leave_group", target_id=group_id, requester=str(msg.sender_qq),
+                    chat_id=msg.chat_id, flag="", subject=f"要让我退出群 {group_id} 吗",
+                )
+
         if msg.chat_type is ChatType.GROUP and re.search(r"(退群|离开这个群|别在这个群)", text):
             if not self._allowed(rt, str(msg.sender_qq), "invite_group", msg.chat_id):
                 return False
@@ -293,8 +359,10 @@ class AccessService:
             if not self._allowed(rt, str(msg.sender_qq), "recommend_contact", msg.chat_id):
                 return False
             target = ""
-            if msg.at_list:
-                target = str(msg.at_list[0])
+            bot_qq = str(getattr(rt, "bot_qq", "") or (msg.raw or {}).get("self_id") or "")
+            at_targets = [str(x) for x in (msg.at_list or []) if str(x) and str(x) != bot_qq and str(x) != "all"]
+            if at_targets:
+                target = at_targets[0]
             else:
                 m = re.search(r"\b(\d{5,12})\b", text)
                 if m:

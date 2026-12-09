@@ -10,12 +10,31 @@ from .settings import Settings
 
 # 分组 -> 允许同步的 key。不要用通配符，避免以后新增的接口/端口被误同步。
 SYNC_GROUPS: dict[str, list[str]] = {
+    "行为": [
+        "behavior.enabled", "behavior.poke_enabled", "behavior.poke_back_rate",
+        "behavior.poke_stranger", "behavior.poke_cooldown_sec",
+        "behavior.react_enabled",
+        "behavior.react_cooldown_sec", "behavior.react_reply_rate", "behavior.max_per_hour", "behavior.emojis",
+    ],
+    "聊天": [
+        "chat.private_access", "chat.group_access",
+        "chat.owner_title", "chat.owner_aliases",
+        "chat.text_convert_language", "chat.text_target_language",
+    ],
+    "语音": [
+        "voice.enabled", "voice.trigger_mode", "voice.with_text",
+        "voice.reply_mode", "voice.convert_rate",
+        "voice.language_convert", "voice.target_language",
+        "voice.min_chars", "voice.max_chars", "voice.reply_budget_sec",
+        "voice.sticky_max_sec", "voice.sticky_on_emotion",
+        "voice.allow_fallback", "voice.log_enabled",
+    ],
     "回复": [
         "reply.enabled", "reply.group_mode", "reply.max_per_min",
         "reply.min_gap_sec", "reply.owner_always", "reply.private_always",
         "reply.ignore_other_bots", "reply.blacklist_words", "reply.cooldown_sec",
         "reply.group_rate_window_sec", "reply.group_rate_max_msgs",
-        "reply.defer_judge", "reply.followup_sec", "reply.ignore_links_only",
+        "reply.defer_judge", "reply.context_messages", "reply.at_all_wake", "reply.followup_sec", "reply.ignore_links_only",
         "reply.ignore_min_chars", "reply.ignore_stickers",
         "reply.owner_max_per_min", "reply.probability",
         "reply.relevance_threshold",
@@ -32,7 +51,7 @@ SYNC_GROUPS: dict[str, list[str]] = {
     ],
     "媒体": [
         "media.enabled", "media.image_enabled", "media.voice_enabled",
-        "media.video_enabled", "media.vision_auto", "media.max_mb",
+        "media.video_enabled", "media.analyze_ambient", "media.vision_auto", "media.max_mb",
         "media.video_frames",
     ],
     "文件": [
@@ -59,6 +78,9 @@ SYNC_GROUPS: dict[str, list[str]] = {
         "memory.graph_enabled", "memory.profile_chars",
         "memory.prune_enabled", "memory.recent_count",
         "memory.vector_enabled", "memory.vector_sim_threshold",
+        "memory.embedding_provider", "memory.embedding_base_url",
+        "memory.embedding_model", "memory.embedding_dim",
+        "memory.embedding_batch", "memory.embedding_timeout_sec",
         "memory.walk_decay", "memory.walk_depth", "memory.walk_min_weight",
     ],
     "输出": [
@@ -68,6 +90,51 @@ SYNC_GROUPS: dict[str, list[str]] = {
         "output.split_chars", "output.split_max",
         "output.group_split_chars", "output.group_split_max",
         "output.part_delay_min", "output.part_delay_max",
+    ],
+    "关系": [
+        "persona.owner_full_affection", "persona.owner_full_familiarity",
+        "persona.state_initial_affection", "persona.familiarity_gain_per_reply",
+        "persona.familiarity_decay_per_day", "persona.affection_gain_per_reply",
+        "persona.energy_converge_per_min",
+    ],
+    "会话": [
+        "llm.private_session_compact_turns", "llm.private_session_rotate_turns",
+        "llm.group_session_compact_turns", "llm.group_session_rotate_turns",
+        "llm.private_recent_context_messages", "llm.group_recent_context_messages",
+        "llm.dsh_model", "llm.dsh_provider", "llm.dsh_reasoning_effort",
+        "llm.owner_private_model", "llm.owner_private_reasoning_effort",
+        "llm.other_private_model", "llm.other_private_reasoning_effort",
+        "llm.group_model", "llm.group_reasoning_effort",
+        "llm.bridge_router_enabled", "llm.bridge_default", "llm.bridge_failover",
+        "llm.owner_private_bridge", "llm.other_private_bridge", "llm.group_bridge",
+    ],
+    "联动": [
+        "llm.agent_type", "llm.antigravity_app_data_dir",
+        "collab.enabled", "collab.takeover_reply", "collab.takeover_brain",
+        "collab.takeover_read", "collab.takeover_write", "collab.takeover_web",
+        "collab.fallback_to_dsh", "collab.scene_owner_private",
+        "collab.scene_other_private", "collab.scene_group",
+        "collab.owner_private_agy_model",
+        "collab.other_private_agy_model", "collab.other_private_agy_effort",
+        "collab.group_agy_model", "collab.group_agy_effort",
+        "collab.isolated_data_dir", "llm.antigravity_reply_enabled",
+        "llm.antigravity_model", "llm.antigravity_effort",
+        "llm.antigravity_owner_private_effort",
+    ],
+    "工具": [
+        "tools.enabled", "tools.enabled_list", "tools.danger_confirm",
+        "tools.max_per_call", "tools.lazy_select", "tools.timeout_sec",
+    ],
+    "审批": [
+        "security.approval_mode", "security.approval_scopes",
+        "security.approval_qq_notify", "security.approval_timeout_sec",
+        "files.require_approval",
+        "resources.enabled", "resources.image_inline_mb",
+        "resources.video_inline_mb", "resources.guest_max_mb", "resources.owner_max_mb",
+    ],
+    "白名单": [
+        "chat.private_access", "chat.group_access",
+        "security.private_whitelist", "security.group_whitelist",
     ],
     "生活": [
         "proactive.enabled", "proactive.max_per_day",

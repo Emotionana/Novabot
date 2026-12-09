@@ -12,14 +12,28 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 import random
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+
+def encoded_image_segment(path: str) -> dict:
+    """把本地图片编码进 OneBot image 段；协议端读不到本机路径。"""
+    raw = Path(str(path)).read_bytes()
+    return {
+        "type": "image",
+        "data": {
+            "file": "base64://" + base64.b64encode(raw).decode(),
+            "sub_type": 1,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +101,10 @@ class OneBotClient:
         self._echo_seq = 0
         self.dropped = 0
         self._stop = asyncio.Event()
+        self.group_batch_seconds = 2.0
+        self.group_batch_seconds_fn = None
+        self._group_batches: dict[str, dict] = {}
+        self._group_batch_tasks: dict[str, asyncio.Task] = {}
         self._task: asyncio.Task | None = None
         # 事件处理不能堵在读循环里（发消息要等 echo，而 echo 只能由读循环读到）。
         # 所以事件派生成任务跑；同一会话仍串行，避免回复顺序错乱。
@@ -169,12 +187,13 @@ class OneBotClient:
         if self.cfg.token:
             headers["Authorization"] = f"Bearer {self.cfg.token}"
 
+        hb = max(5, int(self.cfg.heartbeat_sec or 30))
         log.info("连 OneBot：%s", self.cfg.url)
         self.ws = await websockets.connect(
             self.cfg.url,
             additional_headers=headers,
-            ping_interval=20,
-            ping_timeout=20,
+            ping_interval=hb,
+            ping_timeout=hb,
             max_size=16 * 1024 * 1024,   # 图片和转发可能很大
         )
         self.connected = True
@@ -231,6 +250,11 @@ class OneBotClient:
         # 私聊不占会话锁：任务执行中的后续消息要立刻送到 DSH 会话，
         # 由 GatewayManager 走 steer 快路径；群聊仍按群串行。
         if event.get("group_id"):
+            # 群消息先进入批次，防抖在群锁之前；普通消息不会因为后面的消息被丢掉，
+            # 批次结束时前几条只做录入，最后一条才生成回复。
+            if event.get("post_type") == "message" and not self._event_text(event).startswith("/"):
+                self._queue_group(key, event)
+                return
             lock = self._chat_locks.setdefault(key, asyncio.Lock())
             async with self._inflight, lock:
                 try:
@@ -241,6 +265,64 @@ class OneBotClient:
             async with self._inflight:
                 try:
                     await self.on_event(event)
+                except Exception:
+                    log.exception("事件处理出错")
+
+    @staticmethod
+    def _event_text(event: dict) -> str:
+        raw = event.get("raw_message")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+        parts = []
+        for seg in event.get("message") or []:
+            if isinstance(seg, dict) and seg.get("type") == "text":
+                parts.append(str((seg.get("data") or {}).get("text") or ""))
+        return "".join(parts).strip()
+
+    def _queue_group(self, group_key: str, event: dict) -> None:
+        who = str(event.get("user_id") or (event.get("sender") or {}).get("user_id") or "")
+        key = f"{group_key}:{who}"
+        batch = self._group_batches.setdefault(key, {"events": [], "flushing": False})
+        batch["events"].append(event)
+        old = self._group_batch_tasks.get(key)
+        if old is not None and not old.done() and not batch.get("flushing"):
+            old.cancel()
+        task = asyncio.create_task(self._flush_group(key))
+        self._group_batch_tasks[key] = task
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+
+    async def _flush_group(self, key: str) -> None:
+        """等这个人的消息安静下来；每个人独立计时，处理时按群锁排队。"""
+        try:
+            delay = self.group_batch_seconds_fn() if callable(self.group_batch_seconds_fn) else self.group_batch_seconds
+            await asyncio.sleep(max(0.0, float(delay or 0)))
+        except asyncio.CancelledError:
+            return
+        batch = self._group_batches.pop(key, None)
+        if not batch:
+            return
+        events = batch.get("events") or []
+        if not events:
+            return
+        batch["flushing"] = True
+        group_key = key.rsplit(":", 1)[0]
+        lock = self._chat_locks.setdefault(group_key, asyncio.Lock())
+        async with self._inflight, lock:
+            earlier = [
+                self._event_text(ev) for ev in events[:-1]
+                if self._event_text(ev).strip()
+            ]
+            for i, ev in enumerate(events):
+                if i < len(events) - 1:
+                    ev["_novabot_ingest"] = True
+                else:
+                    ev["_novabot_skip_debounce"] = True
+                    ev["_novabot_batch_count"] = len(events)
+                    if earlier:
+                        ev["_novabot_batch_text"] = "\n".join(earlier)[-1200:]
+                try:
+                    await self.on_event(ev)
                 except Exception:
                     log.exception("事件处理出错")
 
@@ -315,13 +397,25 @@ class OneBotClient:
             retry=retry,
         )
 
+    async def _wait_connected(self, timeout: float = 12.0) -> bool:
+        """等待断线重连恢复，避免瞬断直接丢消息。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.connected:
+                return True
+            await asyncio.sleep(0.4)
+        return self.connected
+
     async def _send_with_retry(self, action: str, params: dict, *, retry: int) -> dict:
         """发送失败重试。
 
         有些失败是永久的（被拉黑、群不存在），重试没用，直接抛。
+        断线瞬断（ConnectionClosedError / 没连上）等待重连后补发。
         """
         last = ""
         for i in range(retry + 1):
+            if not self.connected and i < retry:
+                await self._wait_connected(12.0)
             try:
                 return await self.call(action, params)
             except OneBotError as e:
@@ -331,10 +425,107 @@ class OneBotClient:
                 if any(x in msg for x in ("群不存在", "not found", "已解散", "被拉黑", "禁言")):
                     raise
                 if i < retry:
-                    wait = 1.5 * (i + 1)
-                    log.debug("%s 失败（%s），%.1fs 后重试", action, last[:60], wait)
-                    await asyncio.sleep(wait)
+                    if "没连上" in last or "断开" in last:
+                        await self._wait_connected(12.0)
+                    else:
+                        wait = 1.5 * (i + 1)
+                        log.debug("%s 失败（%s），%.1fs 后重试", action, last[:60], wait)
+                        await asyncio.sleep(wait)
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+                if i < retry:
+                    log.debug("%s 连接异常（%s），等待重连后重试", action, last[:80])
+                    await self._wait_connected(12.0)
+                else:
+                    raise OneBotError(last) from e
         raise OneBotError(last)
+
+    @staticmethod
+    def _history_messages(data) -> list[dict]:
+        if not isinstance(data, dict):
+            return []
+        body = data.get("data")
+        if isinstance(body, dict):
+            items = body.get("messages") or body.get("message") or []
+        elif isinstance(body, list):
+            items = body
+        else:
+            items = data.get("messages") or []
+        return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+    @staticmethod
+    def _is_record_message(msg: dict) -> bool:
+        body = msg.get("message")
+        if isinstance(body, list) and any(
+            str((s or {}).get("type") or "") in {"record", "voice"}
+            for s in body if isinstance(s, dict)
+        ):
+            return True
+        raw = str(msg.get("raw_message") or "")
+        return "[CQ:record" in raw or "[CQ:voice" in raw
+
+    async def _voice_in_history(self, chat_id: str, started: float) -> bool | None:
+        """超时后回查最近消息；True=已发出，False=没找到，None=查不了。"""
+        if chat_id.startswith("group:"):
+            action, params = "get_group_msg_history", {
+                "group_id": int(chat_id[6:]) if chat_id[6:].isdigit() else chat_id[6:],
+                "count": 8,
+            }
+        elif chat_id.startswith("private:"):
+            action, params = "get_friend_msg_history", {
+                "user_id": int(chat_id[8:]) if chat_id[8:].isdigit() else chat_id[8:],
+                "count": 8,
+            }
+        else:
+            return None
+        try:
+            data = await self.call(action, params, timeout=4.0)
+        except Exception:  # noqa: BLE001
+            return None
+        messages = self._history_messages(data)
+        if not messages:
+            return False
+        self_qq = str(self.self_id or self.cfg.bot_qq or "")
+        for msg in reversed(messages):
+            try:
+                at = float(msg.get("time") or 0)
+            except (TypeError, ValueError):
+                at = 0.0
+            if at and at < started - 3:
+                continue
+            sender = msg.get("sender") if isinstance(msg.get("sender"), dict) else {}
+            who = str(sender.get("user_id") or sender.get("id") or msg.get("user_id") or "")
+            if self_qq and who and who != self_qq:
+                continue
+            if self._is_record_message(msg):
+                return True
+        return False
+
+    async def _send_segments_once(self, chat_id: str, segments: list, *, retry: int) -> dict:
+        if chat_id.startswith("group:"):
+            return await self.send_group_msg(chat_id[6:], segments, retry=retry)
+        if chat_id.startswith("private:"):
+            return await self.send_private_msg(chat_id[8:], segments, retry=retry)
+        raise OneBotError(f"看不懂的 chat_id：{chat_id}")
+
+    async def _send_voice_with_reconcile(self, outbound, segments: list, chat_id: str) -> dict:
+        started = time.time()
+        first_error = ""
+        for attempt in range(2):
+            try:
+                return await self._send_segments_once(chat_id, segments, retry=0)
+            except OneBotError as e:
+                first_error = str(e)
+                seen = await self._voice_in_history(chat_id, started)
+                if seen is True:
+                    log.warning("语音发送超时，但历史回查已存在，按成功处理")
+                    return {"message_id": 0, "reconciled": True}
+                if seen is None:
+                    raise
+                if attempt == 0:
+                    log.warning("语音发送失败，历史未发现，补发一次：%s", first_error[:80])
+                    continue
+        raise OneBotError(first_error or "语音发送失败")
 
     async def send(self, outbound) -> dict | None:
         """把 OutboundMessage 发出去。
@@ -350,6 +541,12 @@ class OneBotClient:
                 return {"blocked": True}
         # 拼消息段
         segments: list[dict] = []
+        reply_to = str(getattr(outbound, "reply_to", "") or "").strip()
+        if reply_to:
+            segments.append({
+                "type": "reply",
+                "data": {"id": int(reply_to) if reply_to.lstrip("-").isdigit() else reply_to},
+            })
 
         for at in getattr(outbound, "at", []) or []:
             qq = str(at)
@@ -362,7 +559,25 @@ class OneBotClient:
 
         image = getattr(outbound, "image", None)
         if image:
-            segments.append({"type": "image", "data": {"file": image}})
+            img_s = str(image)
+            if not img_s.startswith(("http://", "https://", "base64://", "file://")) and Path(img_s).is_file():
+                try:
+                    segments.append({"type": "image", "data": {"file": "base64://" + base64.b64encode(Path(img_s).read_bytes()).decode()}})
+                except OSError as e:
+                    log.warning("图片文件读取失败，跳过：%s", e)
+            else:
+                segments.append({"type": "image", "data": {"file": img_s}})
+
+        video = getattr(outbound, "video", None)
+        if video:
+            vid_s = str(video)
+            if not vid_s.startswith(("http://", "https://", "base64://", "file://")) and Path(vid_s).is_file():
+                try:
+                    segments.append({"type": "video", "data": {"file": "base64://" + base64.b64encode(Path(vid_s).read_bytes()).decode()}})
+                except OSError as e:
+                    log.warning("视频文件读取失败，跳过：%s", e)
+            else:
+                segments.append({"type": "video", "data": {"file": vid_s}})
 
         sticker = getattr(outbound, "sticker", None)
         sticker_emoji_id = str(getattr(outbound, "sticker_emoji_id", "") or "")
@@ -379,14 +594,15 @@ class OneBotClient:
                 except OneBotError:
                     pass  # 协议端不支持时回退成普通图片
         if sticker:
-            # 本地表情优先走 image + sub_type=1；协议端不支持时仍按图片发
-            segments.append({"type": "image", "data": {"file": str(sticker), "sub_type": 1}})
+            # 本地路径协议端读不到，会变成空壳；内嵌 base64 发送。
+            try:
+                segments.append(encoded_image_segment(str(sticker)))
+            except OSError as e:
+                log.warning("表情文件读取失败，跳过：%s", e)
 
         voice = getattr(outbound, "voice", None)
         if voice:
             # 语音一般传 base64 或本地路径，不同实现不一样
-            import base64
-
             if isinstance(voice, bytes):
                 segments.append(
                     {"type": "record", "data": {"file": "base64://" + base64.b64encode(voice).decode()}}
@@ -396,7 +612,6 @@ class OneBotClient:
 
         file_path = getattr(outbound, "file", None)
         if file_path:
-            from pathlib import Path
 
             name = getattr(outbound, "file_name", "") or Path(str(file_path)).name
             chat_id = getattr(outbound, "chat_id", "") or ""
@@ -404,23 +619,24 @@ class OneBotClient:
                 return await self.call("upload_group_file", {
                     "group_id": int(chat_id[6:]) if chat_id[6:].isdigit() else chat_id[6:],
                     "file": str(file_path), "name": name,
-                })
+                }, timeout=300.0)
             if chat_id.startswith("private:"):
                 return await self.call("upload_private_file", {
                     "user_id": int(chat_id[8:]) if chat_id[8:].isdigit() else chat_id[8:],
                     "file": str(file_path), "name": name,
-                })
+                }, timeout=300.0)
             return None
 
         if not segments:
             return None
 
         chat_id = getattr(outbound, "chat_id", "") or ""
+        # 语音消息很慢，echo 超时后盲目重试会把同一段音频发两遍。
+        # 语音不自动重试；失败交给上层决定是否补文字。
         try:
-            if chat_id.startswith("group:"):
-                return await self.send_group_msg(chat_id[6:], segments)
-            if chat_id.startswith("private:"):
-                return await self.send_private_msg(chat_id[8:], segments)
+            if getattr(outbound, "voice", None):
+                return await self._send_voice_with_reconcile(outbound, segments, chat_id)
+            return await self._send_segments_once(chat_id, segments, retry=2)
         except OneBotError:
             fallback = str(getattr(outbound, "voice_fallback_text", "") or "")
             if getattr(outbound, "voice", None) and fallback:
@@ -436,6 +652,36 @@ class OneBotClient:
     # ==================================================================
     # 常用查询
     # ==================================================================
+
+    async def send_poke(self, user_id: str, group_id: str = "") -> dict:
+        """戳一戳：群里优先 group_poke，私聊优先 friend_poke，再回退 send_poke。"""
+        uid = int(user_id) if str(user_id).isdigit() else user_id
+        gid = int(group_id) if str(group_id).isdigit() else group_id
+        if gid:
+            for action, params in (
+                ("group_poke", {"group_id": gid, "user_id": uid}),
+                ("send_poke", {"group_id": gid, "user_id": uid}),
+            ):
+                try:
+                    return await self.call(action, params)
+                except OneBotError:
+                    continue
+        else:
+            for action, params in (
+                ("friend_poke", {"user_id": uid}),
+                ("send_poke", {"user_id": uid}),
+            ):
+                try:
+                    return await self.call(action, params)
+                except OneBotError:
+                    continue
+        raise OneBotError("当前协议端不支持戳一戳")
+
+    async def set_message_reaction(self, message_id: str, emoji_id: str) -> dict:
+        mid = int(message_id) if str(message_id).isdigit() else message_id
+        return await self.call("set_msg_emoji_like", {
+            "message_id": mid, "emoji_id": str(emoji_id), "set": True,
+        })
 
     async def get_login_info(self) -> dict:
         r = await self.call("get_login_info")

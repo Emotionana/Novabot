@@ -156,3 +156,117 @@ async def test_same_chat_is_serialized():
 
     await client.stop()
     await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_send_reply_and_at_segments():
+    client = OneBotClient(OneBotConfig(bot_qq="1", url="ws://test"), on_event=None)
+    fake = FakeWS()
+    client.ws = fake
+    client.connected = True
+    task = asyncio.create_task(client._read_loop())
+
+    await client.send(OutboundMessage(
+        chat_id="group:9", text="收到", reply_to="123", at=["456", "789"],
+    ))
+
+    message = fake.sent[0]["params"]["message"]
+    assert message[0] == {"type": "reply", "data": {"id": 123}}
+    assert message[1] == {"type": "at", "data": {"qq": "456"}}
+    assert message[2] == {"type": "at", "data": {"qq": "789"}}
+    assert message[3] == {"type": "text", "data": {"text": "收到"}}
+    await client.stop()
+    await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_voice_send_has_no_automatic_retry():
+    client = OneBotClient(OneBotConfig(bot_qq="1", url="ws://test"), on_event=None)
+    calls = []
+
+    async def fake_send(group_id, segments, *, retry=2):
+        calls.append(retry)
+        return {"message_id": 1}
+
+    client.send_group_msg = fake_send
+    await client.send(OutboundMessage(chat_id="group:1", voice=b"RIFFxxxx"))
+    assert calls == [0]
+
+    await client.send(OutboundMessage(chat_id="group:1", text="收到"))
+    assert calls == [0, 2]
+
+
+def _has_record(segments):
+    return any(str((s or {}).get("type")) == "record" for s in segments)
+
+
+@pytest.mark.asyncio
+async def test_voice_timeout_reconciles_from_history_without_resend():
+    from app.gateway.onebot import OneBotError
+
+    client = OneBotClient(OneBotConfig(bot_qq="1", url="ws://test"), on_event=None)
+    sends = []
+
+    async def fake_send(group_id, segments, *, retry=2):
+        sends.append((retry, segments))
+        raise OneBotError("timeout")
+
+    async def fake_call(action, params, *, timeout=15):
+        return {"data": {"messages": [{
+            "time": 9999999999, "sender": {"user_id": "1"},
+            "message": [{"type": "record"}],
+        }]}}
+
+    client.send_group_msg = fake_send
+    client.call = fake_call
+    await client.send(OutboundMessage(chat_id="group:1", voice=b"RIFFxxxx"))
+    assert len(sends) == 1
+
+
+@pytest.mark.asyncio
+async def test_voice_timeout_retries_when_history_has_no_record():
+    from app.gateway.onebot import OneBotError
+
+    client = OneBotClient(OneBotConfig(bot_qq="1", url="ws://test"), on_event=None)
+    sends = []
+
+    async def fake_send(group_id, segments, *, retry=2):
+        sends.append((retry, segments))
+        if len(sends) == 1:
+            raise OneBotError("timeout")
+        return {"message_id": 2}
+
+    async def fake_call(action, params, *, timeout=15):
+        return {"data": {"messages": []}}
+
+    client.send_group_msg = fake_send
+    client.call = fake_call
+    await client.send(OutboundMessage(chat_id="group:1", voice=b"RIFFxxxx"))
+    assert len(sends) == 2
+    assert all(_has_record(s[1]) for s in sends)
+
+
+@pytest.mark.asyncio
+async def test_voice_retry_failure_falls_back_to_text():
+    from app.gateway.onebot import OneBotError
+
+    client = OneBotClient(OneBotConfig(bot_qq="1", url="ws://test"), on_event=None)
+    sends = []
+
+    async def fake_send(group_id, segments, *, retry=2):
+        sends.append((retry, segments))
+        if _has_record(segments):
+            raise OneBotError("timeout")
+        return {"message_id": 3}
+
+    async def fake_call(action, params, *, timeout=15):
+        return {"data": {"messages": []}}
+
+    client.send_group_msg = fake_send
+    client.call = fake_call
+    await client.send(OutboundMessage(
+        chat_id="group:1", voice=b"RIFFxxxx", voice_only=True,
+        voice_fallback_text="回退文字",
+    ))
+    assert len([s for s in sends if _has_record(s[1])]) == 2
+    assert any(any(seg.get("type") == "text" for seg in s[1]) for s in sends)

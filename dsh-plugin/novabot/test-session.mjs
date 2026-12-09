@@ -49,7 +49,7 @@ const req = {
   async *[Symbol.asyncIterator]() {
     yield Buffer.from(JSON.stringify({
       system: 'sys', session_id: 'private:model-test-' + Date.now(),
-      messages: [{ role: 'user', content: '你好' }], bot_name: '小助手', account_id: 'acc-demo',
+      messages: [{ role: 'user', content: '你好' }], bot_name: '若娜瓦', account_id: 'acc-ronova',
       permissions: { read: true, write: false, delete: false, shell: false, file_send: false },
       model: { model: 'deepseek-flash', reasoningEffort: 'low' },
     }))

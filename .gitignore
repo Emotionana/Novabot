@@ -9,15 +9,24 @@ dist/
 .ruff_cache/
 .mypy_cache/
 
-# 运行时数据：只保留内置词典 data/dict
-data/*
-!data/dict/
-!data/dict/**
+# 运行时数据（词典要留，库和日志不要）
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/logs/
+data/files/
+data/backups/
 
-# 本地配置：可能含 API key、端口、本机路径
+# 本地配置：含 API key
 config/local.toml
 
-# 本地构建与运行产物
-backups/
+# 虚拟环境与工作区临时文件
+.venv-desktop/
 workspaces/
+backups/
+tmp_*
+tmp-*
+*.bak-*
+
+# 设计稿归档包
 design/*.zip

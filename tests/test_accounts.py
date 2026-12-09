@@ -21,10 +21,10 @@ from tests.helpers import group_msg
 def test_create_and_list(db):
     st = AccountStore(db)
 
-    acc = st.create({"name": "小助手", "bot_qq": "10001", "url": "ws://127.0.0.1:3001"})
+    acc = st.create({"name": "若娜瓦", "bot_qq": "10001", "url": "ws://127.0.0.1:3001"})
 
     assert acc["id"].startswith("acc-")
-    assert acc["name"] == "小助手"
+    assert acc["name"] == "若娜瓦"
     listed = st.list()
     assert [a["id"] for a in listed] == [acc["id"]]
 
@@ -181,8 +181,8 @@ def test_persona_is_per_account(db, settings):
     from app.settings import Settings
 
     ps = PersonaSystem(db, settings)
-    ps.save_card(PersonaCard(id="p-a", account_id="acc-a", name="小助手", identity="你是 A"))
-    ps.save_card(PersonaCard(id="p-b", account_id="acc-b", name="助手乙", identity="你是 B"))
+    ps.save_card(PersonaCard(id="p-a", account_id="acc-a", name="若娜瓦", identity="你是 A"))
+    ps.save_card(PersonaCard(id="p-b", account_id="acc-b", name="哥伦比娅", identity="你是 B"))
 
     settings.set("persona.current", "p-a")                      # 全局默认
     Settings(db, account_id="acc-b").set("persona.current", "p-b")  # B 号覆盖
@@ -190,8 +190,8 @@ def test_persona_is_per_account(db, settings):
     prompt_a = ps.build_system_prompt(account_id="acc-a")
     prompt_b = ps.build_system_prompt(account_id="acc-b")
 
-    assert "小助手" in prompt_a
-    assert "助手乙" in prompt_b
+    assert "若娜瓦" in prompt_a
+    assert "哥伦比娅" in prompt_b
 
 
 def test_reorder_accounts(db):

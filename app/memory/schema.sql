@@ -393,6 +393,7 @@ CREATE TABLE IF NOT EXISTS persona_cards (
   account_id  TEXT NOT NULL,
   name        TEXT NOT NULL,
   avatar      TEXT,
+  owner_title TEXT DEFAULT '',
   alias       TEXT,
   identity    TEXT,
   background  TEXT,
@@ -430,6 +431,27 @@ CREATE TABLE IF NOT EXISTS persona_state (
   energy      REAL NOT NULL DEFAULT 0.7,
   patience    REAL NOT NULL DEFAULT 0.6,
   updated_at  REAL NOT NULL,
+  PRIMARY KEY (persona_id, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS persona_relations (
+  persona_id       TEXT NOT NULL,
+  account_id       TEXT NOT NULL DEFAULT '',
+  person_qq        TEXT NOT NULL,
+  familiarity      REAL NOT NULL DEFAULT 0,
+  affection        REAL NOT NULL DEFAULT 0.3,
+  last_interaction REAL NOT NULL DEFAULT 0,
+  last_decay_at    REAL NOT NULL DEFAULT 0,
+  updated_at      REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (persona_id, account_id, person_qq)
+);
+
+CREATE TABLE IF NOT EXISTS persona_energy_state (
+  persona_id TEXT NOT NULL,
+  chat_id    TEXT NOT NULL,
+  target     REAL NOT NULL DEFAULT 0.7,
+  phase      TEXT NOT NULL DEFAULT '',
+  tick_at    REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (persona_id, chat_id)
 );
 

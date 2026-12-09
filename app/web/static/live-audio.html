@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Novabot 直播音频</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101014; color: #e8e8ee;
+    font: 13px/1.6 system-ui, "Microsoft YaHei", sans-serif; display: grid; place-items: center; }
+  .box { text-align: center; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #666; display: inline-block;
+    margin-right: 6px; vertical-align: middle; }
+  .dot.on { background: #35c07a; box-shadow: 0 0 0 4px #35c07a33; }
+  .hint { color: #8b8b96; font-size: 12px; margin-top: 6px; }
+  #start { margin-top: 14px; padding: 8px 18px; border-radius: 8px; border: 1px solid #3a3a44;
+    background: #1c1c22; color: #e8e8ee; font-size: 13px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div><span class="dot" id="dot"></span><span id="state">未连接</span></div>
+  <div class="hint">Novabot 直播音频（OBS 浏览器源）</div>
+  <button id="start">启用声音</button>
+  <div class="hint" id="detail"></div>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '';
+const dot = document.getElementById('dot');
+const state = document.getElementById('state');
+const detail = document.getElementById('detail');
+let ctx = null, ws = null, nextTime = 0, played = 0;
+
+function setState(text, on) {
+  state.textContent = text;
+  dot.classList.toggle('on', !!on);
+}
+
+async function start() {
+  ctx = new AudioContext({ sampleRate: 32000 });
+  if (ctx.state === 'suspended') await ctx.resume();
+  connect();
+  document.getElementById('start').style.display = 'none';
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/api/modules/live/audio-ws?token=${encodeURIComponent(token)}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { setState('已连接，等待声音', true); nextTime = 0; };
+  ws.onclose = () => {
+    setState('连接断开，3 秒后重连', false);
+    setTimeout(connect, 3000);
+  };
+  ws.onerror = () => setState('连接出错', false);
+  ws.onmessage = (e) => play(e.data);
+}
+
+function play(buf) {
+  if (!ctx || !buf || !buf.byteLength) return;
+  const i16 = new Int16Array(buf);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768;
+  const audio = ctx.createBuffer(1, f32.length, 32000);
+  audio.copyToChannel(f32, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = audio;
+  src.connect(ctx.destination);
+  const now = ctx.currentTime;
+  const at = Math.max(now + 0.06, nextTime);
+  nextTime = at + audio.duration;
+  src.start(at);
+  played += 1;
+  if (played % 25 === 0) detail.textContent = `已播 ${played} 块 · 缓冲 ${Math.max(0, nextTime - ctx.currentTime).toFixed(2)}s`;
+}
+
+document.getElementById('start').addEventListener('click', start);
+</script>
+</body>
+</html>

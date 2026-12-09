@@ -41,6 +41,7 @@ class Param:
     secret: bool = False          # 读取时打码（token/密码）
     hidden: bool = False          # 不在通用设置页展示，由专用页面控制
     order: int = 0                # 同一分组内的展示顺序，小的在前
+    scope: str = "account"        # global（整机唯一） / account（按 Bot 继承覆盖）
 
     def to_dict(self) -> dict:
         return {
@@ -60,6 +61,7 @@ class Param:
             "restart": self.restart,
             "secret": self.secret,
             "hidden": self.hidden,
+            "scope": self.scope,
         }
 
 

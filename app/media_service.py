@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import logging
 import mimetypes
 import subprocess
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import httpx
 
+from . import media_assets
 from .models import InboundMessage, MediaItem
 
 try:
@@ -31,6 +33,10 @@ log = logging.getLogger(__name__)
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VISION_MAX_SIDE = 1600
+
+# 图片分析不再用几百 token 的低上限；复杂 OCR/长描述需要足够输出预算。
+VISION_MIN_TOKENS = 8000
+OCR_MIN_TOKENS = 6000
 
 VISION_PROMPT = (
     "先逐字抄写图片/表情包里所有可见文字，保留原有换行；没有文字就明确说没有文字。"
@@ -76,6 +82,8 @@ class MediaService:
         self.settings.get("media.voice_enabled")
         self.settings.get("media.video_enabled")
         self.settings.get("media.vision_mode")
+        self.settings.get("media.dsh_vision_provider")
+        self.settings.get("media.dsh_vision_model")
         self.settings.get("media.vision_base_url")
         self.settings.get("media.vision_api_key")
         self.settings.get("media.vision_model")
@@ -117,10 +125,110 @@ class MediaService:
             return bool(self._get("media.video_enabled", True))
         return True
 
+    async def cache(self, msg: InboundMessage) -> int:
+        """只下载图片/表情并落盘，不做视觉分析；需要回复时再读缓存。"""
+        if not self.enabled or not getattr(msg, "media", None):
+            return 0
+        cache_dir = self.root / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        n = 0
+        for item in msg.media:
+            if item.kind not in ("image", "sticker"):
+                continue
+            if not self.kind_enabled(item.kind):
+                continue
+            if item.cached_path and Path(item.cached_path).is_file():
+                continue
+            try:
+                data, mime = await self._download(msg, item)
+            except Exception as e:  # noqa: BLE001
+                log.warning("媒体缓存下载失败（%s）：%s", item.kind, e)
+                continue
+            if not data:
+                continue
+            digest = hashlib.md5(data).hexdigest()
+            ext = {
+                "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+                "image/webp": ".webp", "image/avif": ".avif",
+            }.get((mime or "").split(";")[0].lower(), ".bin")
+            path = cache_dir / f"{digest}{ext}"
+            if not path.is_file():
+                path.write_bytes(data)
+            item.cached_path = str(path)
+            media_assets.remember(
+                self.db,
+                account_id=msg.account_id,
+                chat_id=msg.chat_id,
+                message_id=item.source_message_id or msg.message_id,
+                kind=item.kind,
+                cache_path=str(path),
+                mime=mime,
+                origin=item.origin,
+            )
+            n += 1
+        return n
+
+    async def recent_for(self, msg: InboundMessage, *, seconds: float = 1800, limit: int = 3) -> list[MediaItem]:
+        """同一发送者刚发过、还没分析的缓存图片，用于“先发图再叫 bot”。"""
+        if self.db is None:
+            return []
+        try:
+            rows = self.db.query(
+                """
+                SELECT e.event_at, e.sender_qq, e.raw, m.kind, m.cache_path, m.mime, m.message_id
+                FROM episodes e
+                JOIN media_assets m
+                  ON m.account_id = e.account_id
+                 AND m.chat_id = e.chat_id
+                 AND m.message_id = CAST(json_extract(e.raw, '$.message_id') AS TEXT)
+                WHERE e.account_id = ? AND e.chat_id = ? AND e.sender_qq = ?
+                  AND e.event_at < ? AND e.event_at >= ?
+                  AND COALESCE(json_extract(e.raw, '$.media_analyzed'), 0) = 0
+                  AND (e.text LIKE '%[图片]%' OR e.text LIKE '%[表情]%')
+                ORDER BY e.event_at DESC LIMIT ?
+                """,
+                [msg.account_id, msg.chat_id, msg.sender_qq,
+                 float(msg.event_at or 0), float(msg.event_at or 0) - max(1, seconds), max(1, limit)],
+            )
+        except Exception as e:  # noqa: BLE001
+            log.debug("查最近媒体失败：%s", e)
+            return []
+        out: list[MediaItem] = []
+        seen: set[str] = set()
+        for r in rows:
+            path = str(r["cache_path"] or "")
+            mid = str(r["message_id"] or "")
+            if not mid or mid in seen or not path or not Path(path).is_file():
+                continue
+            seen.add(mid)
+            out.append(MediaItem(
+                kind=str(r["kind"] or "image"), file=path, cached_path=path,
+                mime=str(r["mime"] or ""), origin="recent", source_message_id=mid,
+            ))
+        return out
+
+    def mark_analyzed(self, msg: InboundMessage, items: list[MediaItem]) -> None:
+        if self.db is None:
+            return
+        for item in items:
+            mid = str(item.source_message_id or "")
+            if not mid:
+                continue
+            try:
+                self.db.execute(
+                    "UPDATE episodes SET raw = json_set(COALESCE(raw, '{}'), '$.media_analyzed', 1) "
+                    "WHERE account_id = ? AND chat_id = ? "
+                    "AND CAST(json_extract(raw, '$.message_id') AS TEXT) = ?",
+                    [msg.account_id, msg.chat_id, mid],
+                )
+            except Exception as e:  # noqa: BLE001
+                log.debug("标记媒体已分析失败：%s", e)
+
     async def enrich(self, msg: InboundMessage) -> str:
         """下载并理解媒体，返回追加到当前消息的文本。失败不阻断聊天。"""
         if not self.enabled or not getattr(msg, "media", None):
             return ""
+        await self.cache(msg)
         notes: list[str] = []
         for item in msg.media:
             if not self.kind_enabled(item.kind):
@@ -155,6 +263,9 @@ class MediaService:
 
     async def _download(self, msg: InboundMessage, item: MediaItem) -> tuple[bytes, str]:
         limit = int(self._get("media.max_mb", 20) or 20) * 1024 * 1024
+        if item.cached_path and Path(item.cached_path).is_file():
+            data = Path(item.cached_path).read_bytes()
+            return data[:limit], _guess_mime(data, item.mime)
         raw_path = item.file or ""
         if item.url.startswith("base64://"):
             data = base64.b64decode(item.url[9:])
@@ -166,20 +277,23 @@ class MediaService:
         }
         errors = []
         if item.url.startswith(("http://", "https://")):
-            try:
-                async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c, \
-                        c.stream("GET", item.url, headers=headers) as r:
-                    r.raise_for_status()
-                    chunks = bytearray()
-                    async for chunk in r.aiter_bytes(65536):
-                        chunks.extend(chunk)
-                        if len(chunks) > limit:
-                            raise RuntimeError("媒体超过大小上限")
-                    data = bytes(chunks)
-                    ctype = r.headers.get("content-type", "")
-                    return data, _guess_mime(data, ctype or item.mime)
-            except Exception as e:  # noqa: BLE001
-                errors.append(str(e)[:160])
+            for attempt in range(3):
+                try:
+                    async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c, \
+                            c.stream("GET", item.url, headers=headers) as r:
+                        r.raise_for_status()
+                        chunks = bytearray()
+                        async for chunk in r.aiter_bytes(65536):
+                            chunks.extend(chunk)
+                            if len(chunks) > limit:
+                                raise RuntimeError("媒体超过大小上限")
+                        data = bytes(chunks)
+                        ctype = r.headers.get("content-type", "")
+                        return data, _guess_mime(data, ctype or item.mime)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(str(e)[:160])
+                    if attempt < 2:
+                        await asyncio.sleep(0.6 * (attempt + 1))
         if raw_path and Path(raw_path).is_file():
             data = Path(raw_path).read_bytes()
             return data[:limit], _guess_mime(data, item.mime)
@@ -230,8 +344,51 @@ class MediaService:
         return data, mime or _guess_mime(data)
 
     @staticmethod
+    def _animated_contact_sheet(im) -> bytes | None:
+        """把动图均匀抽 4~6 帧拼成一张图，让视觉模型看到动作变化，而不是只看第一帧。"""
+        try:
+            total = int(getattr(im, "n_frames", 1) or 1)
+        except Exception:  # noqa: BLE001
+            total = 1
+        if total <= 1:
+            return None
+        count = min(6, total)
+        indexes = [round(i * (total - 1) / (count - 1)) for i in range(count)] if count > 1 else [0]
+        frames = []
+        for idx in indexes:
+            try:
+                im.seek(idx)
+                frame = im.convert("RGBA")
+                bg = Image.new("RGB", frame.size, "white")
+                bg.paste(frame, mask=frame.getchannel("A"))
+                frame = bg
+                frame.thumbnail((360, 360), Image.Resampling.LANCZOS)
+                frames.append(frame.copy())
+            except Exception:  # noqa: BLE001
+                continue
+        if not frames:
+            return None
+        cols = 3 if len(frames) > 2 else len(frames)
+        rows = (len(frames) + cols - 1) // cols
+        cw = max(f.width for f in frames)
+        ch = max(f.height for f in frames)
+        gap = 6
+        sheet = Image.new("RGB", (cols * cw + (cols + 1) * gap, rows * ch + (rows + 1) * gap), "white")
+        for i, frame in enumerate(frames):
+            x = gap + (i % cols) * (cw + gap)
+            y = gap + (i // cols) * (ch + gap)
+            sheet.paste(frame, (x + (cw - frame.width) // 2, y + (ch - frame.height) // 2))
+        sheet.thumbnail((VISION_MAX_SIDE, VISION_MAX_SIDE), Image.Resampling.LANCZOS)
+        out = BytesIO()
+        sheet.save(out, "JPEG", quality=88, optimize=True, progressive=False)
+        return out.getvalue()
+
+    @staticmethod
     def _normalize_image(data: bytes) -> tuple[bytes, str]:
         im = Image.open(BytesIO(data))
+        sheet = MediaService._animated_contact_sheet(im)
+        if sheet is not None:
+            return sheet, "image/jpeg"
         im.seek(0)
         im = ImageOps.exif_transpose(im)
         im.thumbnail((VISION_MAX_SIDE, VISION_MAX_SIDE), Image.Resampling.LANCZOS)
@@ -266,7 +423,10 @@ class MediaService:
             return value
         return self._get(f"media.vision_{name}", default)
 
-    async def vision_text(self, data: bytes, mime: str, prompt: str, *, max_tokens: int = 500, kind: str = "image") -> str:
+    async def vision_text(
+        self, data: bytes, mime: str, prompt: str, *,
+        max_tokens: int = 500, kind: str = "image", ocr: bool = True,
+    ) -> str:
         """给视觉模型一段自定义 prompt，返回文本。"""
         mode = self._vision_mode(kind)
         if mode == "off":
@@ -277,7 +437,7 @@ class MediaService:
             try:
                 text = await self._dsh_vision(data, mime, prompt, max_tokens=max_tokens)
                 if text:
-                    return await self._with_ocr(data, mime, text)
+                    return await self._with_ocr(data, mime, text) if ocr else text
             except Exception as e:  # noqa: BLE001
                 log.warning("DSH 视觉失败，回退单独视觉接口：%s", e)
         cfg = self._vision_config(mode, kind)
@@ -294,7 +454,7 @@ class MediaService:
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                 ],
             }],
-            "max_tokens": int(max_tokens),
+            "max_tokens": max(VISION_MIN_TOKENS, int(max_tokens)),
             "temperature": 0.1,
         }
         try:
@@ -309,7 +469,8 @@ class MediaService:
                 text = msg.get("content") or ""
                 if isinstance(text, list):
                     text = "".join(x.get("text", "") for x in text if isinstance(x, dict))
-                return await self._with_ocr(data, mime, str(text).strip()[:1200])
+                cleaned = str(text).strip()
+                return await self._with_ocr(data, mime, cleaned) if ocr else cleaned
         except Exception as e:  # noqa: BLE001
             log.warning("视觉识别失败：%s", e)
             return "视觉识别失败"
@@ -317,7 +478,7 @@ class MediaService:
     async def _with_ocr(self, data: bytes, mime: str, text: str) -> str:
         ocr = await self._ocr_text(data, mime)
         text = str(text or "").strip()
-        if ocr and ocr not in text:
+        if ocr and ocr.strip(" 。.!") not in ("没有文字", "无文字", "无") and ocr not in text:
             return (text + "\n【图中文字】\n" + ocr).strip()
         return text
 
@@ -336,7 +497,7 @@ class MediaService:
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}},
                 ],
             }],
-            "max_tokens": 800,
+            "max_tokens": OCR_MIN_TOKENS,
             "temperature": 0,
             "keep_alive": "0s",
         }
@@ -352,7 +513,7 @@ class MediaService:
                 text = msg.get("content") or ""
                 if isinstance(text, list):
                     text = "".join(x.get("text", "") for x in text if isinstance(x, dict))
-                return str(text).strip()[:2000]
+                return str(text).strip()
         except Exception as e:  # noqa: BLE001
             log.debug("本地 OCR 失败：%s", e)
             return ""
@@ -375,14 +536,22 @@ class MediaService:
         payload = {
             "prompt": prompt,
             "image": {"data": base64.b64encode(data).decode(), "mimeType": mime or "image/jpeg"},
-            "max_tokens": int(max_tokens),
+            "max_tokens": max(VISION_MIN_TOKENS, int(max_tokens)),
             "temperature": 0.1,
         }
+        vision_model = str(self._get("media.dsh_vision_model", "") or "").strip()
+        vision_provider = str(self._get("media.dsh_vision_provider", "") or "").strip()
+        if vision_model or vision_provider:
+            payload["model"] = {}
+            if vision_provider:
+                payload["model"]["provider"] = vision_provider
+            if vision_model:
+                payload["model"]["model"] = vision_model
         async with httpx.AsyncClient(timeout=120) as c:
             r = await c.post(base, json=payload, headers=headers)
         if r.status_code != 200:
             raise RuntimeError(f"DSH 视觉 HTTP {r.status_code}")
-        return str(r.json().get("reply") or "").strip()[:2000]
+        return str(r.json().get("reply") or "").strip()
 
     def _vision_config(self, mode: str, kind: str = "image"):
         if mode in ("custom", "chat", "dsh"):
@@ -485,7 +654,7 @@ class MediaService:
             probe = await asyncio.create_subprocess_exec(
                 ffmpeg, "-version", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW
             )
-            if await probe.wait() != 0:
+            if await asyncio.wait_for(probe.wait(), timeout=15) != 0:
                 return "视频：没有找到 ffmpeg，先装 ffmpeg 或填 media.ffmpeg_path"
             descriptions: list[str] = []
             for i in range(frames):
@@ -498,8 +667,18 @@ class MediaService:
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=_NO_WINDOW,
                 )
-                if await proc.wait() == 0 and out.is_file():
+                if await asyncio.wait_for(proc.wait(), timeout=30) == 0 and out.is_file():
                     descriptions.append(await self._vision(out.read_bytes(), "image/jpeg", kind="video"))
+            if not descriptions:
+                out0 = tmp / "frame_zero.jpg"
+                proc0 = await asyncio.create_subprocess_exec(
+                    ffmpeg, "-y", "-loglevel", "error", "-i", str(video),
+                    "-frames:v", "1", "-vf", "scale=640:-2", str(out0),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=_NO_WINDOW,
+                )
+                if await asyncio.wait_for(proc0.wait(), timeout=30) == 0 and out0.is_file():
+                    descriptions.append(await self._vision(out0.read_bytes(), "image/jpeg", kind="video"))
             audio = tmp / "audio.wav"
             proc = await asyncio.create_subprocess_exec(
                 ffmpeg, "-y", "-loglevel", "error", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", str(audio),
@@ -507,7 +686,7 @@ class MediaService:
                 creationflags=_NO_WINDOW,
             )
             transcript = ""
-            if await proc.wait() == 0 and audio.is_file():
+            if await asyncio.wait_for(proc.wait(), timeout=60) == 0 and audio.is_file():
                 transcript = await self._asr(audio.read_bytes(), "audio/wav")
             parts = [f"画面{idx + 1}：{d}" for idx, d in enumerate(descriptions) if d]
             if transcript:
