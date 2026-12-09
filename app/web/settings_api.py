@@ -301,16 +301,19 @@ async def set_one(req: SetReq, request: Request):
 
 @router.post("/set_many")
 async def set_many(req: SetManyReq, request: Request):
-    global_values = {k: v for k, v in req.values.items() if _is_global_key(k)}
-    local_values = {k: v for k, v in req.values.items() if not _is_global_key(k)}
-    out = _settings(request, "").set_many(global_values) if global_values else {}
-    cleared = 0
-    if local_values:
-        out.update(_settings(request, req.account_id).set_many(local_values))
-        if req.account_id == "" and req.apply_all:
-            cleared = _clear_bot_overrides_for_keys(request.app.state.db, list(local_values.keys()))
-    await _apply_side_effects(request, list(req.values.keys()))
-    return {"ok": True, "applied": out, "cleared_overrides": cleared}
+    try:
+        global_values = {k: v for k, v in req.values.items() if _is_global_key(k)}
+        local_values = {k: v for k, v in req.values.items() if not _is_global_key(k)}
+        out = _settings(request, "").set_many(global_values) if global_values else {}
+        cleared = 0
+        if local_values:
+            out.update(_settings(request, req.account_id).set_many(local_values))
+            if req.account_id == "" and req.apply_all:
+                cleared = _clear_bot_overrides_for_keys(request.app.state.db, list(local_values.keys()))
+        await _apply_side_effects(request, list(req.values.keys()))
+        return {"ok": True, "applied": out, "cleared_overrides": cleared}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
 
 
 @router.post("/reset")

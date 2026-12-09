@@ -616,9 +616,12 @@ def create_app() -> FastAPI:
         if path == "/api/internal/progress":
             return await call_next(request)
         try:
+            from .web.panel_guard import LOOPBACK
+
             limit = int(auth_settings.get("security.rate_limit") or 0)
-            if limit > 0:
-                host_ip = str(request.client.host if request.client else "local")
+            host_ip = str(request.client.host if request.client else "local").split("%", 1)[0].strip("[]")
+            # 本机桌面面板频繁刷新/切换标签页与批量保存，不应被远程防爆破限流误伤；仅对非本机远端 IP 限流
+            if limit > 0 and host_ip and host_ip not in LOOPBACK and host_ip != "local":
                 now_ts = time.time()
                 win = [t for t in rate_buckets.get(host_ip, []) if now_ts - t < 60.0]
                 if len(win) >= limit:

@@ -1849,10 +1849,10 @@ defparam(
     restart=True,
 )
 defparam(
-    "security.rate_limit", "请求限流", "int", 60,
+    "security.rate_limit", "远端请求限流", "int", 120,
     group="安全", unit="次/分", scope="global",
-    desc="面板 API 每分钟最多调几次",
-    min=1, max=1000,
+    desc="远程/非本机 IP 访问面板 API 每分钟最多调几次（0=不限；本机桌面面板不限流）",
+    min=0, max=5000,
 )
 
 # ===========================================================================

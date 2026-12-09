@@ -523,7 +523,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
   let channel = 'native'
   if (curProvider === 'newapi' || curProvider === 'trae' || (!curProvider && isTraeModelId(curModel))) {
     channel = 'trae'
-  } else if (curProvider) {
+  } else if (curProvider && curProvider !== 'deepseek-account') {
     channel = 'custom'
   }
 

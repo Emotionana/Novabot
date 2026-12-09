@@ -246,7 +246,15 @@ async function api(path, opts = {}) {
       showLogin()
       throw new Error('需要面板密码')
     }
-    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`
+      try {
+        const errData = await r.json()
+        const parts = [errData?.error, errData?.detail, errData?.reason].filter(Boolean)
+        if (parts.length) msg = parts.join('：')
+      } catch {}
+      throw new Error(msg)
+    }
     const data = await r.json()
     if (!skipCache) {
       _apiCache.set(path, { ts: Date.now(), data })
