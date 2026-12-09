@@ -133,23 +133,52 @@ async def retry(request: Request, acc_id: str):
     return {"ok": ok}
 
 
-@router.get("/impls")
-async def impls():
-    """支持的 OneBot 实现列表（给界面下拉用）。"""
-    from ..gateway.onebot import IMPL_PROFILES
+class CustomImplReq(BaseModel):
+    id: str
+    name: str = ""
+    card_path: str = "sender.card"
+    array_format: bool = True
+    auth_mode: str = "both"  # header | query | both
+    default_url: str = ""
+    default_listen: str = ""
+    default_reverse: bool = False
+    heartbeat_sec: int = 30
+    reconnect_sec: int = 5
+    extra_headers: dict[str, str] = {}
 
-    labels = {
-        "snowluma": "SnowLuma",
-        "napcat": "NapCat",
-        "lagrange": "Lagrange.OneBot",
-        "llonebot": "LLOneBot",
-        "go-cqhttp": "go-cqhttp",
-        "custom": "其他（自定义）",
-    }
-    return {
-        "ok": True,
-        "impls": [
-            {"id": k, "name": labels.get(k, k), "profile": v}
-            for k, v in IMPL_PROFILES.items()
-        ],
-    }
+
+@router.get("/impls")
+async def impls(request: Request):
+    """支持的 OneBot / 网关协议实现列表（内置 + 用户自定义）。"""
+    from ..gateway.onebot import list_all_profiles
+
+    db = getattr(request.app.state, "db", None)
+    return {"ok": True, "impls": list_all_profiles(db)}
+
+
+@router.post("/impls")
+async def save_impl(req: CustomImplReq, request: Request):
+    """新增或更新用户自定义网关协议配置，保存后立即生效。"""
+    from ..gateway.onebot import list_all_profiles, save_custom_profile
+
+    db = getattr(request.app.state, "db", None)
+    try:
+        item = save_custom_profile(db, req.id, req.model_dump())
+        return {"ok": True, "impl": item, "impls": list_all_profiles(db)}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+
+@router.delete("/impls/{impl_id}")
+async def delete_impl(impl_id: str, request: Request):
+    """删除用户自定义网关协议配置（内置协议不可删）。"""
+    from ..gateway.onebot import delete_custom_profile, list_all_profiles
+
+    db = getattr(request.app.state, "db", None)
+    try:
+        removed = delete_custom_profile(db, impl_id)
+        if not removed:
+            return {"ok": False, "error": "未找到该自定义协议"}
+        return {"ok": True, "impls": list_all_profiles(db)}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}

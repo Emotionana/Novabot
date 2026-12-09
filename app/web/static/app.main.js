@@ -311,14 +311,28 @@ function openAccountModal() {
   const mask = h('div', { class: 'modal-mask' })
   const implSel = h('select', {})
   const inputs = {}
+  let implCatalog = []
 
-  // 先拉实现列表
+  // 先拉实现列表（含用户自定义协议）
   api('/api/gateway/impls').then(r => {
-    for (const i of (r.impls || [])) {
-      implSel.append(h('option', { value: i.id }, i.name))
+    implCatalog = r.impls || []
+    for (const i of implCatalog) {
+      implSel.append(h('option', { value: i.id }, i.name + (i.custom ? '（自定义）' : '')))
     }
   }).catch(() => {
     implSel.append(h('option', { value: 'snowluma' }, 'SnowLuma'))
+    implSel.append(h('option', { value: 'custom' }, '其他（自定义）'))
+  })
+
+  implSel.addEventListener('change', () => {
+    const hit = implCatalog.find(x => x.id === implSel.value)
+    if (!hit || !hit.profile) return
+    const p = hit.profile
+    if (inputs.url && !inputs.url.value.trim() && p.default_url) inputs.url.placeholder = p.default_url
+    if (inputs.listen && !inputs.listen.value.trim() && p.default_listen) inputs.listen.placeholder = p.default_listen
+    if (inputs.reverse && typeof p.default_reverse === 'boolean') {
+      inputs.reverse.classList.toggle('on', p.default_reverse)
+    }
   })
 
   function row(label, key, opts = {}) {
@@ -351,11 +365,15 @@ function openAccountModal() {
       row('机器人 QQ', 'bot_qq', { placeholder: '', autocomplete: 'off' }),
       row('OneBot 端口', 'onebot_port', { type: 'number', placeholder: '自动分配' }),
     ),
-    row('实现', 'impl', { options: true, el: implSel,
-      hint: 'SnowLuma / NapCat / Lagrange 都支持' }),
-    row('连接地址', 'url', {
+    row('实现 / 网关协议', 'impl', { options: true, el: implSel,
+      hint: '支持内置及在「账号与扩展 → 网关协议配置」中新增的任意自定义协议' }),
+    row('连接地址（我们连协议端）', 'url', {
       placeholder: 'ws://127.0.0.1:6700',
-      hint: '留空就按端口自动生成',
+      hint: '留空就按端口或协议默认值自动生成',
+    }),
+    row('监听地址（正向 WS 时选填）', 'listen', {
+      placeholder: 'ws://127.0.0.1:6700',
+      hint: '开启下方正向 WS 且需指定自定义监听地址/路径时填写',
     }),
     row('Token', 'token', { type: 'password', placeholder: '没有就留空', autocomplete: 'new-password' }),
     h('div', { class: 'form-row' },
@@ -392,6 +410,7 @@ function openAccountModal() {
       onebot_port: Number(inputs.onebot_port.value) || 0,
       impl: inputs.impl.value,
       url: inputs.url.value.trim(),
+      listen: inputs.listen ? inputs.listen.value.trim() : '',
       token: inputs.token.value,
       reverse: inputs.reverse.classList.contains('on'),
       enabled: true,
@@ -419,10 +438,26 @@ function openAccountEditModal(a) {
   const mask = h('div', { class: 'modal-mask' })
   const name = h('input', { type: 'text', class: 'wide', value: a.name || '' })
   const qq = h('input', { type: 'text', class: 'wide', value: a.bot_qq || '' })
+  const implSel = h('select', { class: 'wide' })
+  const curImpl = a.impl || 'snowluma'
+  api('/api/gateway/impls').then(r => {
+    const list = r.impls || []
+    let seenCur = false
+    for (const i of list) {
+      if (i.id === curImpl) seenCur = true
+      implSel.append(h('option', { value: i.id, selected: i.id === curImpl || null }, i.name + (i.custom ? '（自定义）' : '')))
+    }
+    if (!seenCur && curImpl) implSel.append(h('option', { value: curImpl, selected: true }, curImpl))
+  }).catch(() => {
+    implSel.append(h('option', { value: curImpl, selected: true }, curImpl))
+  })
   const url = h('input', { type: 'text', class: 'wide', value: a.url || '', placeholder: 'ws://127.0.0.1:6700' })
+  const listen = h('input', { type: 'text', class: 'wide', value: a.listen || '', placeholder: '正向 WS 监听地址（选填）' })
   const token = h('input', { type: 'password', class: 'wide', value: '', placeholder: a.token_set ? '已设置，留空不改' : '没有就留空' })
   const clearToken = h('input', { type: 'checkbox' })
   const port = h('input', { type: 'number', value: a.onebot_port || 0, placeholder: '自动分配' })
+  const reverse = h('div', { class: 'switch' + (a.reverse ? ' on' : '') })
+  reverse.addEventListener('click', () => reverse.classList.toggle('on'))
   const enabled = h('div', { class: 'switch' + (a.enabled ? ' on' : '') })
   enabled.addEventListener('click', () => enabled.classList.toggle('on'))
   const auto = h('div', { class: 'switch' + (a.auto_start ? ' on' : '') })
@@ -436,13 +471,16 @@ function openAccountEditModal(a) {
       h('div', { class: 'form-row' }, h('label', {}, '机器人 QQ'), qq),
       h('div', { class: 'form-row' }, h('label', {}, 'OneBot 端口'), port),
     ),
-    h('div', { class: 'form-row' }, h('label', {}, '连接地址'), url),
+    h('div', { class: 'form-row' }, h('label', {}, '网关协议实现'), implSel),
+    h('div', { class: 'form-row' }, h('label', {}, '连接地址（我们连协议端）'), url),
+    h('div', { class: 'form-row' }, h('label', {}, '监听地址（正向 WS 选填）'), listen),
     h('div', { class: 'form-row' }, h('label', {}, 'Token'), token,
       a.token_set ? h('label', { style: 'display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px' }, clearToken, '清空已保存的 Token（改回无密码连接）') : null),
-    h('div', { class: 'form-row' },
+    h('div', { class: 'form-row', style: 'flex-wrap:wrap;gap:12px' },
+      h('label', { style: 'display:flex;align-items:center;gap:8px' }, reverse, '正向 WS'),
       h('label', { style: 'display:flex;align-items:center;gap:8px' }, enabled, '启用'),
-      h('label', { style: 'display:flex;align-items:center;gap:8px;margin-left:14px' }, auto, '自动连接'),
-      h('label', { style: 'display:flex;align-items:center;gap:8px;margin-left:14px' }, locked, '锁定'),
+      h('label', { style: 'display:flex;align-items:center;gap:8px' }, auto, '自动连接'),
+      h('label', { style: 'display:flex;align-items:center;gap:8px' }, locked, '锁定'),
     ),
     h('div', { class: 'hint' }, '锁定后不能删除；删除需要两次确认。'),
     h('div', { class: 'hint' }, '改完保存会重新连接；Token 留空表示不改。'),
@@ -467,8 +505,11 @@ function openAccountEditModal(a) {
     const data = {
       name: name.value.trim(),
       bot_qq: qq.value.trim(),
+      impl: implSel.value || curImpl,
       url: url.value.trim(),
+      listen: listen.value.trim(),
       onebot_port: Number(port.value) || 0,
+      reverse: reverse.classList.contains('on'),
       enabled: enabled.classList.contains('on'),
       auto_start: auto.classList.contains('on'),
       locked: locked.classList.contains('on'),

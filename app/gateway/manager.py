@@ -253,20 +253,25 @@ class GatewayManager:
             return self.accounts[acc_id]
 
         from ..settings import Settings
+        from .onebot import load_custom_profiles, profile_of
 
         db = getattr(self.settings, "db", None)
+        if db is not None:
+            load_custom_profiles(db)
+        impl_name = str(cfg.get("impl") or "snowluma")
+        prof = profile_of(impl_name)
         acc_st = Settings(db, account_id=acc_id) if db is not None else None
-        default_reconnect = int((acc_st.get("gateway.reconnect_sec") if acc_st else None) or 5)
-        default_heartbeat = int((acc_st.get("gateway.heartbeat_sec") if acc_st else None) or 30)
+        default_reconnect = int((acc_st.get("gateway.reconnect_sec") if acc_st else None) or prof.get("reconnect_sec") or 5)
+        default_heartbeat = int((acc_st.get("gateway.heartbeat_sec") if acc_st else None) or prof.get("heartbeat_sec") or 30)
 
         ob_cfg = OneBotConfig(
             bot_qq=str(cfg.get("bot_qq") or ""),
             # 兼容配置文件里的两种叫法：url / onebot_url，token / onebot_token
-            url=str(cfg.get("url") or cfg.get("onebot_url") or ""),
-            listen=str(cfg.get("listen") or ""),
+            url=str(cfg.get("url") or cfg.get("onebot_url") or prof.get("default_url") or ""),
+            listen=str(cfg.get("listen") or prof.get("default_listen") or ""),
             token=str(cfg.get("token") or cfg.get("onebot_token") or ""),
-            impl=str(cfg.get("impl") or "snowluma"),
-            reverse=bool(cfg.get("reverse") or False),
+            impl=impl_name,
+            reverse=bool(cfg.get("reverse") if cfg.get("reverse") is not None else prof.get("default_reverse", False)),
             reconnect_sec=int(cfg.get("reconnect_sec") or default_reconnect),
             reconnect_max=int(cfg.get("reconnect_max") or 60),
             heartbeat_sec=int(cfg.get("heartbeat_sec") or default_heartbeat),

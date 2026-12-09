@@ -40,18 +40,205 @@ def encoded_image_segment(path: str) -> dict:
 # 不同实现的字段差异
 # ---------------------------------------------------------------------------
 
-IMPL_PROFILES = {
-    "snowluma": {"card_path": "sender.card", "array_format": True},
-    "napcat": {"card_path": "sender.card", "array_format": True},
-    "lagrange": {"card_path": "sender.card", "array_format": True},
-    "llonebot": {"card_path": "card", "array_format": True},
-    "go-cqhttp": {"card_path": "sender.card", "array_format": False},
-    "custom": {"card_path": "sender.card", "array_format": True},
+IMPL_PROFILES: dict[str, dict] = {
+    "snowluma": {
+        "name": "SnowLuma",
+        "card_path": "sender.card",
+        "array_format": True,
+        "auth_mode": "header",
+        "default_url": "ws://127.0.0.1:6700",
+        "default_listen": "",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
+    "napcat": {
+        "name": "NapCat",
+        "card_path": "sender.card",
+        "array_format": True,
+        "auth_mode": "header",
+        "default_url": "ws://127.0.0.1:3001",
+        "default_listen": "",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
+    "lagrange": {
+        "name": "Lagrange.OneBot",
+        "card_path": "sender.card",
+        "array_format": True,
+        "auth_mode": "header",
+        "default_url": "ws://127.0.0.1:8081",
+        "default_listen": "",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
+    "llonebot": {
+        "name": "LLOneBot",
+        "card_path": "card",
+        "array_format": True,
+        "auth_mode": "header",
+        "default_url": "ws://127.0.0.1:3001",
+        "default_listen": "",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
+    "go-cqhttp": {
+        "name": "go-cqhttp",
+        "card_path": "sender.card",
+        "array_format": False,
+        "auth_mode": "header",
+        "default_url": "ws://127.0.0.1:6700",
+        "default_listen": "",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
+    "custom": {
+        "name": "其他（自定义）",
+        "card_path": "sender.card",
+        "array_format": True,
+        "auth_mode": "both",
+        "default_url": "ws://127.0.0.1:3001",
+        "default_listen": "ws://127.0.0.1:6700",
+        "default_reverse": False,
+        "heartbeat_sec": 30,
+        "reconnect_sec": 5,
+        "extra_headers": {},
+    },
 }
+
+CUSTOM_PROFILES: dict[str, dict] = {}
+_CUSTOM_META_KEY = "gateway.custom_impls"
+
+
+def _normalize_profile(impl_id: str, raw: dict) -> dict:
+    auth_mode = str(raw.get("auth_mode") or "both").strip().lower()
+    if auth_mode not in ("header", "query", "both"):
+        auth_mode = "both"
+    extra_headers = raw.get("extra_headers")
+    clean_headers: dict[str, str] = {}
+    if isinstance(extra_headers, dict):
+        for k, v in extra_headers.items():
+            ks = str(k or "").strip()
+            if ks:
+                clean_headers[ks] = str(v or "")
+    return {
+        "name": str(raw.get("name") or impl_id).strip() or impl_id,
+        "card_path": str(raw.get("card_path") or "sender.card").strip() or "sender.card",
+        "array_format": bool(raw.get("array_format", True)),
+        "auth_mode": auth_mode,
+        "default_url": str(raw.get("default_url") or "").strip(),
+        "default_listen": str(raw.get("default_listen") or "").strip(),
+        "default_reverse": bool(raw.get("default_reverse", False)),
+        "heartbeat_sec": max(5, min(300, int(raw.get("heartbeat_sec") or 30))),
+        "reconnect_sec": max(1, min(120, int(raw.get("reconnect_sec") or 5))),
+        "extra_headers": clean_headers,
+    }
+
+
+def load_custom_profiles(db) -> dict[str, dict]:
+    """从 SQLite meta 表加载用户自定义网关协议配置并同步到内存。"""
+    if db is None:
+        return dict(CUSTOM_PROFILES)
+    loaded: dict[str, dict] = {}
+    try:
+        row = db.query_one("SELECT v FROM meta WHERE k = ?", [_CUSTOM_META_KEY])
+        if row and row["v"]:
+            data = json.loads(row["v"])
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    cid = str(k or "").strip().lower()
+                    if cid and isinstance(v, dict):
+                        loaded[cid] = _normalize_profile(cid, v)
+    except Exception:  # noqa: BLE001
+        return dict(CUSTOM_PROFILES)
+    CUSTOM_PROFILES.clear()
+    CUSTOM_PROFILES.update(loaded)
+    return dict(CUSTOM_PROFILES)
+
+
+def save_custom_profile(db, impl_id: str, data: dict) -> dict:
+    import re as _re
+
+    cid = str(impl_id or "").strip().lower()
+    if not _re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", cid):
+        raise ValueError("协议 ID 只能包含小写字母、数字、- 和 _，长度 1~32")
+    if cid in IMPL_PROFILES and cid != "custom":
+        raise ValueError(f"内置协议 {cid} 不可覆盖，请换一个新的自定义协议 ID")
+    cur = load_custom_profiles(db)
+    prof = _normalize_profile(cid, data)
+    cur[cid] = prof
+    if db is not None:
+        db.execute(
+            "INSERT OR REPLACE INTO meta (k, v, updated_at) VALUES (?, ?, ?)",
+            [_CUSTOM_META_KEY, json.dumps(cur, ensure_ascii=False), time.time()],
+        )
+    CUSTOM_PROFILES.clear()
+    CUSTOM_PROFILES.update(cur)
+    return {"id": cid, "name": prof["name"], "builtin": cid in IMPL_PROFILES, "custom": True, "profile": prof}
+
+
+def delete_custom_profile(db, impl_id: str) -> bool:
+    cid = str(impl_id or "").strip().lower()
+    if cid in IMPL_PROFILES and cid != "custom":
+        raise ValueError(f"内置协议 {cid} 不能删除")
+    cur = load_custom_profiles(db)
+    if cid not in cur:
+        return False
+    cur.pop(cid, None)
+    if db is not None:
+        db.execute(
+            "INSERT OR REPLACE INTO meta (k, v, updated_at) VALUES (?, ?, ?)",
+            [_CUSTOM_META_KEY, json.dumps(cur, ensure_ascii=False), time.time()],
+        )
+    CUSTOM_PROFILES.clear()
+    CUSTOM_PROFILES.update(cur)
+    return True
+
+
+def list_all_profiles(db=None) -> list[dict]:
+    if db is not None:
+        load_custom_profiles(db)
+    items: list[dict] = []
+    for k, base_prof in IMPL_PROFILES.items():
+        prof = CUSTOM_PROFILES.get(k, base_prof)
+        items.append({
+            "id": k,
+            "name": str(prof.get("name") or k),
+            "builtin": True,
+            "custom": k in CUSTOM_PROFILES,
+            "profile": dict(prof),
+        })
+    for k, prof in CUSTOM_PROFILES.items():
+        if k in IMPL_PROFILES:
+            continue
+        items.append({
+            "id": k,
+            "name": str(prof.get("name") or k),
+            "builtin": False,
+            "custom": True,
+            "profile": dict(prof),
+        })
+    return items
 
 
 def profile_of(name: str) -> dict:
-    return IMPL_PROFILES.get(name, IMPL_PROFILES["custom"])
+    key = str(name or "").strip().lower()
+    if key in CUSTOM_PROFILES:
+        return CUSTOM_PROFILES[key]
+    if key in IMPL_PROFILES:
+        return IMPL_PROFILES[key]
+    if "custom" in CUSTOM_PROFILES:
+        return CUSTOM_PROFILES["custom"]
+    return IMPL_PROFILES["custom"]
 
 
 # ---------------------------------------------------------------------------
@@ -183,14 +370,23 @@ class OneBotClient:
         if not self.cfg.url:
             raise OneBotError("没配 url")
 
-        headers = {}
+        self.profile = profile_of(self.cfg.impl)
+        auth_mode = str(self.profile.get("auth_mode") or "header").lower()
+        headers = dict(self.profile.get("extra_headers") or {})
+        target_url = self.cfg.url
         if self.cfg.token:
-            headers["Authorization"] = f"Bearer {self.cfg.token}"
+            if auth_mode in ("header", "both"):
+                headers["Authorization"] = f"Bearer {self.cfg.token}"
+            if auth_mode in ("query", "both"):
+                from urllib.parse import quote
 
-        hb = max(5, int(self.cfg.heartbeat_sec or 30))
-        log.info("连 OneBot：%s", self.cfg.url)
+                sep = "&" if "?" in target_url else "?"
+                target_url = f"{target_url}{sep}access_token={quote(self.cfg.token, safe='')}"
+
+        hb = max(5, int(self.cfg.heartbeat_sec or self.profile.get("heartbeat_sec") or 30))
+        log.info("连 OneBot：%s（impl=%s, auth=%s）", self.cfg.url, self.cfg.impl, auth_mode)
         self.ws = await websockets.connect(
-            self.cfg.url,
+            target_url,
             additional_headers=headers,
             ping_interval=hb,
             ping_timeout=hb,

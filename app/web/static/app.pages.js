@@ -2045,18 +2045,139 @@ async function renderGateway() {
           )))))))
   }
 
-  // 支持的实现
-  if ((impls.impls || []).length) {
-    wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '支持的实现'),
-      h('div', { class: 'table-wrap' },
-        h('table', {},
-          h('tbody', {}, ...impls.impls.map(i => h('tr', {},
-            h('td', { class: 'strong' }, i.name),
-            h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, i.id),
-            h('td', { class: 'muted' }, i.profile.array_format ? 'array 格式' : 'CQ 码'),
-          )))))))
+  // 网关协议配置（内置 + 用户自定义）
+  const openCustomImplModal = (existing = null) => {
+    const prof = (existing && existing.profile) || {}
+    const isEdit = Boolean(existing)
+    const mask = h('div', { class: 'modal-mask' })
+    const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+
+    const idInp = h('input', {
+      type: 'text', class: 'wide',
+      value: existing ? existing.id : '',
+      placeholder: '例如：my-onebot / milky / custom',
+      disabled: isEdit || null,
+    })
+    const nameInp = h('input', { type: 'text', class: 'wide', value: existing ? existing.name : '', placeholder: '显示名称，如：自建 OneBot 桥接' })
+    const fmtSel = h('select', { class: 'wide' },
+      h('option', { value: 'array', selected: prof.array_format !== false || null }, 'array 消息段数组（OneBot v11 推荐）'),
+      h('option', { value: 'cq', selected: prof.array_format === false || null }, 'CQ 码字符串（兼容旧版 go-cqhttp）'))
+    const authSel = h('select', { class: 'wide' },
+      h('option', { value: 'both', selected: (prof.auth_mode || 'both') === 'both' || null }, 'Header + Query 双向（最兼容）'),
+      h('option', { value: 'header', selected: prof.auth_mode === 'header' || null }, '仅 Authorization: Bearer 头'),
+      h('option', { value: 'query', selected: prof.auth_mode === 'query' || null }, '仅 URL Query (?access_token=)'))
+    const cardInp = h('input', { type: 'text', class: 'wide', value: prof.card_path || 'sender.card', placeholder: 'sender.card 或 card' })
+    const urlInp = h('input', { type: 'text', class: 'wide', value: prof.default_url || '', placeholder: 'ws://127.0.0.1:3001' })
+    const listenInp = h('input', { type: 'text', class: 'wide', value: prof.default_listen || '', placeholder: 'ws://127.0.0.1:6700' })
+    const revCb = h('input', { type: 'checkbox' }); revCb.checked = Boolean(prof.default_reverse)
+    const hbInp = h('input', { type: 'number', class: 'wide', value: String(prof.heartbeat_sec || 30), min: 5, max: 300 })
+    const rcInp = h('input', { type: 'number', class: 'wide', value: String(prof.reconnect_sec || 5), min: 1, max: 120 })
+    const hdrInp = h('textarea', { class: 'wide', rows: 3, placeholder: '{"X-Custom-Header": "value"}' })
+    hdrInp.value = prof.extra_headers && Object.keys(prof.extra_headers).length ? JSON.stringify(prof.extra_headers, null, 2) : ''
+
+    const modal = h('div', { class: 'modal', style: 'width:min(560px,94vw)' },
+      h('div', { class: 'modal-head' },
+        h('div', { class: 'modal-title' }, isEdit ? `编辑网关协议 · ${existing.id}` : '新增自定义网关协议'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: close }, '关闭')),
+      h('div', { class: 'modal-body', style: 'max-height:72vh;overflow:auto;display:flex;flex-direction:column;gap:10px' },
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'form-row' }, h('label', {}, '协议 ID（小写字母/数字/-/_）'), idInp),
+          h('div', { class: 'form-row' }, h('label', {}, '显示名称'), nameInp)),
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'form-row' }, h('label', {}, '消息格式'), fmtSel),
+          h('div', { class: 'form-row' }, h('label', {}, 'Token 鉴权方式'), authSel)),
+        h('div', { class: 'form-row' }, h('label', {}, '群名片字段路径 (card_path)'), cardInp,
+          h('div', { class: 'hint' }, '支持点分路径，例如 sender.card（大多数 OneBot v11）或 card（LLOneBot）')),
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'form-row' }, h('label', {}, '默认连接地址 (我们连协议端)'), urlInp),
+          h('div', { class: 'form-row' }, h('label', {}, '默认监听地址 (正向 WS)'), listenInp)),
+        h('label', { class: 'perm-row' }, revCb, h('span', {}, '默认使用正向 WS（协议端连 Novabot）')),
+        h('div', { class: 'form-grid' },
+          h('div', { class: 'form-row' }, h('label', {}, '心跳间隔（秒）'), hbInp),
+          h('div', { class: 'form-row' }, h('label', {}, '重连间隔（秒）'), rcInp)),
+        h('div', { class: 'form-row' }, h('label', {}, '附加请求头 JSON（可选）'), hdrInp)),
+      h('div', { class: 'modal-foot' },
+        h('button', { class: 'btn btn-ghost', onclick: close }, '取消'),
+        h('button', {
+          class: 'btn btn-primary',
+          onclick: async () => {
+            const id = idInp.value.trim().toLowerCase()
+            if (!id) return toast('请填写协议 ID', 'err')
+            let extraHeaders = {}
+            if (hdrInp.value.trim()) {
+              try {
+                extraHeaders = JSON.parse(hdrInp.value.trim())
+                if (!extraHeaders || typeof extraHeaders !== 'object' || Array.isArray(extraHeaders)) {
+                  return toast('附加请求头必须是 JSON 对象', 'err')
+                }
+              } catch (e) {
+                return toast('附加请求头 JSON 格式错误：' + e.message, 'err')
+              }
+            }
+            const r = await api('/api/gateway/impls', {
+              method: 'POST',
+              body: {
+                id,
+                name: nameInp.value.trim() || id,
+                array_format: fmtSel.value === 'array',
+                auth_mode: authSel.value,
+                card_path: cardInp.value.trim() || 'sender.card',
+                default_url: urlInp.value.trim(),
+                default_listen: listenInp.value.trim(),
+                default_reverse: revCb.checked,
+                heartbeat_sec: Number(hbInp.value) || 30,
+                reconnect_sec: Number(rcInp.value) || 5,
+                extra_headers: extraHeaders,
+              },
+            }).catch(e => ({ ok: false, error: e.message }))
+            if (!r || !r.ok) return toast((r && r.error) || '保存协议失败', 'err')
+            toast('网关协议已保存', 'ok')
+            close()
+            renderGateway()
+          },
+        }, '保存协议')))
+    mask.append(modal)
+    mask.addEventListener('click', e => { if (e.target === mask) close() })
+    document.body.append(mask)
+    requestAnimationFrame(() => mask.classList.add('show'))
   }
+
+  const authLabel = (m) => ({ header: 'Header', query: 'Query', both: 'Header+Query' }[m || 'header'] || m || 'Header')
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'wb-card-head' },
+      h('div', {},
+        h('div', { class: 'card-title', style: 'margin:0' }, '网关协议配置（内置 + 用户自定义）'),
+        h('div', { class: 'page-desc', style: 'margin-top:3px' }, '支持自定义 OneBot v11 / 任意 WS 网关协议的消息格式、名片路径、Token 鉴权方式、默认地址与心跳参数；新增后可在账号创建与编辑中直接选用。')),
+      h('button', { class: 'btn btn-primary btn-sm', onclick: () => openCustomImplModal(null) }, '+ 新增自定义协议')),
+    h('div', { class: 'table-wrap' },
+      h('table', {},
+        h('thead', {}, h('tr', {},
+          h('th', {}, '名称'), h('th', {}, '协议 ID'), h('th', {}, '格式 / 名片'),
+          h('th', {}, '鉴权方式'), h('th', {}, '默认地址'), h('th', {}, '操作'))),
+        h('tbody', {}, ...(impls.impls || []).map(i => {
+          const p = i.profile || {}
+          const canEdit = !i.builtin || i.id === 'custom'
+          const canDel = !i.builtin
+          return h('tr', {},
+            h('td', { class: 'strong' }, i.name, i.custom ? h('span', { class: 'tag ok', style: 'margin-left:6px' }, '自定义') : null),
+            h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, i.id),
+            h('td', { class: 'muted' }, `${p.array_format !== false ? 'array' : 'CQ 码'} · ${p.card_path || 'sender.card'}`),
+            h('td', { class: 'muted' }, authLabel(p.auth_mode)),
+            h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11px' }, p.default_url || p.default_listen || '—'),
+            h('td', {},
+              canEdit ? h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openCustomImplModal(i) }, '编辑') : h('span', { class: 'muted', style: 'font-size:11px' }, '内置'),
+              canDel ? h('button', {
+                class: 'btn btn-ghost btn-sm',
+                style: 'margin-left:4px;color:var(--danger)',
+                onclick: async () => {
+                  if (!confirm(`确定删除自定义协议「${i.name} (${i.id})」吗？`)) return
+                  const r = await api(`/api/gateway/impls/${encodeURIComponent(i.id)}`, { method: 'DELETE' }).catch(e => ({ ok: false, error: e.message }))
+                  if (!r || !r.ok) return toast((r && r.error) || '删除失败', 'err')
+                  toast('已删除自定义协议', 'ok')
+                  renderGateway()
+                },
+              }, '删除') : null))
+        }))))))
 }
 
 /* ============================================================

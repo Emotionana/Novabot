@@ -62,8 +62,18 @@ def parse_event(event: dict, *, impl: str = "snowluma") -> InboundMessage | None
         chat_type = ChatType.PRIVATE
         group_name = None
 
-    # 群名片
-    card = sender.get("card") or ""
+    # 群名片（遵循协议 profile 的 card_path，支持自定义点分路径）
+    from .onebot import profile_of
+
+    card_path = str(profile_of(impl).get("card_path") or "sender.card")
+    cur_obj: object = event
+    for part in card_path.split("."):
+        if isinstance(cur_obj, dict):
+            cur_obj = cur_obj.get(part)
+        else:
+            cur_obj = None
+            break
+    card = str(cur_obj or sender.get("card") or "")
     nick = sender.get("nickname") or ""
     level = _level_of(sender.get("role", ""))
 

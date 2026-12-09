@@ -343,3 +343,65 @@ def test_discover_dsh_and_antigravity_models_parsers(tmp_path):
     assert agy["families"]["claude-opus-5-5"] == ["medium"]
     assert "custom-mumo-model" in agy["families"]
     assert len(agy["models"]) == 4
+
+
+def test_custom_gateway_protocol_crud_and_card_path(tmp_path, monkeypatch):
+    import app.db as db_mod
+    import app.main as main_mod
+    import app.memory.system as mem_mod
+    from app.gateway.bridge import parse_event
+    from app.gateway.onebot import CUSTOM_PROFILES
+
+    CUSTOM_PROFILES.clear()
+    db = Database(tmp_path / "gw_custom.db")
+    init_schema(db)
+    monkeypatch.setattr(db_mod, "_db", db)
+    monkeypatch.setattr(mem_mod, "_memory", None)
+    st = Settings(db)
+    st.set("gateway.enabled", False)
+    st.set("platform.auto_detect", False)
+
+    app = main_mod.create_app()
+    with TestClient(app) as client:
+        # 1. 新增自定义网关协议
+        r_save = client.post("/api/gateway/impls", json={
+            "id": "my-ntqq",
+            "name": "自建 NTQQ 协议",
+            "array_format": False,
+            "card_path": "meta.group_card",
+            "auth_mode": "both",
+            "default_url": "ws://127.0.0.1:9999",
+            "default_listen": "ws://127.0.0.1:6799",
+            "default_reverse": False,
+            "heartbeat_sec": 20,
+            "reconnect_sec": 3,
+            "extra_headers": {"X-Proto": "custom-v1"},
+        })
+        assert r_save.status_code == 200
+        j = r_save.json()
+        assert j["ok"] is True
+        assert any(i["id"] == "my-ntqq" and i["custom"] is True for i in j["impls"])
+
+        # 2. 验证 bridge.parse_event 实际读取自定义 card_path
+        ev = {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 12345,
+            "user_id": 67890,
+            "sender": {"nickname": "Alice"},
+            "meta": {"group_card": "自定义群名片"},
+            "message": "你好",
+        }
+        msg = parse_event(ev, impl="my-ntqq")
+        assert msg is not None
+        assert msg.sender_card == "自定义群名片"
+
+        # 3. 内置协议受保护不可删除
+        r_del_builtin = client.delete("/api/gateway/impls/snowluma")
+        assert r_del_builtin.json()["ok"] is False
+
+        # 4. 自定义协议可正常删除
+        r_del = client.delete("/api/gateway/impls/my-ntqq")
+        assert r_del.json()["ok"] is True
+        assert not any(i["id"] == "my-ntqq" for i in r_del.json()["impls"])
+    CUSTOM_PROFILES.clear()
