@@ -234,7 +234,7 @@ def _build_onboarding_checklist(db, account_id: str, *, core_ready: bool) -> lis
     model_ok = False
     account_ok = False
     persona_ok = False
-    dry_run = True
+    dry_run = False
 
     if db is not None:
         with contextlib.suppress(Exception):
@@ -303,9 +303,9 @@ def _build_onboarding_checklist(db, account_id: str, *, core_ready: bool) -> lis
         {
             "step": 5,
             "id": "persona",
-            "title": "创建人格卡并关闭试运行开始对话",
+            "title": "创建或选择人格卡并开始对话",
             "done": persona_ok and not dry_run,
-            "desc": "编写角色身份、说话风格与唤醒词；确认无误后在概览页关闭「试运行」",
+            "desc": "编写角色身份、说话风格与唤醒词即可开聊（如手动打开了「试运行」，请关闭后再发 QQ）",
             "action_label": "去人格与生活",
             "page": "persona",
             "sub_tab": "",

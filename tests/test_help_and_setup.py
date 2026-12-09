@@ -521,3 +521,82 @@ def test_trae_model_normalization_and_auto_candidates(tmp_path):
     urls = [u for u, _, _ in cands]
     assert "http://127.0.0.1:9231/v1/models" in urls
     assert "http://127.0.0.1:9230/v1/models" in urls
+
+
+def test_dsh_auto_detect_never_hijacks_antigravity_base_and_dry_run_default_off(tmp_path, monkeypatch):
+    import asyncio
+
+    import app.db as db_mod
+    import app.main as main_mod
+    import app.memory.system as mem_mod
+    import app.model_detect as md
+    import app.platform_probe as pp
+
+    db = Database(tmp_path / "hijack.db")
+    init_schema(db)
+    monkeypatch.setattr(db_mod, "_db", db)
+    monkeypatch.setattr(mem_mod, "_memory", None)
+
+    st = Settings(db)
+    st.set("llm.agent_enabled", True)
+    st.set("llm.agent_type", "antigravity")
+    st.set("platform.auto_connect", True)
+    st.set("gateway.enabled", False)
+    st.set("platform.auto_detect", False)
+
+    # 1. model_detect.detect_and_apply 探测到本机 DSH 时，只刷新端点，绝不把全局 antigravity 改成 dsh
+    async def fake_probe(endpoint: str, *, client=None) -> bool:
+        return "65062" in endpoint
+
+    async def fake_discover(client) -> str:
+        return "http://127.0.0.1:65062/novabot/api/chat"
+
+    monkeypatch.setattr(md, "probe", fake_probe)
+    monkeypatch.setattr(md, "discover", fake_discover)
+    res = asyncio.run(md.detect_and_apply(db))
+    assert res["ok"] is True
+    assert Settings(db).get("llm.agent_type") == "antigravity"
+    assert Settings(db).get("llm.agent_endpoint") == "http://127.0.0.1:65062/novabot/api/chat"
+
+    # 2. platform_probe.detect 同样不能在 DSH 在线时篡改全局 antigravity 底座，也不能在 DSH 离线时关闭 agent_enabled
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, healthy: bool):
+            self._healthy = healthy
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            if self._healthy:
+                return _FakeResp(200, {"ok": True, "name": "novabot"})
+            return _FakeResp(503, {"ok": False})
+
+    monkeypatch.setattr(pp, "_candidate_urls", lambda s: ["http://127.0.0.1:65062"])
+    monkeypatch.setattr(pp.httpx, "AsyncClient", lambda **kw: _FakeClient(True))
+    asyncio.run(pp.probe(db, Settings(db)))
+    assert Settings(db).get("llm.agent_type") == "antigravity"
+    assert Settings(db).get("llm.agent_enabled") is True
+
+    monkeypatch.setattr(pp.httpx, "AsyncClient", lambda **kw: _FakeClient(False))
+    asyncio.run(pp.probe(db, Settings(db)))
+    assert Settings(db).get("llm.agent_type") == "antigravity"
+    assert Settings(db).get("llm.agent_enabled") is True
+
+    # 3. 全新空库启动后 runtime.dry_run 必须默认关闭（False）
+    app = main_mod.create_app()
+    with TestClient(app) as client:
+        r = client.get("/api/system/safety")
+        assert r.status_code == 200
+        assert r.json()["dry_run"] is False

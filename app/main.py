@@ -124,14 +124,11 @@ async def lifespan(app: FastAPI):
     try:
         n = d.query_one("SELECT COUNT(*) AS n FROM accounts")
         count = int(n["n"] or 0) if n else 0
-        if count > 0:
-            if not settings.get("runtime.setup_done"):
-                settings.set("runtime.setup_done", True)
-            # 老安装默认继续运行；全新空库才保持 dry-run 默认开
-            if not settings.is_custom("runtime.dry_run"):
-                settings.set("runtime.dry_run", False)
-        elif not settings.is_custom("runtime.dry_run"):
-            settings.set("runtime.dry_run", True)
+        if count > 0 and not settings.get("runtime.setup_done"):
+            settings.set("runtime.setup_done", True)
+        # 试运行默认关闭（不再对新库默认开启，避免新手接上 QQ 后以为机器人没回复）
+        if not settings.is_custom("runtime.dry_run"):
+            settings.set("runtime.dry_run", False)
     except Exception:  # noqa: BLE001
         pass
 

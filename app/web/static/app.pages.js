@@ -2535,7 +2535,7 @@ async function openSetupWizard() {
   const v = vals.values || {}
   const mask = h('div', { class: 'modal-mask' })
   const owner = h('input', { type: 'text', class: 'wide', value: v['security.owner_qq'] || '', placeholder: '你的 QQ 号' })
-  const dry = h('input', { type: 'checkbox' }); dry.checked = safety.dry_run !== false
+  const dry = h('input', { type: 'checkbox' }); dry.checked = Boolean(safety.dry_run)
   const master = h('input', { type: 'checkbox' }); master.checked = safety.master_enabled !== false
   let selectedBase = (guide && guide.current_base) || 'dsh'
   let pluginMap = (guide && guide.plugins && guide.plugins.by_id) || {}

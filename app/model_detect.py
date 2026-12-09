@@ -152,11 +152,16 @@ async def detect_and_apply(db, *, refresh=None) -> dict:
     settings = Settings(db)
     with contextlib.suppress(Exception):
         settings.get("llm.agent_auto")
-    settings.set("llm.agent_enabled", True)
-    settings.set("llm.agent_type", "dsh")
+    cur_global_type = str(settings.get("llm.agent_type") or "").strip().lower()
+    cur_global_bridge = bool(settings.get("llm.bridge_router_enabled"))
+    # 始终刷新 DSH 桥接地址，但绝不覆盖用户已明确选择的其他主底座（如 antigravity / trae）
     settings.set("llm.agent_endpoint", found)
     with contextlib.suppress(Exception):
         settings.set("platform.dsh_url", found.split("/novabot/api/", 1)[0])
+    if not cur_global_bridge and cur_global_type in ("", "dsh"):
+        settings.set("llm.agent_enabled", True)
+        if not cur_global_type:
+            settings.set("llm.agent_type", "dsh")
 
     updated = []
     rows = db.query("SELECT id FROM accounts WHERE enabled = 1 ORDER BY sort_order, id") if db.table_exists("accounts") else []

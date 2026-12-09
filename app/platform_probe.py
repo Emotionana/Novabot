@@ -201,12 +201,22 @@ async def probe(db, settings) -> dict:
         except Exception:  # noqa: BLE001
             pass
 
-    # 健康时按需自动写 Agent 配置（只写不同值，避免每 30 秒刷版本）
+    # 健康时按需自动写 Agent 配置（只写不同值，避免每 30 秒刷版本；绝不覆盖用户明确选好的反重力/TRAE 底座）
     connected = False
+    cur_type = ""
+    cur_bridge = False
+    try:
+        cur_type = str(settings.get("llm.agent_type") or "").strip().lower()
+        cur_bridge = bool(settings.get("llm.bridge_router_enabled"))
+    except Exception:  # noqa: BLE001
+        pass
+
     if not dsh["healthy"]:
-        # 之前是自动接上的，DSH 关了/插件没开就退回普通模型，别让回复全失败
+        # 仅当当前确实在走 DSH 时，DSH 关了才退回普通模型；切勿误伤反重力/TRAE 独立底座
         try:
-            if (bool(settings.get("platform.auto_connect"))
+            if (cur_type in ("", "dsh")
+                    and not cur_bridge
+                    and bool(settings.get("platform.auto_connect"))
                     and bool(settings.get("llm.agent_enabled"))
                     and str(settings.get("llm.agent_endpoint") or "") == dsh["chat_endpoint"]):
                 settings.set("llm.agent_enabled", False)
@@ -215,16 +225,18 @@ async def probe(db, settings) -> dict:
     if dsh["healthy"]:
         try:
             if bool(settings.get("platform.auto_connect")):
-                wanted = {
-                    "llm.agent_enabled": True,
-                    "llm.agent_type": "dsh",
-                    "llm.agent_endpoint": dsh["chat_endpoint"],
-                }
-                for key, value in wanted.items():
-                    if settings.get(key) != value:
-                        settings.set(key, value)
-                connected = True
-                dsh["status"] = "connected"
+                # 始终刷新 DSH 桥接端点，但绝不把用户选的 antigravity / trae 主底座强行改回 dsh
+                if settings.get("llm.agent_endpoint") != dsh["chat_endpoint"]:
+                    settings.set("llm.agent_endpoint", dsh["chat_endpoint"])
+                if not cur_bridge and cur_type in ("", "dsh"):
+                    if settings.get("llm.agent_enabled") is not True:
+                        settings.set("llm.agent_enabled", True)
+                    if not cur_type:
+                        settings.set("llm.agent_type", "dsh")
+                    connected = True
+                    dsh["status"] = "connected"
+                else:
+                    dsh["status"] = "online"
         except Exception as e:  # noqa: BLE001
             dsh["error"] = f"自动连接失败：{e}"
 

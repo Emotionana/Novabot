@@ -549,12 +549,73 @@ async function deleteAccount(id, name, isLocked = false) {
 /* ============================================================
    启动
    ============================================================ */
+let _dryBannerMinimized = false
+
+function updateDryRunBanner(safety = {}) {
+  const dry = Boolean(safety && safety.dry_run)
+  let el = $('#dry-run-banner')
+  if (!dry) {
+    if (el) el.remove()
+    _dryBannerMinimized = false
+    return
+  }
+  if (!el) {
+    el = h('div', { id: 'dry-run-banner', class: 'dry-run-floating', role: 'status' })
+    document.body.append(el)
+  }
+  el.classList.toggle('minimized', _dryBannerMinimized)
+  el.innerHTML = ''
+  if (_dryBannerMinimized) {
+    el.append(
+      h('button', {
+        type: 'button',
+        class: 'dry-run-pill-btn',
+        onclick: () => { _dryBannerMinimized = false; updateDryRunBanner(safety) },
+        title: '当前处于试运行模式，不会真正发消息到 QQ（点击展开）',
+      },
+        h('span', { class: 'dry-run-pulse' }),
+        h('span', {}, '试运行中（不发 QQ）'),
+      ),
+    )
+    return
+  }
+  el.append(
+    h('div', { class: 'dry-run-head' },
+      h('span', { class: 'dry-run-pulse' }),
+      h('strong', {}, '当前处于「试运行模式」'),
+      h('button', {
+        type: 'button',
+        class: 'dry-run-min-btn',
+        onclick: () => { _dryBannerMinimized = true; updateDryRunBanner(safety) },
+        title: '收起为右上角角标',
+      }, '收起'),
+    ),
+    h('div', { class: 'dry-run-desc' }, '所有 Bot 只生成回复写入日志，不会真正发送到 QQ。'),
+    h('div', { class: 'dry-run-actions' },
+      h('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        onclick: async () => {
+          const ok = await saveSettingUnified('runtime.dry_run', false, {
+            onAfter: () => {
+              checkStatus()
+              if (current === 'overview' || current === 'settings') go(current)
+            },
+          })
+          if (ok) updateDryRunBanner({ dry_run: false })
+        },
+      }, '一键关闭试运行'),
+    ),
+  )
+}
+
 async function checkStatus() {
   try {
     const [r, safety] = await Promise.all([
       api('/api/gateway/status'),
       api('/api/system/safety').catch(() => ({})),
     ])
+    updateDryRunBanner(safety)
     const pill = $('#safety-pill')
     if (pill) {
       const dry = Boolean(safety.dry_run)
