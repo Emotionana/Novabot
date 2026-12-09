@@ -139,7 +139,7 @@ MODULE_GUIDES: list[dict] = [
         "title": "QQ 账号接入与扩展模块",
         "page": "gateway",
         "sub_tab": "",
-        "summary": "多账号 OneBot v11 连接管理、SnowLuma/NapCat 插件一键下载与自动拉起、安全文件传输沙箱、B 站自动互动、B 站直播伴侣与 B 站翻唱。",
+        "summary": "多账号 OneBot v11 连接管理、本机 SnowLuma/NapCat 协议端检测与自动拉起、安全文件传输沙箱、B 站自动互动、B 站直播伴侣与 B 站翻唱。",
         "how_to_enable": "添加机器人账号并打开「接入总开关」；B 站 / 直播 / 翻唱默认全部关闭，按需在扩展页启用。",
         "tips": [
             "已安装或正在运行的 SnowLuma（含 Lite 版）与 NapCatQQ 会自动被检测发现，无论是否改过文件夹名或装在自定义目录。",

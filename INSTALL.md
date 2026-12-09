@@ -58,7 +58,7 @@ python -m app.main
 ## 第四步：添加 QQ 账号与接入协议端
 
 进入左侧 **「账号与扩展」**：
-1. 在「协议插件下载」中查看自动检测到的本机已有 SnowLuma（含 Lite 版）/ NapCatQQ，或一键下载最新版（也可使用自己已有的 OneBot v11 协议端）。
+1. 自行安装并启动 OneBot v11 协议端（SnowLuma / NapCatQQ / Lagrange / LLOneBot 等），Novabot 会在「本机 QQ 协议端检测」卡片中自动识别已安装或运行中的目录。
 2. 启动协议端并扫码登录机器人 QQ，记下 WebSocket 地址（例如 `ws://127.0.0.1:3001`）和 Token。
 3. 在「账号管理」新建账号，填入机器人 QQ、OneBot 地址和 Token，打开「接入总开关」。
 

@@ -295,7 +295,7 @@ def _build_onboarding_checklist(db, account_id: str, *, core_ready: bool) -> lis
             "id": "account",
             "title": "添加 QQ 账号并连接 OneBot 协议端",
             "done": account_ok,
-            "desc": "下载/启动 SnowLuma 或 NapCat，填入 WebSocket 地址与机器人 QQ",
+            "desc": "自行启动 SnowLuma / NapCat / Lagrange 等 OneBot 协议端，填入 WebSocket 地址与机器人 QQ",
             "action_label": "去账号与扩展",
             "page": "gateway",
             "sub_tab": "",

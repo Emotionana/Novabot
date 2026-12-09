@@ -1883,25 +1883,19 @@ function fmtBytes(n) {
 }
 
 async function pluginDownloaderCard() {
-  const cat = await api('/api/plugins').catch(() => ({ tools: [], sources: [] }))
-  const tools = cat.tools || []
-  const sources = cat.sources || []
+  const cat = await api('/api/plugins').catch(() => ({ tools: [] }))
+  let tools = cat.tools || []
   const toolSel = h('select', {})
-  for (const t of tools) toolSel.append(h('option', { value: t.id }, `${t.name}${t.installed?.length ? ' · 已装 v' + t.installed[0] : ''}`))
-  const verSel = h('select', {})
-  const assetSel = h('select', {})
-  const srcSel = h('select', {})
-  for (const s of sources) srcSel.append(h('option', { value: s.id, selected: s.id === 'auto' || null }, s.name + (s.id === 'auto' ? '（推荐）' : '')))
-  const status = h('div', { class: 'plugin-status muted' }, '选择版本后开始下载')
-  const bar = h('div', { class: 'plugin-bar' }, h('span', {}))
-  const pathLine = h('div', { class: 'plugin-path muted' }, '')
+  const status = h('div', { class: 'plugin-status muted' }, '')
   const installedBox = h('div', { class: 'plugin-installed' })
-  let releases = []
-  let jobTimer = null
 
-  const refreshInstalled = (tool) => {
-    const info = tools.find(x => x.id === tool)
-    return info?.installed?.length ? '已安装：v' + info.installed.join(' / v') : '本机未检测到安装'
+  const rebuildToolOptions = () => {
+    const prev = toolSel.value || (tools[0] && tools[0].id) || 'snowluma'
+    toolSel.innerHTML = ''
+    for (const t of tools) {
+      toolSel.append(h('option', { value: t.id, selected: t.id === prev || null },
+        `${t.name}${t.installed?.length ? ' · 检测到 ' + t.installed.length + ' 处安装' : ' · 未检测到'}`))
+    }
   }
 
   const switchVersion = async (version) => {
@@ -1921,107 +1915,57 @@ async function pluginDownloaderCard() {
     installedBox.innerHTML = ''
     const info = tools.find(x => x.id === toolSel.value)
     const versions = info?.versions || []
-    installedBox.append(h('div', { class: 'plugin-installed-title' }, '本机已安装版本'))
+    installedBox.append(h('div', { class: 'plugin-installed-title' }, '本机检测到的安装目录'))
     if (!versions.length) {
-      installedBox.append(h('div', { class: 'muted' }, '本机没有检测到带 node.exe 的安装目录。'))
+      installedBox.append(h('div', { class: 'muted' }, '未检测到已安装目录。请自行安装并启动 SnowLuma / NapCatQQ / Lagrange 等 OneBot v11 协议端，然后在下方添加账号填好 WebSocket 地址即可连接。'))
+      status.textContent = ''
       return
     }
     for (const v of versions) {
       const current = Boolean(v.current)
       installedBox.append(h('div', { class: 'plugin-installed-row' },
-        h('span', { class: 'plugin-version' }, 'v' + v.version),
+        h('span', { class: 'plugin-version' }, v.version === 'local' ? '本地版' : ('v' + v.version)),
         h('span', { class: 'muted' }, v.path),
-        current ? h('span', { class: 'tag ok' }, '当前运行') : h('button', {
-          class: 'btn btn-ghost btn-sm', onclick: () => switchVersion(v.version),
-        }, '切换')))
+        current
+          ? h('span', { class: 'tag ok' }, '当前配置')
+          : (toolSel.value === 'snowluma'
+            ? h('button', { class: 'btn btn-ghost btn-sm', onclick: () => switchVersion(v.version) }, '切换')
+            : h('span', { class: 'tag' }, '已发现'))))
     }
-  }
-  toolSel.addEventListener('change', () => { renderInstalled(); loadReleases() })
-
-  const fillAssets = () => {
-    assetSel.innerHTML = ''
-    const rel = releases.find(r => r.tag === verSel.value)
-    if (!rel) return
-    for (const a of rel.assets || []) {
-      const label = a.variant === 'lite' ? 'Lite（需 Node.js）'
-        : a.variant === 'onekey' ? '一键包' : a.variant === 'node' ? 'Node 版' : '完整版'
-      assetSel.append(h('option', { value: a.name }, `${a.name} · ${label}${a.size ? ' · ' + fmtBytes(a.size) : ' · 大小待测'}`))
-    }
+    status.textContent = `共发现 ${versions.length} 个本地目录`
   }
 
-  const loadReleases = async (refresh = false) => {
-    status.textContent = refresh ? '正在刷新版本…' : '正在读取版本…'
-    const r = await api(`/api/plugins/${encodeURIComponent(toolSel.value)}/releases${refresh ? '?refresh=1' : ''}`)
-    if (!r.ok) {
-      status.textContent = r.error || '读取版本失败（GitHub API 可能被拦截）'
-      return
-    }
-    releases = r.releases || []
-    verSel.innerHTML = ''
-    for (const rel of releases) {
-      verSel.append(h('option', { value: rel.tag }, rel.tag + (rel.prerelease ? ' · pre' : '') + (rel.published_at ? ' · ' + rel.published_at.slice(0, 10) : '')))
-    }
-    if (!releases.length) { status.textContent = '没有找到 Windows 版本'; return }
-    fillAssets()
-    status.textContent = refreshInstalled(toolSel.value)
-  }
+  toolSel.addEventListener('change', renderInstalled)
 
-  verSel.addEventListener('change', fillAssets)
-  const refresh = h('button', { class: 'btn btn-ghost btn-sm', onclick: () => loadReleases(true) }, '刷新版本')
-  const dl = h('button', {
-    class: 'btn btn-primary', onclick: async () => {
-      if (!verSel.value || !assetSel.value) return toast('先选版本和文件', 'err')
-      dl.disabled = true
-      status.textContent = '正在准备下载…'
-      const r = await api('/api/plugins/download', { method: 'POST', body: {
-        tool: toolSel.value, tag: verSel.value, asset: assetSel.value, source: srcSel.value,
-      } })
-      if (!r.ok) { dl.disabled = false; return toast(r.error || '下载失败', 'err') }
-      poll(r.job.id)
+  const rescanBtn = h('button', {
+    class: 'btn btn-ghost btn-sm',
+    onclick: async () => {
+      rescanBtn.disabled = true
+      status.textContent = '正在扫描本机目录与运行进程…'
+      try {
+        const next = await api('/api/plugins').catch(() => ({ tools: [] }))
+        tools = next.tools || []
+        rebuildToolOptions()
+        renderInstalled()
+        toast('已完成本机 QQ 协议端扫描', 'ok')
+      } finally {
+        rescanBtn.disabled = false
+      }
     },
-  }, '下载')
+  }, '重新扫描')
 
-  const poll = async (id) => {
-    clearTimeout(jobTimer)
-    const r = await api('/api/plugins/jobs/' + id)
-    if (!r.ok) { dl.disabled = false; status.textContent = r.error || '任务不存在'; return }
-    const j = r.job
-    const pct = j.total ? Math.min(100, j.downloaded / j.total * 100) : 0
-    bar.firstElementChild.style.width = pct.toFixed(1) + '%'
-    bar.classList.toggle('done', j.status === 'done')
-    const speed = j.speed ? fmtBytes(j.speed) + '/s' : ''
-    status.textContent = j.status === 'done'
-      ? `下载完成 · 来源 ${j.used_source}`
-      : j.status === 'error' ? ('下载失败：' + j.error)
-      : `下载中 ${pct.toFixed(1)}% · ${fmtBytes(j.downloaded)}${j.total ? ' / ' + fmtBytes(j.total) : ''} ${speed}`
-    if (j.status === 'done') {
-      dl.disabled = false
-      pathLine.textContent = '文件：' + j.file
-      const info = tools.find(x => x.id === toolSel.value)
-      if (info) info.installed = info.installed || []
-      toast('下载完成', 'ok')
-      return
-    }
-    if (j.status === 'error' || j.status === 'cancelled') { dl.disabled = false; return }
-    jobTimer = setTimeout(() => poll(id), 900)
-  }
-
-  loadReleases()
+  rebuildToolOptions()
   renderInstalled()
   return h('div', { class: 'card plugin-download' },
-    h('div', { class: 'card-title' }, 'QQ 底座 / 插件下载与切换',
-      h('span', { class: 'tag ok' }, '国内源可切换')),
-    h('div', { class: 'page-desc' }, 'SnowLuma / NapCatQQ 官方 Release；可自动测速或手动换源。文件只下载到 data/plugins/downloads，不自动执行。'),
+    h('div', { class: 'wb-card-head' },
+      h('div', {},
+        h('div', { class: 'card-title', style: 'margin:0' }, '本机 QQ 协议端检测与切换'),
+        h('div', { class: 'page-desc', style: 'margin-top:3px' }, '请自行下载并启动 SnowLuma / NapCatQQ / Lagrange / LLOneBot 等 OneBot v11 协议端；Novabot 会自动识别本机已有安装目录与运行进程。')),
+      rescanBtn),
+    h('div', { class: 'plugin-grid', style: 'margin-bottom:8px' },
+      h('label', {}, '协议端类型', toolSel)),
     installedBox,
-    h('div', { class: 'plugin-grid' },
-      h('label', {}, '插件', toolSel),
-      h('label', {}, '版本', verSel),
-      h('label', { class: 'plugin-wide' }, '文件', assetSel),
-      h('label', {}, '下载源', srcSel),
-    ),
-    h('div', { class: 'plugin-actions' }, refresh, dl, status),
-    bar, pathLine,
-    h('div', { class: 'hint' }, '自动测速会同时探测 GitHub 直连、ghproxy.net、gh-proxy.com、ghfast.top；哪个通用哪个。手动选择只走该源。'),
+    status,
   )
 }
 
