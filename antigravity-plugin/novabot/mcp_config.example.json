@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "novabot": {
+      "command": "<NOVABOT_ROOT>\\.venv\\Scripts\\python.exe",
+      "args": [
+        "<USER_HOME>\\.gemini\\config\\plugins\\novabot\\mcp_server.py"
+      ],
+      "env": {
+        "NOVABOT_ENDPOINT": "http://127.0.0.1:19100"
+      }
+    }
+  }
+}

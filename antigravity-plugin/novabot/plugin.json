@@ -1,0 +1,11 @@
+{
+  "name": "novabot",
+  "displayName": "Novabot",
+  "version": "1.0.0",
+  "description": "Novabot 反重力核心插件：提供记忆检索与写入、人物档案与好感度查询、人格读取、多引擎联网搜索与资源发送 MCP 工具，配合 Novabot 纯反重力主底座按 Bot 构建独立工作区。",
+  "suggestedPrompts": [
+    "查一下 Novabot 里最近活跃的人物与好感度",
+    "回忆一下主人之前提到的偏好或约定",
+    "读取当前 Bot 的人格设定并打个招呼"
+  ]
+}

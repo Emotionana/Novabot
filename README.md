@@ -17,7 +17,7 @@
 - **语音**：GPT-SoVITS / CosyVoice / OpenAI 兼容 / 自定义 HTTP，支持按情绪/长度自动选参考音与多种输出模式
 - **工作台与工具**：笔记、提醒、文档知识库问答、文件传输沙箱与审批、自然语言动作
 - **扩展模块**（默认关闭）：主动私聊、AI 秘书工具、B 站模块、B 站直播模块、B 站翻唱
-- **对外接口**：DSH 插件（`dsh-plugin/novabot`）、MCP（`app.mcp_server`）、HTTP 平台接口
+- **对外接口与内置插件**：DSH 插件（`dsh-plugin/novabot`）、反重力插件（`antigravity-plugin/novabot`）、TRAE 桥接插件（`trae-plugin`）、MCP（`app.mcp_server`）、HTTP 平台接口；首次设置向导支持选择底座并在缺失时一键安装插件
 - **安全与隐私**：默认只监听 `127.0.0.1`，支持面板密码、CSRF/Host 校验、一键备份恢复与隐私边界隔离
 
 ## 环境要求
@@ -122,12 +122,15 @@ app/                 应用本体
 ├── bililive/        B 站直播扩展模块（默认关闭）
 ├── web/             Web 后端与静态页面
 └── tools/           工具、笔记、提醒
+antigravity-plugin/  反重力（Antigravity）插件与一键安装脚本
 assets/              应用图标
 config/              默认配置（local.toml 自行创建）
 data/                运行时数据（dict/ 为内置词典）
+docs/                协作与设计文档
 dsh-plugin/          DSH 插件
-scripts/             运维与冒烟脚本
+scripts/             环境安装辅助与运维脚本
 tests/               测试
+trae-plugin/         TRAE 协议桥、网关与 DSH 启动器（不含个人凭证）
 ```
 
 ## 测试

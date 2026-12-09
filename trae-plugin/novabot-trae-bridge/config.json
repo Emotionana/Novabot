@@ -1,0 +1,7 @@
+{
+  "listen": "127.0.0.1:9230",
+  "apiKey": "novabot-trae-local",
+  "upstreamBaseUrl": "http://127.0.0.1:9231/v1",
+  "upstreamApiKey": "novabot-trae-gateway",
+  "model": "traecode/DeepSeek-V4-Pro"
+}

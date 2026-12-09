@@ -1,0 +1,2767 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WorkBuddy 反代控制台</title>
+<script>
+  // 首屏防闪烁：在样式解析前就把主题定下来，避免深色用户看到一瞬白屏
+  (function () {
+    try {
+      var t = localStorage.getItem('wb-theme');
+      if (t !== 'light' && t !== 'dark') {
+        t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      document.documentElement.dataset.theme = t;
+    } catch (e) {
+      document.documentElement.dataset.theme = 'dark';
+    }
+  })();
+</script>
+<style>
+  /* ============================================================
+     设计令牌：两套主题共用同一组语义变量，切换 data-theme 即可换肤
+     层级按「底 → 面板 → 凹陷区」三级，配合描边与阴影拉开纵深
+     ============================================================ */
+  :root {
+    --r-sm: 6px; --r-md: 9px; --r-lg: 13px; --r-full: 999px;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 22px; --sp-6: 30px;
+    --fz-xs: 11px; --fz-sm: 12px; --fz-md: 13px; --fz-lg: 15px; --fz-xl: 19px;
+    --mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    --t-fast: 120ms cubic-bezier(.4, 0, .2, 1);
+  }
+
+  /* ---------- 深色主题 ---------- */
+  html[data-theme="dark"] {
+    --bg: #0b0d11;          /* 页面底 */
+    --surface: #14171e;     /* 面板 */
+    --surface-2: #1b1f28;   /* 面板内的次级块 */
+    --sunken: #0d1015;      /* 凹陷区（代码 / 日志 / 输入框） */
+    --hover: #1f242e;
+    --line: #262b36;        /* 主描边 */
+    --line-soft: #1e222b;   /* 弱描边（表格行分隔） */
+    --fg: #e8ebf1;
+    --fg-2: #aab2c2;
+    --fg-3: #838d9f;
+    --accent: #5b8cff;
+    --accent-fg: #fff;
+    --accent-soft: rgba(91, 140, 255, .14);
+    --ok: #35d07f; --ok-soft: rgba(53, 208, 127, .13);
+    --warn: #f0a92e; --warn-soft: rgba(240, 169, 46, .13);
+    --bad: #ff6b6b; --bad-soft: rgba(255, 107, 107, .13);
+    --req: #7fc0ff;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow-2: 0 4px 16px -4px rgba(0, 0, 0, .55);
+    --bar-top: #6f9dff; --bar-bot: #2f57b8;
+    --scroll: #333a47;
+  }
+
+  /* ---------- 浅色主题 ---------- */
+  html[data-theme="light"] {
+    --bg: #f4f6fa;
+    --surface: #ffffff;
+    --surface-2: #f7f9fc;
+    --sunken: #f2f5f9;
+    --hover: #f2f5fa;
+    --line: #dde3ec;
+    --line-soft: #eaeef4;
+    --fg: #1a1f2b;
+    --fg-2: #4a5464;
+    --fg-3: #646f82;
+    --accent: #2f6bff;
+    --accent-fg: #fff;
+    --accent-soft: rgba(47, 107, 255, .09);
+    --ok: #0b7a44; --ok-soft: rgba(11, 122, 68, .11);
+    --warn: #8a5200; --warn-soft: rgba(138, 82, 0, .11);
+    --bad: #b81f1f; --bad-soft: rgba(184, 31, 31, .1);
+    --req: #1f6feb;
+    --shadow-1: 0 1px 2px rgba(16, 24, 40, .05);
+    --shadow-2: 0 4px 14px -4px rgba(16, 24, 40, .1);
+    --bar-top: #5b8cff; --bar-bot: #2f6bff;
+    --scroll: #c6cedb;
+  }
+
+  * { box-sizing: border-box; }
+  /* 用户主动滚动（滑手势/点 nav）带过渡；程序恢复用 behavior:'instant' 覆盖。 */
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: var(--fz-md)/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    transition: background var(--t-fast), color var(--t-fast);
+  }
+  ::selection { background: var(--accent-soft); }
+  /* 统一细滚动条，避免深色下出现刺眼的系统滚动条 */
+  * { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: var(--r-full); border: 3px solid transparent; background-clip: content-box; }
+  *::-webkit-scrollbar-thumb:hover { background: var(--fg-3); background-clip: content-box; }
+
+  /* ---------- 顶栏 ---------- */
+  header {
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: 0 var(--sp-5); height: 58px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    position: sticky; top: 0; z-index: 20;
+    box-shadow: var(--shadow-1);
+  }
+  header h1 { font-size: var(--fz-lg); margin: 0; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: var(--sp-2); }
+  .logo {
+    width: 24px; height: 24px; border-radius: var(--r-sm); flex: none;
+    background: linear-gradient(135deg, var(--bar-top), var(--bar-bot));
+    display: grid; place-items: center; color: #fff;
+    font-size: var(--fz-xs); font-weight: 700; letter-spacing: .02em;
+  }
+  header .meta { font-size: var(--fz-sm); color: var(--fg-3); white-space: nowrap; }
+  header .defmodel {
+    font-size: var(--fz-sm); color: var(--fg-2);
+    background: var(--surface-2); border: 1px solid var(--line);
+    padding: 3px 10px; border-radius: var(--r-full);
+    max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  header .defmodel b { color: var(--fg); font-weight: 650; }
+  .grow { flex: 1; }
+
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-3); display: inline-block; flex: none; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .dot.off { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+  .muted { color: var(--fg-3); }
+
+  /* ---------- 导航 ---------- */
+  nav {
+    /* 不换行：7 个标签在手机上换行会让行数忽 1 忽 2，看起来像「点击后换位置」。
+       放不下就横向滑动，高度恒定。 */
+    display: flex; gap: 2px; padding: var(--sp-3) var(--sp-5) 0;
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    max-width: 1240px; margin: 0 auto;
+  }
+  nav::-webkit-scrollbar { display: none; }
+  nav button { flex: 0 0 auto; }
+  nav button {
+    background: transparent; border: 1px solid transparent; color: var(--fg-2);
+    padding: 7px 14px; border-radius: var(--r-md); cursor: pointer;
+    font-size: var(--fz-md); font-weight: 500;
+    /* 激活态会加粗到 600，文字变宽会把后面的按钮整体挤走，点哪个都会「换位置」。
+       用 text-shadow 撑出等宽：不占布局、不改字重，宽度恒定。 */
+    text-shadow: 0 0 0.6px currentColor;
+    transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+  }
+  nav button:hover { background: var(--surface); color: var(--fg); border-color: var(--line-soft); }
+  nav button.active {
+    background: var(--surface); color: var(--fg); border-color: var(--line);
+    font-weight: 500; box-shadow: var(--shadow-1);
+  }
+  nav button.active::before {
+    content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); margin-right: 7px; vertical-align: 1px;
+  }
+
+  main { padding: var(--sp-4) var(--sp-5) 64px; max-width: 1240px; margin: 0 auto; }
+
+  /* ---------- 卡片 ---------- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--sp-3); }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    box-shadow: var(--shadow-1);
+  }
+  .card h3 {
+    margin: 0 0 var(--sp-3); font-size: var(--fz-md); font-weight: 600;
+    display: flex; align-items: center; gap: var(--sp-2);
+    padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line-soft);
+    letter-spacing: -.005em;
+  }
+  .card h3 .spacer { flex: 1; }
+
+  /* 键值行：标签弱化、数值加重，形成清晰的两列节奏 */
+  .kv {
+    display: flex; justify-content: space-between; align-items: baseline;
+    gap: var(--sp-3); padding: 5px 0; font-size: var(--fz-md);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .kv:last-child { border-bottom: 0; }
+  .kv > span:first-child { color: var(--fg-3); flex: none; }
+  .kv > span:last-child { text-align: right; overflow-wrap: anywhere; }
+  .kv b { font-weight: 650; }
+
+  .code {
+    font-family: var(--mono); background: var(--sunken);
+    border: 1px solid var(--line); border-radius: var(--r-md);
+    padding: 9px 12px; font-size: var(--fz-sm); word-break: break-all;
+    color: var(--fg); line-height: 1.55;
+  }
+
+  /* ---------- 表格 ---------- */
+  .table-wrap {
+    overflow: auto; border: 1px solid var(--line);
+    border-radius: var(--r-md); background: var(--surface);
+  }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fz-md); }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+  th {
+    color: var(--fg-3); font-weight: 600; font-size: var(--fz-sm);
+    text-transform: uppercase; letter-spacing: .04em;
+    position: sticky; top: 0; z-index: 2;
+    background: var(--surface-2); border-bottom: 1px solid var(--line);
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr { transition: background var(--t-fast); }
+  tbody tr:hover td { background: var(--hover); }
+  td code { font-family: var(--mono); font-size: var(--fz-sm); color: var(--fg); }
+
+  /* ---------- 标签 ---------- */
+  .pill {
+    display: inline-block; padding: 2px 9px; border-radius: var(--r-full);
+    font-size: var(--fz-xs); font-weight: 550; line-height: 1.6;
+    border: 1px solid var(--line); color: var(--fg-2); background: var(--surface-2);
+    white-space: nowrap;
+  }
+  .pill.free { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+  .pill.paid { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+  .pill.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+  .pill.bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+  .pill.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+
+  /* ---------- 账号池 ---------- */
+  .acct-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+  .acct {
+    border: 1px solid var(--line); border-radius: var(--r-md);
+    padding: 9px 11px; background: var(--surface-2);
+    transition: border-color var(--t-fast);
+  }
+  .acct:hover { border-color: var(--fg-3); }
+  .acct-off { opacity: 0.55; }
+  .acct-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .acct-name { font-weight: 600; font-size: var(--fz-md); }
+  .acct-meta { color: var(--fg-3); font-size: var(--fz-xs); margin-top: 5px; }
+  .acct-err {
+    color: var(--bad); font-size: var(--fz-xs); margin-top: 4px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .acct-ops { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .btn.mini { padding: 3px 9px; font-size: var(--fz-xs); border-radius: var(--r-sm); }
+
+  /* ---------- 按钮 ---------- */
+  button { font: inherit; }
+  .btn {
+    background: var(--surface-2); border: 1px solid var(--line); color: var(--fg);
+    padding: 6px 13px; border-radius: var(--r-md); cursor: pointer;
+    font-size: var(--fz-md); font-weight: 500;
+    transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
+  }
+  .btn:hover { border-color: var(--fg-3); background: var(--hover); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.primary:hover { filter: brightness(1.08); border-color: var(--accent); }
+  .btn.danger { color: var(--bad); border-color: var(--line); }
+  .btn.danger:hover { background: var(--bad-soft); border-color: var(--bad); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  /* 焦点样式分两条轨：
+     - 鼠标 / 触屏点击：给一圈柔和的同色光晕，不用刺眼的蓝框
+     - 键盘 Tab：仍然给实心描边，保证无障碍可达（否则键盘用户会跟丢位置）
+     触屏浏览器对 :focus-visible 支持不一，所以额外用 :focus:not(:focus-visible) 兜底。 */
+  .btn, nav button, input, select { outline: none; }
+  .btn:focus-visible, nav button:focus-visible,
+  input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+  .btn:focus:not(:focus-visible), nav button:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(91, 140, 255, .18);
+  }
+  input:focus:not(:focus-visible), select:focus:not(:focus-visible) {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(91, 140, 255, .15);
+  }
+  /* 触屏设备点完不该留焦点环 */
+  @media (hover: none) {
+    .btn:focus, nav button:focus { outline: none; box-shadow: none; }
+    .btn.clicked, nav button.clicked { box-shadow: 0 0 0 3px rgba(91, 140, 255, .18); }
+  }
+  .icon-btn { padding: 6px 9px; line-height: 1; }
+
+  /* ===== 积分中心 ===== */
+  .earn-stats {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    gap: var(--sp-3); margin-bottom: var(--sp-4);
+  }
+  .earn-stat {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-md); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }
+  .es-label { font-size: var(--fz-sm); color: var(--fg-2); }
+  .es-value {
+    font-size: 22px; font-weight: 600; line-height: 1.2;
+    letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .es-sub { font-size: var(--fz-sm); color: var(--fg-2); min-height: 1em; }
+
+  .earn-hero {
+    display: grid; grid-template-columns: 1.35fr 1fr;
+    gap: var(--sp-3); margin-bottom: var(--sp-4);
+  }
+  .earn-hero-main, .earn-hero-side {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--r-lg); padding: 18px 20px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .earn-hero-main { border-color: var(--line); }
+  .eh-title {
+    display: flex; align-items: center; gap: 10px;
+    font-size: var(--fz-lg); font-weight: 600;
+  }
+  .eh-title select {
+    margin-left: auto; font-size: var(--fz-sm);
+    padding: 3px 8px; border-radius: var(--r-sm);
+  }
+  .eh-desc { color: var(--fg-2); font-size: var(--fz-sm); }
+  .eh-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .eh-msg { font-size: var(--fz-sm); color: var(--fg-2); min-height: 1.2em; }
+
+  .earn-grid {
+    display: grid; grid-template-columns: repeat(2, 1fr);
+    gap: var(--sp-3); margin-bottom: var(--sp-4);
+  }
+  .earn-tasks { margin-bottom: var(--sp-4); }
+  .earn-tasks .table-wrap { max-height: 52vh; }
+
+  .tier-row {
+    display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;
+  }
+  .tier-row .btn { font-size: var(--fz-sm); padding: 5px 10px; }
+
+  /* 热力图：真日历布局（列=周，行=星期），每格写日号 */
+  .heat-wrap { display: flex; gap: 6px; align-items: flex-start; }
+  .heat-dow {
+    display: grid; grid-template-rows: repeat(7, 24px); gap: 3px;
+    padding-top: 18px; flex: none;
+    font-size: 10px; line-height: 24px; color: var(--muted);
+    text-align: right; width: 14px;
+  }
+  .heat-main { flex: 1; min-width: 0; overflow-x: auto; padding-bottom: 4px; }
+  .heat-months {
+    display: grid; grid-auto-flow: column; grid-auto-columns: 24px; gap: 3px;
+    height: 16px; font-size: 10px; color: var(--muted); margin-bottom: 2px;
+  }
+  .heat-months span { white-space: nowrap; }
+  .heat {
+    display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 24px);
+    grid-auto-columns: 24px; gap: 3px; width: max-content;
+  }
+  .heat i.cell {
+    width: 24px; height: 24px; border-radius: 4px;
+    background: rgba(91,140,255,.08);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10px; font-style: normal; color: rgba(255,255,255,.5);
+    transition: transform .12s;
+  }
+  .heat i.cell b { font-weight: 500; }
+  .heat i.cell.out { background: transparent; }
+  .heat i.cell:not(.out):hover { transform: scale(1.18); z-index: 2; }
+  .heat i.on { background: rgba(91,140,255,.75); color: #fff; }
+  .heat-legend {
+    display: flex; align-items: center; gap: 4px;
+    margin-top: 8px; font-size: 10px;
+  }
+  .heat-legend i {
+    width: 14px; height: 14px; border-radius: 3px; display: block;
+    background: rgba(122,168,255,.32);
+  }
+  .heat-legend i.lv1 { background: rgba(122,168,255,.32); }
+  .heat-legend i.lv2 { background: rgba(122,168,255,.52); }
+  .heat-legend i.lv3 { background: rgba(122,168,255,.74); }
+  .heat-legend i.lv4 { background: rgba(122,168,255,.98); }
+
+  @media (max-width: 860px) {
+    .earn-stats { grid-template-columns: repeat(2, 1fr); }
+    .earn-hero { grid-template-columns: 1fr; }
+    .earn-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 460px) {
+    .earn-stats { grid-template-columns: 1fr; }
+    .es-value { font-size: 19px; }
+  }
+
+  input, select {
+    background: var(--sunken); border: 1px solid var(--line); color: var(--fg);
+    border-radius: var(--r-md); padding: 7px 11px; font: inherit; font-size: var(--fz-md);
+    transition: border-color var(--t-fast), background var(--t-fast);
+  }
+  input::placeholder { color: var(--fg-3); }
+  input:hover, select:hover { border-color: var(--fg-3); }
+  input:focus, select:focus { border-color: var(--accent); background: var(--surface); outline: none; }
+
+  .row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+
+  /* ---------- 日志 ---------- */
+  #logs {
+    background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-md);
+    padding: var(--sp-3); height: 460px; overflow: auto;
+    font-family: var(--mono); font-size: var(--fz-sm); line-height: 1.7; white-space: pre-wrap;
+    word-break: break-word;
+    /* 让日志框成为独立布局边界：内部滚动不触发整页重排，
+       它又是 460px 高度固定容器，内容变化不影响外部。 */
+    contain: content;
+    overscroll-behavior: contain;
+  }
+  #logs > div { padding: 1px 0; }
+  .lv-warn { color: var(--warn); }
+  .lv-error { color: var(--bad); }
+  .lv-req { color: var(--req); }
+  .lv-info { color: var(--fg-3); }
+
+  /* ---------- 柱状图 ---------- */
+  .bars { display: flex; gap: var(--sp-2); align-items: flex-end; height: 120px; margin: var(--sp-5) 0 var(--sp-5); }
+  .bar {
+    flex: 1; min-height: 4px; position: relative; cursor: default;
+    background: linear-gradient(180deg, var(--bar-top), var(--bar-bot));
+    border-radius: var(--r-sm) var(--r-sm) 0 0;
+    transition: filter var(--t-fast);
+  }
+  .bar:hover { filter: brightness(1.15); }
+  .bar b { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); font-size: var(--fz-xs); color: var(--fg-2); font-weight: 600; }
+  .bar i { position: absolute; bottom: -21px; left: 50%; transform: translateX(-50%); font-size: var(--fz-xs); color: var(--fg-3); font-style: normal; }
+
+  .hint { font-size: var(--fz-sm); color: var(--fg-3); margin: var(--sp-2) 0 0; line-height: 1.65; }
+  .hint code { font-family: var(--mono); font-size: var(--fz-sm); background: var(--surface-2); padding: 1px 5px; border-radius: 4px; color: var(--fg-2); }
+  .hint b { color: var(--fg-2); font-weight: 600; }
+  .hidden { display: none !important; }
+
+  .spin {
+    display: inline-block; width: 12px; height: 12px;
+    border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%;
+    animation: s .7s linear infinite; vertical-align: -2px;
+  }
+  @keyframes s { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+
+  /* 小屏适配 */
+  @media (max-width: 720px) {
+    header { height: auto; padding: var(--sp-3) var(--sp-4); flex-wrap: wrap; gap: var(--sp-2); }
+    header .defmodel { max-width: 100%; }
+    nav, main { padding-left: var(--sp-4); padding-right: var(--sp-4); }
+    main { padding-bottom: 40px; }
+  }
+  /* ===== 用量统计（参照 yreidev/workbuddy2api-panel 的 dataviz 规范）=====
+     要点：
+       1. 双色堆叠柱：输入 / 输出 token 分段，柱顶圆角
+       2. 日均值参考线：一眼看出哪根异常高
+       3. 统计卡片带占比与混合条，不再只有一个数字
+       4. 分类色固定顺序分配，不拿状态色（红/绿/黄）区分数据系列 */
+  :root, html[data-theme="dark"], html[data-theme="light"] {
+    --viz-1: #3987e5;
+    --viz-2: #d95926;
+  }
+
+  .usage-stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+    gap: var(--sp-3);
+  }
+  .usage-stat {
+    background: linear-gradient(158deg, rgba(255,255,255,.115), rgba(255,255,255,.042)) !important;
+    border: 1px solid rgba(255,255,255,.19) !important;
+    border-radius: 18px !important;
+    backdrop-filter: blur(26px) saturate(176%);
+    -webkit-backdrop-filter: blur(26px) saturate(176%);
+    box-shadow: 0 20px 42px -14px rgba(0,0,0,.60), inset 0 1px 0 rgba(255,255,255,.34) !important;
+    padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  }
+  .usage-stat .us-label { font-size: var(--fz-sm); color: rgba(238,242,250,.72); }
+  .usage-stat .us-value {
+    font-size: 22px; font-weight: 600; color: #fff; line-height: 1.15;
+    letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 1px 12px rgba(120,170,255,.3);
+  }
+  .usage-stat .us-sub { font-size: var(--fz-sm); color: rgba(238,242,250,.62); min-height: 1em; }
+  .usage-stat .us-mix {
+    display: flex; height: 5px; border-radius: 3px; overflow: hidden;
+    background: rgba(255,255,255,.10); margin-top: 2px;
+  }
+  .usage-stat .us-mix i { display: block; height: 100%; }
+  .usage-stat .us-mix .m1 { background: var(--viz-1); }
+  .usage-stat .us-mix .m2 { background: var(--viz-2); }
+
+  .usage-chart {
+    display: flex; align-items: flex-end; gap: 10px;
+    height: 190px; padding: 18px 4px 0; margin-top: 8px;
+    position: relative; border-bottom: 1px solid rgba(255,255,255,.14);
+  }
+  .usage-chart .avg-line {
+    position: absolute; left: 0; right: 0; border-top: 1px dashed rgba(238,242,250,.42);
+    pointer-events: none; z-index: 2;
+  }
+  .usage-chart .avg-line span {
+    position: absolute; right: 2px; top: -11px; font-size: 11px;
+    color: rgba(238,242,250,.66); white-space: nowrap;
+  }
+  .usage-chart .u-col {
+    flex: 1; min-width: 0; height: 100%;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    position: relative; cursor: default;
+  }
+  .usage-chart .u-stack {
+    display: flex; flex-direction: column; justify-content: flex-end;
+    width: 100%; max-width: 34px; margin: 0 auto;
+    border-radius: 5px 5px 0 0; overflow: hidden;
+    transition: filter 120ms;
+  }
+  .usage-chart .u-col:hover .u-stack { filter: brightness(1.22); }
+  .usage-chart .u-seg { width: 100%; }
+  .usage-chart .u-seg.p { background: var(--viz-1); }
+  .usage-chart .u-seg.c { background: var(--viz-2); }
+  .usage-chart .u-date {
+    position: absolute; bottom: -20px; left: 0; right: 0; text-align: center;
+    font-size: 11px; color: rgba(238,242,250,.55); white-space: nowrap;
+  }
+  .usage-chart .u-val {
+    position: absolute; top: -17px; left: 0; right: 0; text-align: center;
+    font-size: 11px; font-weight: 600; color: rgba(238,242,250,.85);
+    opacity: 0; transition: opacity 120ms; white-space: nowrap;
+  }
+  .usage-chart .u-col:hover .u-val { opacity: 1; }
+  .usage-axis-hint { font-size: var(--fz-sm); color: rgba(238,242,250,.5); margin-top: 26px; }
+
+  .usage-legend {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: var(--fz-sm); color: rgba(238,242,250,.7); font-weight: 400;
+  }
+  .usage-legend .lg { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-left: 8px; }
+  .usage-legend .lg-prompt { background: var(--viz-1); margin-left: 0; }
+  .usage-legend .lg-completion { background: var(--viz-2); }
+
+  @media (max-width: 560px) {
+    .usage-chart { height: 150px; gap: 6px; }
+    .usage-chart .u-date { font-size: 9px; }
+    .usage-stat .us-value { font-size: 19px; }
+  }
+
+  /* ===== 积分中心：对齐 App 的玻璃主题 =====
+     App 的 console_glass.js 会在页面加载后注入一套玻璃拟态：
+       --surface  → rgba(255,255,255,.075)   （磨砂，7.5% 白）
+       --bg       → transparent              （壁纸透出）
+       .card      → 渐变玻璃 + backdrop-filter + 22px 圆角，且带 !important
+     我原先写的深色不透明背景（#191d26 等）优先级低于那套 !important，
+     于是同一页出现「黑色 / 磨砂 / 透明」三种观感。
+     这里不再硬碰，改成直接复用玻璃主题的同一组数值，
+     让概览条、签到区、成长卡片、按钮都落在同一个质感层级上。
+     注意：全部带 !important，否则会被 .earn-stat 等基础规则盖回去。 */
+  .earn-stat,
+  .earn-hero-main,
+  .earn-hero-side {
+    background: linear-gradient(158deg, rgba(255, 255, 255, .115), rgba(255, 255, 255, .042)) !important;
+    border: 1px solid rgba(255, 255, 255, .19) !important;
+    border-radius: 18px !important;
+    backdrop-filter: blur(26px) saturate(176%);
+    -webkit-backdrop-filter: blur(26px) saturate(176%);
+    box-shadow:
+      0 20px 42px -14px rgba(0, 0, 0, .60),
+      inset 0 1px 0 rgba(255, 255, 255, .34) !important;
+  }
+  /* 卡片里嵌套的表格不要再叠一层玻璃，否则糊成一片 */
+  .card .table-wrap {
+    background: rgba(255, 255, 255, .03) !important;
+    border: 1px solid rgba(255, 255, 255, .12) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  /* 按钮沿用玻璃主题，主按钮给强调色 */
+  .earn-stat .btn,
+  .earn-hero-main .btn,
+  .earn-hero-side .btn,
+  .tier-row .btn {
+    background: rgba(255, 255, 255, .10) !important;
+    border: 1px solid rgba(255, 255, 255, .22) !important;
+    border-radius: 12px !important;
+    backdrop-filter: blur(8px) saturate(140%);
+    -webkit-backdrop-filter: blur(8px) saturate(140%);
+  }
+  .earn-hero-main .btn.primary,
+  .earn-hero-side .btn.primary,
+  .card .btn.primary {
+    background: rgba(122, 168, 255, .92) !important;
+    border: 1px solid rgba(160, 195, 255, .9) !important;
+    color: #08111f !important;
+    font-weight: 600;
+  }
+  .earn-hero-main .btn:disabled,
+  .earn-hero-side .btn:disabled,
+  .card .btn:disabled {
+    opacity: .42;
+  }
+  /* 概览数字：玻璃上用纯白更清楚 */
+  .es-value { color: #fff; text-shadow: 0 1px 12px rgba(120, 170, 255, .35); }
+  .es-label, .es-sub { color: rgba(238, 242, 250, .72); }
+  /* 热力图色块：跟强调色一致 */
+  .heat i.cell { background: rgba(255, 255, 255, .07); color: rgba(255, 255, 255, .42); }
+  .heat i.cell.out { background: transparent; }
+  .heat i.on { background: rgba(122, 168, 255, .92); color: #fff; box-shadow: 0 0 8px rgba(122, 168, 255, .45); }
+  .heat i.lv1 { background: rgba(122, 168, 255, .30); color: rgba(255,255,255,.88); box-shadow: none; }
+  .heat i.lv2 { background: rgba(122, 168, 255, .52); box-shadow: none; }
+  .heat i.lv3 { background: rgba(122, 168, 255, .74); box-shadow: none; }
+  .heat i.lv4 { background: rgba(122, 168, 255, .98); box-shadow: 0 0 8px rgba(122, 168, 255, .5); }
+
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">
+    <span class="logo">WB</span>
+    <h1>WorkBuddy 反代控制台</h1>
+  </span>
+  <span class="dot" id="health" title="站点登录状态"></span>
+  <span class="meta" id="verline"></span>
+  <span class="grow"></span>
+  <span class="defmodel" id="defmodel" title="客户端填 model=default 时实际使用的模型"></span>
+  <button class="btn icon-btn" id="themeBtn" onclick="toggleTheme()" title="切换深色 / 浅色主题" aria-label="切换主题">🌙</button>
+  <button class="btn" onclick="location.reload()" title="重新加载页面">刷新</button>
+</header>
+
+<nav>
+  <button data-tab="overview" class="active">状态总览</button>
+  <button data-tab="models">模型与切换</button>
+  <button data-tab="usage">用量统计</button>
+  <button data-tab="earn">积分中心</button>
+  <button data-tab="logs">实时日志</button>
+  <button data-tab="accounts">账号登录</button>
+  <button data-tab="service">服务</button>
+</nav>
+
+<main>
+  <!-- 总览 -->
+  <section id="tab-overview">
+    <div class="cards" id="siteCards"></div>
+    <div class="card" style="margin-top:12px">
+      <h3>接到 TraeWork / Trae（填一次即可）</h3>
+      <div class="kv"><span>API 格式</span><span>OpenAI Chat Completions 格式</span></div>
+      <div class="kv"><span>自定义请求地址</span><span></span></div>
+      <div class="code" id="fullUrl" style="margin:6px 0"></div>
+      <div class="kv"><span>API 密钥</span><span></span></div>
+      <div class="code" id="apiKey"></div>
+      <p class="hint">模型 ID 填 <b>default</b> 就能用当前默认模型；以后换模型在本控制台点一下即可，<b>不用再改 TraeWork</b>。<br>想固定用某个模型，也可直接填该模型 ID（如 <code>gpt-5.6-luna</code>、<code>claude-sonnet-4.6</code>）。</p>
+    </div>
+  </section>
+
+  <!-- 积分中心：签到 + 成长任务 -->
+  <section id="tab-earn" class="hidden">
+
+    <!-- ① 概览条：四个关键数字，一眼看完 -->
+    <div class="earn-stats">
+      <div class="earn-stat">
+        <span class="es-label">今日签到</span>
+        <span class="es-value" id="esCheckinState">—</span>
+        <span class="es-sub" id="esCheckinSub"></span>
+      </div>
+      <div class="earn-stat">
+        <span class="es-label">连续天数</span>
+        <span class="es-value" id="esStreak">—</span>
+        <span class="es-sub" id="esStreakSub"></span>
+      </div>
+      <div class="earn-stat">
+        <span class="es-label">今日可得</span>
+        <span class="es-value" id="esCredit">—</span>
+        <span class="es-sub" id="esCreditSub"></span>
+      </div>
+      <div class="earn-stat">
+        <span class="es-label">待办任务</span>
+        <span class="es-value" id="esTodo">—</span>
+        <span class="es-sub" id="esTodoSub"></span>
+      </div>
+    </div>
+
+    <!-- ② 主操作区：签到 + 自动任务，两个按钮并排 -->
+    <div class="earn-hero">
+      <div class="earn-hero-main">
+        <div class="eh-title">
+          每日签到
+          <select id="earnSiteSel"></select>
+        </div>
+        <div class="eh-desc" id="earnHeroDesc">签约后自动累积连登奖励</div>
+        <div class="eh-actions">
+          <button class="btn primary" id="earnCheckinBtn">立即签到</button>
+          <button class="btn" id="earnReloadBtn">刷新</button>
+        </div>
+        <div class="eh-msg" id="earnMsg"></div>
+      </div>
+      <div class="earn-hero-side">
+        <div class="eh-title">自动任务<span class="pill" id="gAutoState">未运行</span></div>
+        <div class="eh-desc">自动补对话类任务进度并领奖</div>
+        <div class="eh-actions">
+          <button class="btn" id="gAutoRun">立即执行一轮</button>
+        </div>
+        <div class="eh-msg" id="gAutoMsg"></div>
+        <div class="eh-msg" id="gAutoLast" style="opacity:.65"></div>
+      </div>
+    </div>
+
+    <!-- ②b 全号操作：一次对号池里所有账号执行（原版只能操作「当前账号」） -->
+    <div class="earn-hero" style="margin-top:14px">
+      <div class="earn-hero-main" style="flex:1 1 100%">
+        <div class="eh-title">
+          全号操作
+          <span class="pill" id="allSummary">—</span>
+        </div>
+        <div class="eh-desc">对号池内<b>所有账号</b>执行，非仅当前账号；账号间自动 800ms 节流防风控</div>
+        <div class="eh-actions" style="flex-wrap:wrap;gap:8px">
+          <button class="btn" id="allSnapBtn">总览</button>
+          <button class="btn primary" id="allCheckinBtn">全号签到</button>
+          <button class="btn" id="allClaimBtn">全号领奖</button>
+          <button class="btn" id="allStreakBtn">连登兑换+抽奖</button>
+          <select id="allTravelLoc" title="派出目的地（巡检时对空闲账号生效）" style="padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font-size:13px"></select>
+          <button class="btn" id="allTravelBtn">猫猫旅行巡检</button>
+          <button class="btn" id="allAutoBtn">全号自动任务</button>
+          <button class="btn" id="allCreditsBtn">积分到期</button>
+        </div>
+        <div class="eh-msg" id="allMsg"></div>
+        <div id="allList" style="margin-top:10px;font-size:12px;line-height:1.75"></div>
+
+        <!-- 积分到期面板：按紧迫度列出各号，快过期的排最前 -->
+        <div id="creditsBox" style="display:none;margin-top:14px">
+          <div class="eh-title" style="font-size:13px;margin-bottom:8px">
+            积分到期分布
+            <span class="pill" id="creditsHint">—</span>
+          </div>
+          <div id="creditsRows" style="font-size:12px;line-height:2"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ③ 成长中心：连登 / 抽奖 / Buddy（猫猫旅行已并入上方「全号操作」巡检） -->
+    <div class="earn-grid">
+
+      <div class="card">
+        <h3>连登奖励<span class="spacer"></span><span class="pill" id="gStreakDays">—</span></h3>
+        <div class="kv"><span>已连续</span><span id="gStreakInfo">—</span></div>
+        <div id="gTiers" class="tier-row"></div>
+        <p class="hint" id="gStreakMsg"></p>
+      </div>
+
+      <div class="card">
+        <h3>抽奖<span class="spacer"></span><span class="pill" id="gLotteryChances">—</span></h3>
+        <div class="kv"><span>活动状态</span><span id="gLotteryState">—</span></div>
+        <div class="kv"><span>剩余次数</span><span id="gLotteryLeft">—</span></div>
+        <div style="margin-top:12px">
+          <button class="btn primary" id="gLotteryBtn">抽一次</button>
+        </div>
+        <p class="hint" id="gLotteryMsg"></p>
+      </div>
+
+
+      <div class="card">
+        <h3>Buddy 伙伴<span class="spacer"></span><span class="pill" id="gBuddyBadge">—</span></h3>
+        <div class="kv"><span>名字</span><span id="gBuddyName">—</span></div>
+        <div class="kv"><span>等级 / 能量</span><span id="gBuddyStat">—</span></div>
+        <div style="margin-top:12px">
+          <button class="btn" id="gBuddyUnlock">解锁 Buddy</button>
+        </div>
+        <p class="hint" id="gBuddyMsg"></p>
+      </div>
+
+    </div>
+
+    <!-- ④ 任务列表 -->
+    <div class="card earn-tasks">
+      <h3>任务列表<span class="spacer"></span><span class="pill" id="earnTaskCount">—</span></h3>
+      <div class="table-wrap">
+        <table id="earnTable">
+          <thead><tr>
+            <th style="width:38%">任务</th>
+            <th style="width:20%">进度</th>
+            <th>奖励</th>
+            <th>状态</th>
+            <th style="width:88px">操作</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint" id="earnEmpty" style="display:none">当前站点没有返回任务。</p>
+    </div>
+
+    <!-- ⑤ 热力图 -->
+    <div class="card">
+      <h3>签到热力图</h3>
+      <div class="heat-wrap">
+        <div class="heat-dow"><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span>日</span></div>
+        <div class="heat-main">
+          <div class="heat-months" id="gHeatMonths"></div>
+          <div id="gHeat" class="heat"></div>
+        </div>
+      </div>
+      <div class="heat-legend">
+        <span class="muted">少</span><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span class="muted">多</span>
+      </div>
+      <p class="hint" id="gHeatSum"></p>
+    </div>
+
+  </section>
+
+  <!-- 模型 -->
+  <section id="tab-models" class="hidden">
+    <div class="card">
+      <div class="row">
+        <b>当前默认模型：</b><span id="curDefault" class="pill ok"></span>
+        <span class="grow"></span>
+        <input id="modelFilter" placeholder="搜索模型 ID / 名称" style="width:220px" oninput="renderModels()" />
+        <button class="btn" onclick="setDefault('default')">恢复为 default</button>
+        <button class="btn" id="probeBtn" onclick="probeVisible()">探测可见模型</button>
+      </div>
+      <p class="hint">点表格里的「设为默认」即可切换。带 <span class="pill free">免费</span> 的是实测 0 扣费模型。<br>
+      注意：目录来自各站点实时接口，国际版控制台接口不稳定时会用内置清单兜底，因此个别模型可能标了「未探测」。</p>
+      <div class="table-wrap" style="max-height:62vh"><table id="modelTable"><thead><tr>
+        <th>模型 ID</th><th>站点</th><th>倍率</th><th>上下文</th><th>名称</th><th>探测</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <!-- 用量 -->
+  <section id="tab-usage" class="hidden">
+    <div class="row" style="margin-bottom:8px">
+      <b>用量统计</b>
+      <span class="muted" id="usageUpdated">尚未加载</span>
+      <span class="grow"></span>
+      <label class="muted"><input type="checkbox" id="usageAuto" checked /> 自动刷新（8 秒）</label>
+    </div>
+    <!-- 统计卡片：今日 / 累计 / 总 token / 输入 / 输出 / 成功率 / 缓存命中率 -->
+    <div class="usage-stats" id="usageCards"></div>
+
+    <div class="card" style="margin-top:12px">
+      <h3>最近 7 天调用<span class="spacer"></span>
+        <span class="usage-legend">
+          <i class="lg lg-prompt"></i>输入
+          <i class="lg lg-completion"></i>输出
+        </span>
+      </h3>
+      <div class="usage-chart" id="usageChart"></div>
+      <div class="usage-axis-hint" id="chartHint">柱高按当日总 token 计；顶部虚线为日均值</div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <h3>按模型排行</h3>
+      <div class="table-wrap"><table id="usageTable"><thead><tr>
+        <th>模型</th><th>站点</th><th>调用</th><th>失败</th><th>入 token</th><th>缓存命中</th><th>命中率</th><th>出 token</th><th>消耗 credit</th>
+      </tr></thead><tbody></tbody></table></div>
+      <div class="row" style="margin-top:10px"><button class="btn danger" onclick="resetUsage()">清空统计</button></div>
+    </div>
+
+    <!-- 每日明细：每天花了多少 credit、各自什么模型/账号，而不是只有一个汇总 -->
+    <div class="card" style="margin-top:12px">
+      <h3>每天消耗明细<span class="spacer"></span>
+        <span class="muted" id="dailyHint"></span>
+      </h3>
+      <div class="table-wrap">
+        <table id="dailyTable">
+          <thead><tr>
+            <th style="width:110px">日期</th>
+            <th style="width:90px">消耗 credit</th>
+            <th style="width:70px">调用</th>
+            <th>模型构成（credit / 次数）</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 按账号分账：号池里每个号今天花了多少 -->
+    <div class="card" style="margin-top:12px">
+      <h3>按账号分账<span class="spacer"></span>
+        <span class="muted">今天各号消耗，用于验证「快过期优先」是否生效</span>
+      </h3>
+      <div class="table-wrap">
+        <table id="acctUsageTable">
+          <thead><tr>
+            <th>账号</th><th>消耗 credit</th><th>占比</th><th>调用</th><th>入 token</th><th>出 token</th><th>模型分布</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="usage-axis-hint" id="acctUsageHint">
+        账号维度从本次更新后开始记录，历史数据只含汇总。
+      </div>
+    </div>
+  </section>
+
+  <!-- 日志 -->
+  <section id="tab-logs" class="hidden">
+    <div class="card">
+      <div class="row"><b>实时日志</b>
+        <span class="muted">（内存缓冲最近 500 条，自动刷新）</span>
+        <span class="grow"></span>
+        <label class="muted"><input type="checkbox" id="autoScroll" checked /> 自动滚动</label>
+        <button class="btn" onclick="document.getElementById('logs').textContent=''">清屏</button>
+      </div>
+      <div id="logs"></div>
+    </div>
+  </section>
+
+  <!-- 账号 -->
+  <section id="tab-accounts" class="hidden">
+    <div class="cards" id="accountCards"></div>
+
+    <!-- 凭证保活：盯着每个号 refresh_token 的剩余寿命 -->
+    <div class="card" style="margin-top:12px">
+      <h3>凭证保活<span class="spacer"></span>
+        <span class="muted" id="kaHint">refresh_token 剩不到 7 天会自动续期</span>
+      </h3>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn" id="kaCheckBtn">体检</button>
+        <button class="btn primary" id="kaRefreshBtn">立即续期</button>
+        <span class="grow"></span>
+        <span class="muted" id="kaMsg"></span>
+      </div>
+      <div class="table-wrap">
+        <table id="kaTable">
+          <thead><tr>
+            <th>账号</th><th>站点</th><th>RT 类型</th><th>剩余天数</th><th>状态</th><th>说明</th>
+          </tr></thead>
+          <tbody><tr><td colspan="6" class="muted">点「体检」查看</td></tr></tbody>
+        </table>
+      </div>
+      <div class="usage-axis-hint">
+        RT = refresh_token。每次刷新顺延 30 天；低于 7 天自动续，全程不需要短信。
+        类型为 <code>Offline</code> 表示可无限续期。
+      </div>
+      <!-- Trae 额度共享提示：traecode 和 traework 花的是同一份额度，
+           不标出来会让人以为有两份，从而把重活重复派给同一笔钱。 -->
+      <div id="traeShareHint" class="usage-axis-hint" style="display:none;margin-top:6px;color:#b45309"></div>
+    </div>
+
+    <div class="card hidden" id="loginBox" style="margin-top:12px">
+      <h3>完成授权</h3>
+      <p class="hint">在浏览器打开下面的链接登录（国际版可在页面直接注册），然后点「我已完成授权」。</p>
+      <div class="code" id="loginUrl"></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" onclick="openLoginUrl()">打开授权链接</button>
+        <button class="btn" onclick="copyText(document.getElementById('loginUrl').textContent)">复制链接</button>
+        <button class="btn" onclick="pollLogin()">我已完成授权</button>
+        <span id="loginMsg" class="muted"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 服务 -->
+  <section id="tab-service" class="hidden">
+    <div class="card">
+      <h3>服务信息</h3>
+      <div class="kv"><span>版本 / Node</span><span id="svcVer"></span></div>
+      <div class="kv"><span>运行时长</span><span id="svcUp"></span></div>
+      <div class="kv"><span>监听</span><span id="svcHost"></span></div>
+      <div class="kv"><span>默认站点</span><span id="svcSite"></span></div>
+      <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px">
+        <button class="btn danger" onclick="hardStopService()">强制停止</button>
+        <span class="muted">杀掉整个 App 进程（am force-stop）。停后需重新打开网关 App</span>
+      </div>
+      <p class="muted" style="margin:10px 0 0;font-size:12px;line-height:1.7">
+        为什么需要「强制停止」：普通停止只能杀掉 node 子进程，
+        但 GatewayService 是前台服务（isForeground=true），会把 node 重新拉起来，
+        所以看起来像「没停掉」。
+      </p>
+    </div>
+  </section>
+</main>
+
+<script>
+const TOKEN = window.__WB_TOKEN__ || '';
+// 触屏点完按钮会留下焦点环，看着像「选中卡住了」。
+// 指针点击（pointerType=mouse/touch/pen）结束后主动失焦；键盘 Tab 过来的不动。
+document.addEventListener('pointerup', (e) => {
+  const el = e.target.closest('button, .btn');
+  if (!el) return;
+  try { el.blur(); } catch {}
+}, true);
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/**
+ * 控制台会话失效的处理。
+ *
+ * 服务每次启动都会随机生成一个新的会话 token，而页面里内联的是「打开那一刻」的旧值。
+ * 不做处理的话，页面会每 2 秒轮询失败一次、服务端跟着刷出成千上万条「鉴权失败」，
+ * 而用户只看到一片红字，并不知道只要按一下 F5。
+ */
+let 会话失效处理中 = false;
+function 处理会话失效(消息) {
+  if (会话失效处理中) return;
+  会话失效处理中 = true;
+
+  // 提示条每次都要显示 —— 用户必须知道「这不是数据坏了，是会话过期」。
+  // 只有 location.reload() 这一步需要节流。
+  //
+  // 原来整个函数都被 15 秒时间锁挡住：页面有 4~5 个轮询（state / logs / panel /
+  // usage / keepalive）同时 401，第一个触发刷新，其余直接 return 什么都不显示；
+  // 一旦第一个因为页面已卸载或浏览器节流而没刷成，用户就只剩一片「积分中心报错」，
+  // 完全不知道按一下 F5 就好。
+  let 上次 = 0;
+  try { 上次 = Number(sessionStorage.getItem('wb-console-reload-at') || 0); } catch { /* 隐私模式忽略 */ }
+  const 可以刷新 = Date.now() - 上次 >= 15000;
+  if (可以刷新) {
+    try { sessionStorage.setItem('wb-console-reload-at', String(Date.now())); } catch { /* 同上 */ }
+  }
+
+  const tip = document.createElement('div');
+  tip.textContent = 可以刷新
+    ? 消息 + '，正在自动刷新…'
+    : 消息 + '，请手动刷新页面（Ctrl+R / 下拉刷新）';
+  tip.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;padding:10px 16px;'
+    + 'background:#b45309;color:#fff;font:14px/1.5 system-ui,sans-serif;text-align:center;'
+    + 'box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer';
+  // 点一下也能立刻刷新，不用去找 F5
+  tip.onclick = () => location.reload();
+  document.body.appendChild(tip);
+
+  if (可以刷新) setTimeout(() => location.reload(), 1200);
+  else 会话失效处理中 = false; // 不刷新就解封，让后面真正的重试还能再触发
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch('/console/api' + path, {
+    ...opts,
+    headers: { 'X-Console-Token': TOKEN, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { json = { raw: text }; }
+  if (!res.ok) {
+    // 服务端有两套错误信封：控制台接口用 { error: '文本' }，
+    // 顶层 sendError 用 { error: { message, type, code } }。
+    // 只认字符串会把 401 的提示变成 "[object Object]"，也认不出会话失效标记。
+    const info = json.error;
+    const msg = typeof info === 'string' ? info : (info && info.message) || ('HTTP ' + res.status);
+    const type = info && typeof info === 'object' ? info.type : null;
+    const err = new Error(msg);
+    // 带上 HTTP 状态码：前端要据此区分「501 该站点没这功能」和「500 真的坏了」。
+    // 不带的话两者都只是一个字符串，只能靠正则猜，很脆。
+    err.status = res.status;
+    // 把后端标记（如 need_token / invalid_console_token）带到 Error 上，便于调用方分支处理。
+    // 任何 401 都算会话失效：控制台只有一个 token 来源，401 就说明它已经不能用了，
+    // 没必要再去区分信封里的 type 是什么（网关重启、token 轮换、页面过期都会走到这里）。
+    // need_token = 「这个站点要粘贴凭证」，不是会话过期，绝不能触发重新加载。
+    if (json.need_token || type === 'need_token') {
+      err.needToken = true;
+    } else if (res.status === 401 || type === 'invalid_console_token') {
+      err.needToken = true;
+      处理会话失效(msg);
+    }
+    if (json.hint) err.hint = json.hint;
+    throw err;
+  }
+  return json;
+}
+
+let STATE = null, MODELS = null, ALIASES = {}, loginSite = null;
+
+// ---------- 主题 ----------
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  const btn = $('themeBtn');
+  if (btn) {
+    btn.textContent = t === 'light' ? '☀️' : '🌙';
+    btn.title = t === 'light' ? '当前：浅色（点击切换深色）' : '当前：深色（点击切换浅色）';
+  }
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  try { localStorage.setItem('wb-theme', next); } catch { /* 无痕模式下忽略 */ }
+  applyTheme(next);
+}
+// 与 <head> 里的首屏脚本保持一致（那里已设过 dataset，这里只同步按钮外观）
+applyTheme(document.documentElement.dataset.theme || 'dark');
+
+
+// API 密钥：点一下显示完整值并复制，再点一下收起
+// 完整密钥不再随 /state 一起下发（那会让「读一次首屏」等于「拿到全部调用权」），
+// 改成点击时 POST /console/api/reveal-key 单独取，取完只活在内存里。
+function bindApiKey() {
+  const el = $('apiKey');
+  if (!el) return;
+  el.style.cursor = 'pointer';
+  el.dataset.shown = '0';
+  const hint = '（点击显示完整密钥，并自动复制）';
+  let 已取到 = STATE.api_key || '';   // 兼容旧后端：有就直接用
+  el.textContent = hint;
+  el.onclick = async () => {
+    if (el.dataset.shown === '1') {
+      el.textContent = hint;
+      el.dataset.shown = '0';
+      return;
+    }
+    let full = 已取到;
+    if (!full) {
+      el.textContent = '（正在获取…）';
+      try {
+        const r = await api('/reveal-key', { method: 'POST' });
+        full = r.api_key || '';
+        已取到 = full;
+      } catch (e) {
+        el.textContent = '获取失败：' + (e && e.message ? e.message : e);
+        return;
+      }
+    }
+    if (!full) {
+      el.textContent = '（后端没有返回密钥）';
+      return;
+    }
+    el.textContent = full;
+    el.dataset.shown = '1';
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(full);
+      ok = true;
+    } catch {
+      try {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        ok = true;
+      } catch { /* 忽略 */ }
+    }
+    el.title = ok ? '已复制' : '';
+    if (ok) {
+      setTimeout(() => { el.title = ''; }, 1500);
+    }
+  };
+}
+
+// ---------- 积分中心（签到 / 成长任务）----------
+let EARN = null;
+
+let EARN_SITE = null;   // 用户在「积分中心」里手动选的站点
+function earnSite() {
+  if (EARN_SITE) return EARN_SITE;
+  const logged = (STATE?.sites || []).filter((x) => x.logged_in).map((x) => x.site);
+  // 成长中心（签到/抽奖/猫猫旅行/Buddy）只有 WorkBuddy 侧有，
+  // 而 traecode/traework 常排在 sites 首位，直接取第一个会落到没有成长中心的站点。
+  const def = STATE?.default_site;
+  if (def && logged.includes(def)) return def;
+  return logged[0] || def || 'cn-cli';
+}
+/** 可切换的站点：只列已登录的，没登录的查了也是空。 */
+function earnSiteOptions() {
+  return (STATE?.sites || []).filter((x) => x.logged_in).map((x) => x.site);
+}
+
+function fmtCredit(n) {
+  const v = Number(n) || 0;
+  return v > 0 ? '+' + v.toLocaleString('zh-CN') : '—';
+}
+
+function renderSiteSel() {
+  const sel = $('earnSiteSel');
+  if (!sel) return;
+  const opts = earnSiteOptions();
+  const cur = earnSite();
+  if (sel.dataset.built === opts.join(',') + '|' + cur) return;
+  sel.innerHTML = '';
+  for (const s of opts) {
+    const o = document.createElement('option');
+    o.value = s;
+    o.textContent = s;
+    if (s === cur) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.dataset.built = opts.join(',') + '|' + cur;
+}
+
+async function loadEarn() {
+  renderSiteSel();
+  const site = earnSite();
+  loadGrowth();
+  $('earnMsg').textContent = '加载中…';
+  try {
+    EARN = await api('/panel/status?site=' + encodeURIComponent(site));
+  } catch (e) {
+    $('earnMsg').textContent = 是不支持接口(e) ? 站点无成长中心() : ('加载失败：' + (e.message || e));
+    return;
+  }
+  const c = EARN.checkin || {};
+  if (c.error) {
+    $('earnMsg').textContent = /不支持/.test(String(c.error)) ? 站点无成长中心() : ('签到信息读取失败：' + c.error);
+  } else {
+    $('earnMsg').textContent = '';
+    const where = EARN.site || '';
+    const inactiveText = where && where !== 'cn-cli' ? '暂无活动' : '未开启';
+    $('esCheckinState').textContent = c.active
+      ? (c.today_checked_in ? '已签到' : '待签到')
+      : inactiveText;
+    $('esCheckinSub').textContent = c.active
+      ? (c.today_checked_in ? '明天继续' : '点下方按钮')
+      : (where && where !== 'cn-cli' ? '该站点未开放' : '活动未开始');
+    $('esStreak').textContent = (c.streak_days || 0) + ' 天';
+    $('esStreakSub').textContent = c.streak_bonus_credit
+      ? `连登奖励 +${c.streak_bonus_credit}`
+      : (c.next_streak_day ? `距下次奖励 ${Math.max(0, c.next_streak_day - (c.streak_days||0))} 天` : '持续累积中');
+    $('esCredit').textContent = (c.today_credit || c.daily_credit || 0);
+    $('esCreditSub').textContent = c.today_checked_in ? '已入账' : '签到可得';
+    $('earnHeroDesc').textContent = c.active
+      ? (c.today_checked_in ? '今日已签到，明天再来' : '点击签到领取今日积分')
+      : '该站点当前没有签到活动';
+    const btn = $('earnCheckinBtn');
+    btn.disabled = !c.active || c.today_checked_in;
+    btn.textContent = c.today_checked_in ? '今日已签到' : '立即签到';
+  }
+
+  const tasks = Array.isArray(EARN.tasks) ? EARN.tasks : [];
+  if (EARN.tasks && EARN.tasks.error) {
+    $('earnMsg').textContent = /不支持/.test(String(EARN.tasks.error))
+      ? 站点无成长中心()
+      : ('任务读取失败：' + EARN.tasks.error);
+  }
+  const claimed = tasks.filter((t) => t.accept_status === 'claimed').length;
+  const claimable = tasks.filter((t) => t.accept_status !== 'claimed' && !t.binary && t.target > 0 && t.current >= t.target).length;
+  const todo = tasks.length - claimed;
+  $('earnTaskCount').textContent = tasks.length + ' 项';
+  $('earnTaskCount').className = 'pill';
+  $('esTodo').textContent = todo + ' 项';
+  $('esTodoSub').textContent = claimable > 0 ? `可领取 ${claimable} 项` : `已完成 ${claimed} 项`;
+
+  const tb = $('earnTable').querySelector('tbody');
+  tb.innerHTML = '';
+  $('earnEmpty').style.display = tasks.length ? 'none' : '';
+  for (const t of tasks) {
+    const done = t.accept_status === 'claimed';
+    const ready = !done && !t.binary && t.target > 0 && t.current >= t.target;
+    const pct = t.target > 0 ? Math.min(100, Math.round((t.current / t.target) * 100)) : 0;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>
+        <b>${esc(t.title || t.task_code)}</b>
+        ${t.desc ? `<div class="hint" style="margin:2px 0 0">${esc(t.desc)}</div>` : ''}
+      </td>
+      <td>
+        ${t.binary ? (done ? '已完成' : '待完成') : (t.target > 0 ? `${t.current}/${t.target}` : '随时')}
+        ${!t.binary && t.target > 0 ? `<div style="height:4px;background:var(--line-soft);border-radius:2px;margin-top:4px">
+          <div style="height:4px;width:${pct}%;background:${done ? 'var(--ok)' : 'var(--accent, #4a9eff)'};border-radius:2px"></div>
+        </div>` : ''}
+      </td>
+      <td>
+        ${t.reward_credit ? `<span class="pill free">+${t.reward_credit}</span>` : ''}
+        ${t.reward_energy ? ` <span class="pill">+${t.reward_energy}⚡</span>` : ''}
+        ${t.reward_buddy ? ' <span class="pill paid">Buddy</span>' : ''}
+      </td>
+      <td><span class="pill ${done ? 'ok' : ready ? 'warn' : ''}">${done ? '已领取' : ready ? '可领取' : '进行中'}</span></td>
+      <td><button class="btn" data-claim="${esc(t.task_code)}" ${done || !ready ? 'disabled' : ''}>${done ? '—' : '领取'}</button></td>`;
+    tb.appendChild(tr);
+  }
+  tb.querySelectorAll('[data-claim]').forEach((btn) => {
+    btn.onclick = async () => {
+      const code = btn.dataset.claim;
+      btn.disabled = true;
+      btn.textContent = '领取中…';
+      try {
+        const r = await api('/panel/claim?site=' + encodeURIComponent(site) + '&task=' + encodeURIComponent(code), { method: 'POST' });
+        $('earnMsg').textContent = r.credit ? `领取成功：+${r.credit} 积分` : '领取成功';
+        await loadEarn();
+      } catch (e) {
+        $('earnMsg').textContent = '领取失败：' + (e.message || e);
+        btn.disabled = false;
+        btn.textContent = '领取';
+      }
+    };
+  });
+}
+
+$('earnCheckinBtn').onclick = async () => {
+  const btn = $('earnCheckinBtn');
+  const site = earnSite();
+  btn.disabled = true;
+  btn.textContent = '签到中…';
+  try {
+    // TRAE 与 WorkBuddy 是两套完全不同的签到后端：
+    //   - TRAE：ug 风控 + 设备号 + Cloud-IDE-JWT，走 /trae/checkin
+    //   - WorkBuddy：/v2/billing/meter/*，走 /panel/checkin
+    // 用 supportsPanel 判别（它看 billingBase，TRAE 站点没有）。
+    const 站点 = (STATE && STATE.sites || []).find((x) => x.site === site);
+    const 是TRAE = 站点 && 站点.kind === 'trae';
+    if (是TRAE) {
+      const r = await api('/trae/checkin?site=' + encodeURIComponent(site), { method: 'POST' });
+      if (r.already) {
+        $('earnMsg').textContent = '今日已签到（+' + (r.status && r.status.credits || 0) + ' 积分）';
+      } else if (r.ok) {
+        $('earnMsg').textContent = '签到成功' + (r.points ? '：+' + r.points + ' 积分' : '');
+      } else {
+        $('earnMsg').textContent = r.reason || r.message || '未执行';
+      }
+      btn.disabled = false;
+      btn.textContent = '立即签到';
+      await loadEarn();
+      return;
+    }
+    const r = await api('/panel/checkin?site=' + encodeURIComponent(site), { method: 'POST' });
+    $('earnMsg').textContent = r.checked
+      ? `签到成功${r.credit ? `：+${r.credit} 积分` : ''}`
+      : (r.reason || '未执行');
+    await loadEarn();
+  } catch (e) {
+    $('earnMsg').textContent = '签到失败：' + (e.message || e);
+    btn.disabled = false;
+    btn.textContent = '立即签到';
+  }
+};
+$('earnSiteSel').onchange = (e) => {
+  EARN_SITE = e.target.value;
+  $('earnMsg').textContent = '';
+  loadEarn();
+};
+$('earnReloadBtn').onclick = () => loadEarn();
+$('earnReloadBtn').onclick = () => { loadEarn(); loadGrowth(); };
+
+// ---------- 全号操作：对池内所有账号执行 ----------
+// 后端：POST /console/api/panel/all?site=&what=snapshot|checkin|claim|streak|travel
+// 原版所有面板接口只作用于 pickAccount() 选中的「当前账号」，这里补上「所有账号」维度。
+async function allApi(what, opts = {}) {
+  const site = earnSite();
+  return api(`/panel/all?site=${encodeURIComponent(site)}&what=${encodeURIComponent(what)}`, {
+    method: 'POST',
+    ...opts,
+  });
+}
+
+/** 把每个账号的一行摘要渲染到 #allList。 */
+function renderAllRows(rows) {
+  const box = $('allList');
+  if (!box) return;
+  if (!rows || !rows.length) { box.innerHTML = ''; return; }
+  box.innerHTML = rows.map((r) => {
+    const bits = [];
+    if (r.checked === true) bits.push(`<span style="color:var(--ok)">签到 +${r.credit || 0}</span>`);
+    else if (r.checked === false) bits.push(`<span style="opacity:.7">${escapeHtml(r.reason || '无需签到')}</span>`);
+    if (r.checkin) bits.push(`签到=${r.checkin.today ? '✓' : '✗'} 连登${r.checkin.streak ?? '-'}`);
+    if (r.redeemed && r.redeemed.length) bits.push(`兑换 ${r.redeemed.join('/')}`);
+    if (r.drawn) bits.push(`抽奖 ${r.drawn} 次`);
+    if (r.claimed === true) bits.push('已领奖');
+    if (Array.isArray(r.claimed) && r.claimed.length) bits.push(`领 ${r.claimed.join(',')}`);
+    if (r.departed) bits.push('已派出');
+    if (r.has_buddy === false) bits.push('<span style="opacity:.6">未领养</span>');
+    if (r.state) bits.push(`state=${r.state}`);
+    if (r.tasks_pending && r.tasks_pending.length) {
+      const autoPending = r.tasks_pending.filter((t) => !t.manual);
+      if (autoPending.length) bits.push(`待办 ${autoPending.map((t) => t.code).join(',')}`);
+      else bits.push('<span style="opacity:.6">仅剩人工任务</span>');
+    }
+    if (r.skipped && r.skipped.length) bits.push(`<span style="opacity:.6">跳过 ${r.skipped.join(',')}</span>`);
+    if (r.error) bits.push(`<span style="color:var(--bad)">${escapeHtml(r.error)}</span>`);
+    if (r.errors && r.errors.length) {
+      bits.push(`<span style="color:var(--bad)">${escapeHtml(r.errors.join('; '))}</span>`);
+    }
+    const ok = r.ok !== false && !r.error && !(r.errors && r.errors.length);
+    const mark = ok ? '<span style="color:var(--ok)">●</span>' : '<span style="color:var(--bad)">●</span>';
+    const name = r.label || r.account || r.id || '?';
+    return `<div>${mark} <b>${escapeHtml(name)}</b> ${bits.join(' · ')}</div>`;
+  }).join('');
+}
+
+/** 简单 HTML 转义，账号标签可能含特殊字符。 */
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+async function runAll(what, btn, busyText) {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = busyText;
+  say('allMsg', '执行中…（多账号会逐个跑，请稍候）');
+  const t0 = Date.now();
+  try {
+    const r = await allApi(what);
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const rows = r.results || r.accounts || r.perAccount || [];
+    renderAllRows(rows);
+
+    let msg;
+    if (what === 'snapshot') {
+      const s = r.summary || {};
+      msg = `共 ${r.total} 个账号 · 今日已签 ${s.checked_in_today ?? '-'} · 漏签 ${s.missing_checkin ?? '-'} · 有待办 ${s.with_pending_tasks ?? '-'}`;
+      $('allSummary').textContent = `${s.checked_in_today ?? 0}/${r.total} 已签`;
+    } else if (what === 'checkin') {
+      msg = `${r.checked}/${r.total} 个账号签到成功${r.credit ? `，共 +${r.credit} 积分` : ''}`;
+    } else if (what === 'claim') {
+      msg = `领取 ${r.claimed} 个奖励${r.credit ? `，+${r.credit} 积分` : ''}`;
+    } else if (what === 'streak') {
+      msg = `兑换 ${r.redeemed} 个档位，抽奖 ${r.drawn} 次`;
+    } else if (what === 'travel') {
+      msg = `派出 ${r.departed} 个，领奖 ${r.claimed} 个${r.credit ? `，+${r.credit} 积分` : ''}`;
+    } else {
+      msg = `完成（${r.total ?? rows.length} 个账号）`;
+    }
+    say('allMsg', `${msg} · 耗时 ${secs}s`, 'ok');
+  } catch (e) {
+    say('allMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+$('allSnapBtn') && ($('allSnapBtn').onclick = () => runAll('snapshot', $('allSnapBtn'), '读取中…'));
+$('allCheckinBtn') && ($('allCheckinBtn').onclick = () => runAll('checkin', $('allCheckinBtn'), '签到中…'));
+$('allClaimBtn') && ($('allClaimBtn').onclick = () => runAll('claim', $('allClaimBtn'), '领奖中…'));
+$('allStreakBtn') && ($('allStreakBtn').onclick = () => runAll('streak', $('allStreakBtn'), '兑换中…'));
+// ---- 猫猫旅行：目的地选择 + 巡检 ----
+// 目的地列表来自后端 travel 接口（内部读 /buddy/travel/config）。
+// 该列表与「是否在旅行中」无关，所以任何时候都能拿到 4 个选项。
+const TRAVEL_LOC_KEY = 'wb-travel-loc';
+
+async function loadTravelLocations() {
+  const sel = $('allTravelLoc');
+  if (!sel) return;
+  try {
+    const r = await gapi('travel');
+    const locs = (r.locations || []).filter((x) => x && Number.isInteger(Number(x.id)));
+    if (!locs.length) { sel.innerHTML = '<option value="">默认</option>'; return; }
+    const saved = localStorage.getItem(TRAVEL_LOC_KEY);
+    sel.innerHTML = locs.map((l) => {
+      const id = Number(l.id);
+      const t = l.duration_hours_max ? ` · ${l.duration_hours_min}-${l.duration_hours_max}h` : '';
+      return `<option value="${id}">${l.name}${t}</option>`;
+    }).join('');
+    if (saved && locs.some((l) => String(l.id) === saved)) sel.value = saved;
+    sel.onchange = () => { try { localStorage.setItem(TRAVEL_LOC_KEY, sel.value); } catch {} };
+    say('allMsg', '');
+  } catch (e) {
+    // 站点没有成长中心时静默降级（trae 系列本来就无此功能）
+    sel.innerHTML = '<option value="">默认</option>';
+  }
+}
+
+$('allTravelBtn') && ($('allTravelBtn').onclick = async () => {
+  const btn = $('allTravelBtn');
+  const sel = $('allTravelLoc');
+  const locId = sel && sel.value ? Number(sel.value) : null;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '巡检中…';
+  const t0 = Date.now();
+  try {
+    const site = earnSite();
+    const q = `site=${encodeURIComponent(site)}&what=travel`
+      + (Number.isInteger(locId) && locId > 0 ? `&location=${locId}` : '');
+    say('allMsg', `执行中…${locId ? `目的地 #${locId}` : ''}（多账号逐个跑，请稍候）`);
+    const r = await api(`/panel/all?${q}`, { method: 'POST' });
+    renderAllRows(r.results || r.accounts || []);
+    const secs = Math.round((Date.now() - t0) / 1000);
+    const name = (() => {
+      const o = sel && sel.options[sel.selectedIndex];
+      return o ? o.textContent : '';
+    })();
+    const msg = `派出 ${r.departed} 个${name ? `（${name}）` : ''}，领奖 ${r.claimed} 个`
+      + (r.credit ? `，+${r.credit} 积分` : '');
+    say('allMsg', `${msg} · 耗时 ${secs}s`, 'ok');
+  } catch (e) {
+    say('allMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
+
+// 积分到期：按紧迫度列出各号，快过期的排最前
+$('allCreditsBtn') && ($('allCreditsBtn').onclick = async () => {
+  const btn = $('allCreditsBtn');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '查询中…';
+  say('allMsg', '正在逐号查余额（串行，稍候）…');
+  try {
+    const r = await allApi('credits');
+    const box = $('creditsBox');
+    const rows = $('creditsRows');
+    if (box) box.style.display = '';
+    if ($('creditsHint')) $('creditsHint').textContent = r.hint || '—';
+
+    const list = r.accounts || [];
+    if (rows) {
+      rows.innerHTML = list.map((x) => {
+        if (x.error) {
+          return `<div><span style="color:var(--bad)">●</span> <b>${escapeHtml(x.label)}</b> ` +
+                 `<span style="color:var(--bad)">${escapeHtml(x.error)}</span></div>`;
+        }
+        // 紧迫度着色：7 天内红、14 天内橙、其余常规
+        const d = x.earliestDays;
+        const color = d == null ? '' : d <= 7 ? 'var(--bad)' : d <= 14 ? '#e8a33d' : '';
+        const daysTxt = d == null ? '无到期' : (d === 0 ? '今天到期' : `${d} 天后到期`);
+        const soonTxt = x.soonAmount > 0
+          ? ` · <span style="color:${color || 'var(--bad)'}">${x.soonAmount} 在 ${x.soonWindowDays} 天内到期</span>`
+          : '';
+        return `<div><span style="color:var(--ok)">●</span> <b>${escapeHtml(x.label)}</b> ` +
+               `总 <b>${x.total}</b> credit · ${x.packages} 个包 · ` +
+               `<span style="color:${color}">${daysTxt}</span>${soonTxt}</div>`;
+      }).join('');
+    }
+    say('allMsg', r.hint || '完成', 'ok');
+    // 顺手刷新号池显示（到期信息已落盘）
+    if (typeof loadEarn === 'function') { try { await loadEarn(); } catch {} }
+  } catch (e) {
+    say('allMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
+
+$('allAutoBtn') && ($('allAutoBtn').onclick = async () => {
+  const btn = $('allAutoBtn');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '执行中…';
+  say('allMsg', '全号自动任务执行中…');
+  try {
+    const site = earnSite();
+    const r = await api(`/panel/auto?site=${encodeURIComponent(site)}&scope=all`, { method: 'POST' });
+    renderAllRows(r.perAccount || []);
+    say('allMsg', `${r.total} 个账号 · 上报 ${(r.reported || []).length} 条 · 领取 ${(r.claimed || []).length} 个 · 错误 ${(r.errors || []).length} 项`, 'ok');
+  } catch (e) {
+    say('allMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
+
+// ---------- 成长中心：连登 / 抽奖 / 旅行 / Buddy / 热力图 ----------
+async function gapi(what, opts = {}) {
+  const site = earnSite();
+  return api(`/panel/growth?site=${encodeURIComponent(site)}&what=${encodeURIComponent(what)}`, opts);
+}
+
+function say(id, text, kind) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = kind === 'bad' ? 'var(--bad)' : kind === 'ok' ? 'var(--ok)' : kind === 'warn' ? 'var(--warn)' : '';
+}
+
+/**
+ * 判断这个错误是不是「该站点本来就没有这个功能」。
+ *
+ * 为什么需要单独判：Trae（traecode / traework）是字节的 IDE / 云端通道，
+ * 根本没有腾讯 WorkBuddy 那套成长中心（签到 / 连登 / 抽奖 / 猫猫旅行 / Buddy）。
+ * 后端会回 501 + 「不支持成长中心接口」，这是**正确设计**，不是故障。
+ * 但前端原来一律画成红色「读取失败」，用户看到的第一反应是「坏了」，
+ * 而不是「这个站点没这个功能，换个站点看」。这里把两者分开。
+ */
+function 是不支持接口(e) {
+  const msg = String((e && e.message) || e || '');
+  return (e && e.status === 501) || /不支持.*接口/.test(msg) || /not supported/i.test(msg);
+}
+
+/** 该站点没有成长中心时的统一说明（中性色，不是报错）。 */
+function 站点无成长中心() {
+  let site = '';
+  try { site = earnSite() || ''; } catch { /* 取不到就留空 */ }
+  return `站点 ${site || '当前'} 没有成长中心（签到 / 抽奖 / 猫猫旅行 / Buddy 都是 WorkBuddy 独有功能），切到 cn-cli 站点即可查看。`;
+}
+
+async function loadGrowth() {
+  // 连登
+  try {
+    const d = await gapi('streak');
+    $('gStreakDays').textContent = `连登 ${d.days || 0} 天`;
+    $('gStreakDays').className = 'pill ' + ((d.days || 0) >= 7 ? 'ok' : 'warn');
+    $('gStreakInfo').textContent = `本月累计 ${d.month_total || 0} 天`;
+    const rs = d.redemption_status || {};
+    const box = $('gTiers');
+    box.innerHTML = '';
+    for (const tier of (d.tiers || [])) {
+      const key = tier.tier || tier.name || '';
+      const days = tier.days ?? key;
+      const credit = tier.credit ?? tier.reward_credit ?? 0;
+      const energy = tier.energy || 0;
+      const cards = tier.cards || 0;
+      const chances = tier.chances || 0;
+      const used = Number(rs[`tier_${key}_count`] || 0) > 0;
+      const unlocked = Number(days) <= (d.days || 0);
+      const btn = document.createElement('button');
+      btn.className = 'btn' + (unlocked && !used ? ' primary' : '');
+      const parts = [];
+      if (credit) parts.push('+' + credit);
+      if (energy) parts.push('+' + energy + '⚡');
+      if (cards) parts.push('+' + cards + '卡');
+      if (chances) parts.push('+' + chances + '抽');
+      btn.textContent = `${days}天 · ${parts.join(' ') || '—'}`;
+      btn.disabled = used || !unlocked;
+      btn.title = used ? '已兑换' : unlocked ? '点击兑换' : `还差 ${Number(days) - (d.days || 0)} 天`;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await gapi('streak/redeem&tier=' + encodeURIComponent(key), { method: 'POST' });
+          say('gStreakMsg', `兑换成功：${key}`, 'ok');
+          await loadGrowth();
+        } catch (e) {
+          say('gStreakMsg', '兑换失败：' + (e.message || e), 'bad');
+          btn.disabled = false;
+        }
+      };
+      box.appendChild(btn);
+    }
+    if (!(d.tiers || []).length) box.innerHTML = '<span class="muted">该站点未返回档位</span>';
+  } catch (e) {
+    if (是不支持接口(e)) say('gStreakMsg', 站点无成长中心());
+    else say('gStreakMsg', '连登读取失败：' + (e.message || e), 'bad');
+  }
+
+  // 抽奖
+  try {
+    const d = await gapi('lottery');
+    const chances = Number(d.chances) || 0;
+    $('gLotteryChances').textContent = `${chances} 次`;
+    $('gLotteryChances').className = 'pill ' + (chances > 0 ? 'ok' : 'warn');
+    $('gLotteryState').textContent = d.enabled ? '进行中' : '未开启';
+    $('gLotteryLeft').textContent = `${chances} 次`;
+    $('gLotteryBtn').disabled = !d.enabled || !(chances > 0);
+    $('gLotteryBtn').textContent = chances > 0 ? '抽一次' : '暂无次数';
+    // 抽奖次数只能靠连登兑换获得（各档位 +1 抽），次数为 0 时置灰是规则使然，
+    // 不是坏了。这里把「下一档 + 还差几天」写出来，让灰按钮自带解释。
+    if (chances <= 0 && d.enabled) {
+      const nx = d.next_chance || null;
+      say('gLotteryMsg', nx
+        ? `次数只能靠连登兑换：下次是 ${nx.tier} 档，还差 ${nx.remaining} 天（+${nx.chances} 抽）`
+        : '次数只能靠连登兑换：本月档位已兑完或未解锁，等天数达标后兑换', 'warn');
+    } else if (chances > 0) {
+      say('gLotteryMsg', '');
+    }
+  } catch (e) {
+    if (是不支持接口(e)) say('gLotteryMsg', 站点无成长中心());
+    else say('gLotteryMsg', '抽奖读取失败：' + (e.message || e), 'bad');
+    $('gLotteryBtn').disabled = true;
+    $('gLotteryBtn').textContent = '抽一次';
+  }
+
+
+  // Buddy
+  try {
+    const d = await gapi('buddy');
+    $('gBuddyBadge').textContent = d.has_buddy ? '已解锁' : '未解锁';
+    $('gBuddyBadge').className = 'pill ' + (d.has_buddy ? 'ok' : 'warn');
+    $('gBuddyName').textContent = d.name || '—';
+    $('gBuddyStat').textContent = d.has_buddy ? `Lv.${d.level} · ${d.energy}⚡` : '—';
+    $('gBuddyUnlock').disabled = d.has_buddy;
+    $('gBuddyUnlock').textContent = d.has_buddy ? '已解锁' : '解锁 Buddy';
+  } catch (e) {
+    if (是不支持接口(e)) say('gBuddyMsg', 站点无成长中心());
+    else say('gBuddyMsg', 'Buddy 读取失败：' + (e.message || e), 'bad');
+    $('gBuddyUnlock').disabled = true;
+  }
+
+  // 热力图
+  try {
+    const d = await gapi('heatmap');
+    const box = $('gHeat');
+    box.innerHTML = '';
+    const all = d.cells || [];
+    // 后端字段是 score（当日成长分），不是 count/value/checked_in。
+    // 早先按错字段取值，v 恒为 0，整块永远全灰，看着就像"热力图坏了"。
+    const val = (c) => Number(c.score ?? c.count ?? c.value ?? (c.checked_in ? 1 : 0)) || 0;
+    const scored = all.filter((c) => val(c) > 0);
+    if (!all.length) { box.innerHTML = '<span class="muted">无数据</span>'; return; }
+
+    const max = scored.reduce((m, c) => Math.max(m, val(c)), 0) || 1;
+    // 分 4 档上色：只区分"有/无"看不出强弱，档位化后深浅即分数高低。
+    const level = (v) => (v <= 0 ? 0 : Math.min(4, Math.ceil((v / max) * 4)));
+
+    // 排成真正的日历：列=周，行=星期（周一在最上）。
+    // 后端给的是连续日期，这里按日期补齐首尾，保证每一列都是完整 7 天，
+    // 否则某个月的起始位置会错位，看着还是"乱"。
+    const byDate = new Map(all.map((c) => [c.date, c]));
+    const parse = (s) => { const [y, m, dd] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, dd); };
+    const first = parse(all[0].date);
+    // 回退到周一
+    const shift = (first.getDay() + 6) % 7;
+    const start = new Date(first); start.setDate(start.getDate() - shift);
+    const last = parse(all[all.length - 1].date);
+
+    const fmt = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const cells = [];
+    for (let dt = new Date(start); dt <= last; dt.setDate(dt.getDate() + 1)) {
+      cells.push({ date: fmt(dt), day: dt.getDate(), c: byDate.get(fmt(dt)) || null });
+    }
+    box.style.gridTemplateRows = 'repeat(7, auto)';
+
+    for (const it of cells) {
+      const v = it.c ? val(it.c) : -1;  // -1 = 不在数据范围内
+      const isFuture = !it.c;
+      const lv = isFuture ? 0 : level(v);
+      const el = document.createElement('i');
+      el.className = 'cell' + (isFuture ? ' out' : lv ? ' on lv' + lv : '');
+      // 格子内直接写日号：一眼就知道是哪一天，不用去数轴线
+      el.innerHTML = `<b>${it.day}</b>`;
+      el.title = it.c
+        ? `${it.date} · ${v > 0 ? v + ' 分' : '无记录'}${it.c.has_new_buddy ? ' · 新 Buddy' : ''}`
+        : `${it.date} · 无数据`;
+      box.appendChild(el);
+    }
+
+    // 月份标签：按每列所属月份变化打点，和下方色块列对齐
+    const mbox = $('gHeatMonths');
+    if (mbox) {
+      mbox.innerHTML = '';
+      let prev = '';
+      for (let i = 0; i < cells.length; i += 7) {
+        const m = cells[i].date.slice(0, 7);
+        const dt = parse(cells[i].date);
+        const span = document.createElement('span');
+        span.textContent = m !== prev && cells[i].day <= 7 ? `${dt.getMonth() + 1}月` : '';
+        mbox.appendChild(span);
+        if (m !== prev) prev = m;
+      }
+    }
+
+    const summary = $('gHeatSum');
+    if (summary) {
+      summary.textContent = scored.length
+        ? `近一年 ${scored.length} 天有记录 · 最高 ${max} 分 · 最近 ${scored[scored.length - 1].date}`
+        : '近一年无签到记录';
+      summary.style.display = '';
+    }
+  } catch (e) {
+    $('gHeat').innerHTML = '<span class="muted">'
+      + (是不支持接口(e) ? '该站点无热力图' : '热力图读取失败') + '</span>';
+  }
+}
+
+$('gLotteryBtn').onclick = async () => {
+  const btn = $('gLotteryBtn');
+  btn.disabled = true;
+  btn.textContent = '抽奖中…';
+  try {
+    const d = await gapi('lottery', { method: 'POST' });
+    const p = d.prize || {};
+    say('gLotteryMsg', '抽中：' + (p.name || p.title || JSON.stringify(p).slice(0, 60)), 'ok');
+    await loadGrowth();
+  } catch (e) {
+    say('gLotteryMsg', '抽奖失败：' + (e.message || e), 'bad');
+    btn.disabled = false;
+    btn.textContent = '抽一次';
+  }
+};
+
+
+
+$('gBuddyUnlock').onclick = async () => {
+  $('gBuddyUnlock').disabled = true;
+  try {
+    await gapi('buddy/unlock', { method: 'POST' });
+    say('gBuddyMsg', '解锁成功', 'ok');
+    await loadGrowth();
+  } catch (e) {
+    say('gBuddyMsg', '解锁失败：' + (e.message || e), 'bad');
+    $('gBuddyUnlock').disabled = false;
+  }
+};
+
+// ---------- 自动任务 ----------
+$('gAutoRun').onclick = async () => {
+  const btn = $('gAutoRun');
+  btn.disabled = true;
+  btn.textContent = '执行中…';
+  $('gAutoState').textContent = '运行中';
+  $('gAutoState').className = 'pill warn';
+  try {
+    const site = earnSite();
+    const r = await api('/panel/auto?site=' + encodeURIComponent(site), { method: 'POST' });
+    const parts = [];
+    if (r.reported?.length) parts.push('上报 ' + r.reported.map((x) => `${x.task}×${x.count}`).join('、'));
+    if (r.claimed?.length) parts.push('领取 ' + r.claimed.map((x) => x.task).join('、'));
+    if (!parts.length) parts.push('无待推进任务');
+    $('gAutoMsg').textContent = parts.join(' · ');
+    $('gAutoLast').textContent = new Date().toLocaleTimeString('zh-CN');
+    $('gAutoState').textContent = '完成';
+    $('gAutoState').className = 'pill ok';
+    if (r.errors?.length) $('gAutoMsg').textContent += ' ⚠ ' + r.errors.join('; ');
+    await loadEarn();
+  } catch (e) {
+    $('gAutoMsg').textContent = '执行失败：' + (e.message || e);
+    $('gAutoState').textContent = '失败';
+    $('gAutoState').className = 'pill bad';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即执行一轮';
+  }
+};
+
+// ---------- tabs ----------
+// 页签原来是纯内存变量，刷新必然弹回「状态总览」。
+// 这里把「切到某个页签」抽成一个函数，点击和启动恢复共用同一套逻辑，
+// 避免出现「恢复了高亮但数据没加载」这种半吊子状态。
+const TABS = ['overview', 'models', 'usage', 'earn', 'logs', 'accounts', 'service'];
+
+// ---------- 滚动位置记忆 ----------
+// 两个独立的滚动层要分开存：
+//   ① window 滚动（整页，7 个板块共用一个容器，必须按板块分开记）
+//   ② #logs 内部滚动（height:460px; overflow:auto 的独立容器）
+const SCROLL_KEY = 'wb-console-scroll';
+const LOGS_SCROLL_KEY = 'wb-console-logs-scroll';
+const LOGS_MAX_NODES = 500;   // 跟后端 src/log.mjs 的 BUFFER_MAX 保持一致
+const SCROLL_TABS = ['overview', 'models', 'usage', 'earn', 'logs', 'accounts', 'service'];
+
+function 读滚动表() {
+  try {
+    const raw = localStorage.getItem(SCROLL_KEY);
+    const o = raw ? JSON.parse(raw) : null;
+    return o && typeof o === 'object' ? o : {};
+  } catch { return {}; }
+}
+
+function 记住滚动(tab, y) {
+  if (!SCROLL_TABS.includes(tab)) return;
+  if (!Number.isFinite(y) || y < 0) return;
+  try {
+    const o = 读滚动表();
+    o[tab] = Math.round(y);
+    localStorage.setItem(SCROLL_KEY, JSON.stringify(o));
+  } catch { /* 受限环境：位置丢了不致命 */ }
+}
+
+function 取滚动(tab) {
+  const o = 读滚动表();
+  const v = o[tab];
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function 记住日志滚动(y) {
+  if (!Number.isFinite(y) || y < 0) return;
+  try { localStorage.setItem(LOGS_SCROLL_KEY, String(Math.round(y))); } catch { /* 忽略 */ }
+}
+
+function 取日志滚动() {
+  try {
+    const v = Number(localStorage.getItem(LOGS_SCROLL_KEY));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch { return 0; }
+}
+
+// 恢复滚动用的唯一入口。三件事：
+//   ① 高度就绪检查：内容还没撑开就 scrollTo 会滚不到位，等数据到位又会偏
+//   ② 防越界：目标 y 超过当前可滚范围就夹到最大值
+//   ③ behavior:'instant'：程序恢复必须瞬时，否则会出现「加载完从 0 滑到 800」的怪异感
+function 滚到(y) {
+  if (!Number.isFinite(y) || y <= 0) return false;
+  const doc = document.documentElement;
+  const max = Math.max(0, doc.scrollHeight - window.innerHeight);
+  if (max <= 24) return false;              // 页面还没内容，别白滚
+  const target = Math.min(y, max);
+  try {
+    window.scrollTo({ top: target, behavior: 'instant' });
+  } catch {
+    window.scrollTo(0, target);             // 极老 WebView 不认 options 形式
+  }
+  return true;
+}
+
+let _scrollRestoreRO = null;
+let _scrollRestoreTimer = null;
+
+// 恢复滚动：先试一次；高度不够就同步等待，高度稳定后再补一次。
+// 为什么要 ResizeObserver 而不是 setTimeout：数据是异步拉的（日志/账号表/图表），
+// 300ms 在快网里浪费、在慢网里不够，必然要么抖两下、要么滚不到位。
+function 恢复滚动(tab) {
+  // 清掉上一次的等待，避免快速切板块时多个回调互相干扰
+  if (_scrollRestoreRO) { try { _scrollRestoreRO.disconnect(); } catch {} _scrollRestoreRO = null; }
+  if (_scrollRestoreTimer) { clearTimeout(_scrollRestoreTimer); _scrollRestoreTimer = null; }
+
+  const y = 取滚动(tab);
+  const lb = $('logs');
+  const ly = 取日志滚动();
+
+  const 落地 = () => {
+    滚到(y);
+    if (lb && ly > 0 && !$('autoScroll').checked) {
+      const lmax = Math.max(0, lb.scrollHeight - lb.clientHeight);
+      if (lmax > 0) lb.scrollTop = Math.min(ly, lmax);
+    }
+  };
+
+  // 第一次：下一帧就试（hidden 已生效）
+  if (!requestAnimationFrame) { 落地(); return; }
+  requestAnimationFrame(() => {
+    落地();
+    // 第二次：只在「还没滚到位」时才启动等待，否则不干扰
+    const doc = document.documentElement;
+    const max = Math.max(0, doc.scrollHeight - window.innerHeight);
+    if (y <= 0 || max >= y) return;      // 位置 0 或已经够高，不用等
+
+    if (typeof ResizeObserver !== 'function') {
+      // 老 WebView 没有 RO：退化成一次延迟补偿
+      _scrollRestoreTimer = setTimeout(() => { 滚到(y); }, 240);
+      return;
+    }
+
+    let lastH = doc.scrollHeight;
+    let stable = 0;
+    _scrollRestoreRO = new ResizeObserver(() => {
+      const h = doc.scrollHeight;
+      if (h === lastH) { stable++; } else { stable = 0; lastH = h; }
+      // 高度连续两次没变，或已经够高了 → 落地并解绑
+      if (stable >= 2 || h - window.innerHeight >= y) {
+        滚到(y);
+        try { _scrollRestoreRO.disconnect(); } catch {}
+        _scrollRestoreRO = null;
+      }
+    });
+    try { _scrollRestoreRO.observe(doc); } catch { _scrollRestoreRO = null; }
+    // 保底：6 秒后无论如何解绑，不让监听永永远挂着
+    _scrollRestoreTimer = setTimeout(() => {
+      滚到(y);
+      if (_scrollRestoreRO) { try { _scrollRestoreRO.disconnect(); } catch {} _scrollRestoreRO = null; }
+    }, 6000);
+  });
+}
+
+const TAB_KEY = 'wb-console-tab';
+let ACTIVE_TAB = 'overview';
+
+function switchTab(tab, { save = true } = {}) {
+  if (!TABS.includes(tab)) tab = 'overview';
+  // 切走之前先把当前板块的滚动位置存下来，否则回来就丢了
+  if (ACTIVE_TAB && ACTIVE_TAB !== tab) {
+    记住滚动(ACTIVE_TAB, window.scrollY || document.documentElement.scrollTop || 0);
+    const lb = $('logs');
+    if (lb) 记住日志滚动(lb.scrollTop);
+  }
+  ACTIVE_TAB = tab;
+  document.querySelectorAll('nav button').forEach((x) => {
+    x.classList.toggle('active', x.dataset.tab === tab);
+  });
+  TABS.forEach((t) => {
+    const el = $('tab-' + t);
+    if (el) el.classList.toggle('hidden', t !== tab);
+  });
+  // 每个页签的数据都在切进去时才拉，恢复时同样要补上，否则会是空壳。
+  if (tab === 'usage') loadUsage();
+  if (tab === 'earn') loadEarn();
+  if (tab === 'models') renderModels();
+  if (tab === 'accounts') renderAccounts();
+  if (save) 记住页签(tab);
+  // 恢复目标板块的滚动位置。
+  // 不再用「双 rAF 猜帧数」——直接交给 恢复滚动()：
+  // 它会先试一次，高度不够就等 ResizeObserver 告知高度稳定后再补，
+  // 而不是用 setTimeout(300) 猜数据什么时候到。
+  恢复滚动(tab);
+}
+
+/**
+ * 记住当前页签 —— 双通道，缺一不可。
+ *
+ * 之前只用 localStorage：无痕模式、部分 App 内置 WebView、以及把存储权限
+ * 关掉的浏览器都会让 setItem 抛异常。那异常被 catch 吞掉，页面看起来一切
+ * 正常，但每次刷新都退回总览 —— 用户完全无从判断是「没记住」还是「记错了」。
+ *
+ * 所以再加一条 URL hash（#earn 这种）。hash 不经过 localStorage，也不触发
+ * 网络请求，在这类受限环境里照样有效。两条都写，恢复时先信 hash（它跟当前
+ * 这次导航绑定，比跨会话的 localStorage 更贴近用户意图），再退回 localStorage。
+ *
+ * 用 history.replaceState 而不是给 location.hash 赋值，是为了不往历史栈里
+ * 塞一堆条目 —— 否则用户按一次后退只退到上一个页签，而不是上一张页面。
+ */
+function 记住页签(tab) {
+  // 三通道并行：localStorage（跨会话）/ hash（本次导航）/ 查询参数（WebView 最可靠）
+  try { localStorage.setItem(TAB_KEY, tab); } catch { /* 无痕/受限环境：还有 hash 与查询参数兜底 */ }
+  try {
+    const url = new URL(location.href);
+    let changed = false;
+    if (url.hash !== '#' + tab) { url.hash = tab; changed = true; }
+    // App 内置 WebView 常把 hash 在刷新时丢掉，查询参数是真实 URL 的一部分，
+    // 刷新等于重新请求同一地址，必然存活。
+    if (url.searchParams.get('tab') !== tab) { url.searchParams.set('tab', tab); changed = true; }
+    if (changed) history.replaceState(null, '', url.toString());
+  } catch { /* 极老浏览器没有 URL/history，忽略 */ }
+}
+
+document.querySelectorAll('nav button').forEach((b) => {
+  b.onclick = () => switchTab(b.dataset.tab);
+});
+
+// 恢复上次页签的动作放在脚本末尾的启动序列里执行：这个位置太早，
+// 此时 loadState 还没跑，loadEarn 之类会读到未初始化的 STATE。
+// 详见文件底部 restoreTab()。
+
+// ---------- 状态总览 ----------
+function fmtUptime(ms) {
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return d ? `${d}天${h % 24}小时` : h ? `${h}小时${m % 60}分` : m ? `${m}分${s % 60}秒` : `${s}秒`;
+}
+
+async function loadState() {
+  STATE = await api('/state');
+  $('health').className = 'dot ' + (STATE.sites.some((s) => s.logged_in) ? 'on' : 'off');
+  $('verline').textContent = `v${STATE.version} · Node ${STATE.node}`;
+  $('defmodel').innerHTML = `默认模型 <b>${esc(STATE.default_model)}</b>`;
+  $('fullUrl').textContent = STATE.full_url;
+  bindApiKey();
+  $('svcVer').textContent = `v${STATE.version} / ${STATE.node}`;
+  $('svcUp').textContent = fmtUptime(STATE.uptime_ms);
+  $('svcHost').textContent = STATE.base_url;
+  $('svcSite').textContent = STATE.default_site;
+
+  $('siteCards').innerHTML = STATE.sites.map((s) => `
+    <div class="card">
+      <h3><span class="dot ${s.logged_in ? 'on' : 'off'}"></span>${esc(s.label)}
+        ${s.enabled ? '' : '<span class="pill">已禁用</span>'}</h3>
+      <div class="kv"><span>站点键</span><span>${esc(s.site)}</span></div>
+      <div class="kv"><span>上游</span><span>${esc(s.apiBase)}</span></div>
+      <div class="kv"><span>账号池</span><span>${s.account_count
+        ? `<b>${s.account_count}</b> 个（${s.account_usable} 个可用）`
+        : '未登录'}</span></div>
+      <div class="kv"><span>剩余额度</span><span>${s.credit !== undefined ? '<b>' + s.credit + '</b> credits' : (s.credit_error ? '<span class="pill bad">查询失败</span>' : '—')}</span></div>
+      <div class="kv"><span>可用模型</span><span>${s.model_count} 个${s.catalog_source === 'seed' ? '（内置清单）' : ''}</span></div>
+      <div class="kv"><span>token 到期</span><span>${s.token_expires_at ? new Date(s.token_expires_at).toLocaleString() : '—'}</span></div>
+    </div>`).join('');
+}
+
+// ---------- 模型 ----------
+async function loadModels() {
+  MODELS = await api('/models');
+  ALIASES = MODELS.aliases || {};
+  $('curDefault').textContent = MODELS.default_model;
+  $('defmodel').innerHTML = `默认模型 <b>${esc(MODELS.default_model)}</b>`;
+  renderModels();
+}
+
+function multText(m) {
+  if (m.free) return '<span class="pill free">免费 x0.00</span>';
+  if (m.credits) return `<span class="pill paid">${esc(m.credits)}</span>`;
+  if (m.multiplier !== null) return `<span class="pill paid">x${m.multiplier}</span>`;
+  return '<span class="pill">—</span>';
+}
+
+function renderModels() {
+  if (!MODELS) return;
+  const q = ($('modelFilter').value || '').toLowerCase();
+  const rows = MODELS.data.filter((m) => !q || (m.id + ' ' + (m.name || '')).toLowerCase().includes(q));
+  $('modelTable').querySelector('tbody').innerHTML = rows.map((m) => {
+    const isDef = m.id === MODELS.default_model;
+    return `<tr>
+      <td><code>${esc(m.id)}</code>${m.alias_of ? ` <span class="pill">→${esc(m.alias_of)}</span>` : ''}${m.pending_login ? ' <span class="pill">未登录</span>' : ''}</td>
+      <td>${esc(m.site)}</td>
+      <td>${multText(m)}</td>
+      <td>${m.context ? Math.round(m.context / 1000) + 'k' : '—'}</td>
+      <td class="muted">${esc(m.name || '')}</td>
+      <td class="probe-cell" data-id="${esc(m.id)}" data-site="${esc(m.site)}">—</td>
+      <td>${isDef ? '<span class="pill ok">当前默认</span>' : `<button class="btn" onclick="setDefault('${esc(m.id)}','${esc(m.site)}')">设为默认</button>`}</td>
+    </tr>`;
+  }).join('');
+}
+
+async function setDefault(model, site) {
+  const r = await api('/default-model', { method: 'POST', body: { model, site } });
+  $('curDefault').textContent = r.default_model;
+  $('defmodel').innerHTML = `默认模型 <b>${esc(r.default_model)}</b>`;
+  await loadModels();
+}
+
+async function probeVisible() {
+  const q = ($('modelFilter').value || '').toLowerCase();
+  const rows = MODELS.data.filter((m) => !q || (m.id + ' ' + (m.name || '')).toLowerCase().includes(q)).slice(0, 40);
+  const targets = rows.map((m) => {
+    const [site, model] = m.id.includes('/') && !m.alias_of ? m.id.split('/') : [m.site, m.alias_of || m.id];
+    return { site, model };
+  });
+  $('probeBtn').disabled = true;
+  $('probeBtn').innerHTML = '<span class="spin"></span> 探测中…';
+  try {
+    const r = await api('/probe', { method: 'POST', body: { targets } });
+    for (const x of r.results) {
+      const cell = document.querySelector(`.probe-cell[data-id="${CSS.escape(x.model)}"][data-site="${CSS.escape(x.site)}"]`)
+        || document.querySelector(`.probe-cell[data-id="${CSS.escape(x.site + '/' + x.model)}"]`);
+      if (cell) cell.innerHTML = x.ok ? '<span class="pill ok">可用</span>' : `<span class="pill bad">${x.status || 'ERR'}</span>`;
+    }
+  } finally {
+    $('probeBtn').disabled = false;
+    $('probeBtn').textContent = '探测可见模型';
+  }
+}
+
+// ---------- 用量 ----------
+/** 大数字缩写：1.2k / 3.4M */
+function fmtTok(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+  return String(n);
+}
+function pctOf(part, total) {
+  if (!total) return '0%';
+  return ((part / total) * 100).toFixed(0) + '%';
+}
+
+/** 单张统计卡：label / 大字 / 副标题 / 可选混合条 */
+function statCard(label, value, sub, mix) {
+  const bar = mix
+    ? `<div class="us-mix"><i class="m1" style="width:${mix.p1}%"></i><i class="m2" style="width:${mix.p2}%"></i></div>`
+    : '';
+  return `<div class="usage-stat">
+    <span class="us-label">${esc(label)}</span>
+    <span class="us-value">${value}</span>
+    <span class="us-sub">${sub || ''}</span>
+    ${bar}
+  </div>`;
+}
+
+/**
+ * 拉取用量快照并重绘。
+ * quiet=true 时不抛错（定时刷新用）：失败只在标题栏提示，页面保留上一次的数据。
+ */
+async function loadUsage(opts = {}) {
+  let u;
+  try {
+    u = await api('/usage');
+  } catch (e) {
+    const box = $('usageUpdated');
+    if (box) box.textContent = '更新失败：' + (e.message || e);
+    if (!opts.quiet) throw e;
+    return;
+  }
+  const t = u.today || {};
+  const tot = u.totals || {};
+  const pTok = Number(tot.promptTokens) || 0;
+  const cTok = Number(tot.completionTokens) || 0;
+  const allTok = pTok + cTok;
+  const calls = Number(tot.calls) || 0;
+  const errs = Number(tot.errors) || 0;
+  const okRate = calls ? ((calls - errs) / calls * 100).toFixed(1) + '%' : '—';
+  // 缓存命中：命中率 + 命中量 + 按 1/10 计价的等效节省（无 prompt 时显示 —）
+  const cachedTok = Number(tot.cachedTokens) || 0;
+  const savedTok = Number(tot.cacheSavedTokens) || 0;
+  const cachePct = pTok ? (cachedTok / pTok * 100) : 0;
+  const cacheRate = pTok ? (cachePct > 0 && cachePct < 0.1 ? '<0.1%' : cachePct.toFixed(1) + '%') : '—';
+
+  $('usageCards').innerHTML = [
+    statCard('今日调用', fmtTok(t.calls || 0),
+      `${(+((t.credit) || 0)).toFixed(2)} credit`),
+    statCard('累计请求', fmtTok(calls),
+      `自 ${esc(u.since || '—')} · 失败 ${errs}`),
+    statCard('总 token', fmtTok(allTok),
+      `输入 ${pctOf(pTok, allTok)} · 输出 ${pctOf(cTok, allTok)}`,
+      { p1: allTok ? (pTok / allTok * 100) : 0, p2: allTok ? (cTok / allTok * 100) : 0 }),
+    statCard('输入 token', fmtTok(pTok), `占比 ${pctOf(pTok, allTok)}`),
+    statCard('输出 token', fmtTok(cTok), `占比 ${pctOf(cTok, allTok)}`),
+    statCard('成功率', okRate, errs ? `失败 ${errs} 次` : '全部成功'),
+    statCard('缓存命中率', cacheRate, `命中 ${fmtTok(cachedTok)} · 省 ${fmtTok(savedTok)} 等效 token`),
+  ].join('');
+
+  // 柱状图：按 token 堆叠输入 / 输出
+  const rows = Array.isArray(u.recent) ? u.recent : [];
+  const vals = rows.map((d) => ({
+    date: d.date,
+    p: Number(d.promptTokens) || 0,
+    c: Number(d.completionTokens) || 0,
+    calls: Number(d.calls) || 0,
+    credit: Number(d.credit) || 0,
+  }));
+  const maxTok = Math.max(1, ...vals.map((v) => v.p + v.c));
+  const avg = vals.length ? (vals.reduce((a, v) => a + v.p + v.c, 0) / vals.length) : 0;
+
+  if (!vals.length) {
+    $('chartHint').textContent = '';
+    $('usageChart').innerHTML = '<div class="muted" style="margin:auto">暂无调用记录</div>';
+  } else if (vals.length === 1) {
+    // 只有一天数据时柱子会占满整行宽度、看着像色块，这里给个说明
+    $('chartHint').textContent = '统计自 ' + (u.since || '今天') + ' 开始，累积多天后这里会显示趋势对比。';
+  } else {
+    const avgBottom = Math.min(100, (avg / maxTok) * 100);
+    const cols = vals.map((v) => {
+      const total = v.p + v.c;
+      const h = total ? Math.max(3, (total / maxTok) * 100) : 0;
+      const pShare = total ? (v.p / total) * 100 : 0;
+      const cShare = total ? (v.c / total) * 100 : 0;
+      const tip = `${v.date}｜调用 ${v.calls} 次｜输入 ${fmtTok(v.p)} / 输出 ${fmtTok(v.c)}｜${v.credit.toFixed(3)} credit`;
+      return `<div class="u-col" title="${esc(tip)}">
+        <span class="u-val">${fmtTok(total)}</span>
+        <div class="u-stack" style="height:${h}%">
+          ${v.c ? `<div class="u-seg c" style="height:${cShare}%"></div>` : ''}
+          ${v.p ? `<div class="u-seg p" style="height:${pShare}%"></div>` : ''}
+        </div>
+        <span class="u-date">${esc(String(v.date).slice(5))}</span>
+      </div>`;
+    }).join('');
+    const avgLine = vals.length > 1
+      ? `<div class="avg-line" style="bottom:${avgBottom}%"><span>日均 ${fmtTok(avg)}</span></div>`
+      : '';
+    $('usageChart').innerHTML = avgLine + cols;
+  }
+
+  const list = Array.isArray(u.byModel) ? u.byModel : [];
+  $('usageTable').querySelector('tbody').innerHTML = list.slice(0, 40).map((m) => `
+    <tr><td><code>${esc(m.model)}</code></td><td>${esc(m.site)}</td><td>${m.calls}</td>
+      <td>${m.errors || ''}</td><td>${m.promptTokens}</td><td>${fmtTok(Number(m.cachedTokens) || 0)}</td>
+      <td>${(() => { const r = (Number(m.cacheHitRate) || 0) * 100; return r > 0 && r < 0.1 ? '<0.1%' : r.toFixed(1) + '%'; })()}</td><td>${m.completionTokens}</td>
+      <td>${(+m.credit).toFixed(3)}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">暂无数据</td></tr>';
+
+  // ── 每天消耗明细：日期 / 消耗 credit / 调用 / 模型构成 ──
+  const daily = Array.isArray(u.dailyByModel) ? u.dailyByModel.slice().reverse() : [];
+  const dailyBody = $('dailyTable') ? $('dailyTable').querySelector('tbody') : null;
+  if (dailyBody) {
+    dailyBody.innerHTML = daily.map((d) => {
+      const models = (d.models || []).filter((m) => m.credit > 0 || m.calls > 0);
+      const chips = models.length
+        ? models.map((m) =>
+            `<span style="display:inline-block;margin:2px 6px 2px 0;padding:1px 7px;border-radius:10px;` +
+            `background:rgba(255,255,255,.07);font-size:12px" title="${esc(m.site || '')}">` +
+            `<code>${esc(m.model)}</code> ${(+m.credit).toFixed(2)} / ${m.calls}次</span>`).join('')
+        : '<span class="muted">—</span>';
+      return `<tr>
+        <td>${esc(d.date)}</td>
+        <td><b>${(+d.credit).toFixed(2)}</b></td>
+        <td>${d.calls || 0}</td>
+        <td>${chips}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="4" class="muted">暂无数据</td></tr>';
+  }
+  if ($('dailyHint')) {
+    const sumDaily = daily.reduce((a, d) => a + (Number(d.credit) || 0), 0);
+    $('dailyHint').textContent = daily.length
+      ? `最近 ${daily.length} 天共 ${sumDaily.toFixed(2)} credit`
+      : '';
+  }
+
+  // ── 按账号分账：今天哪个号花了多少 ──
+  const tacct = Array.isArray(u.todayByAccount) ? u.todayByAccount : [];
+  const acBody = $('acctUsageTable') ? $('acctUsageTable').querySelector('tbody') : null;
+  if (acBody) {
+    const totalCredit = tacct.reduce((a, x) => a + (Number(x.credit) || 0), 0) || 1;
+    acBody.innerHTML = tacct.map((a) => {
+      const share = ((Number(a.credit) || 0) / totalCredit * 100);
+      const models = (a.models || []).filter((m) => m.calls > 0)
+        .map((m) => `<code>${esc(m.model)}</code> ${(+m.credit).toFixed(2)}/${m.calls}次`).join(' · ');
+      return `<tr>
+        <td><code>${esc(a.account)}</code></td>
+        <td><b>${(+a.credit).toFixed(2)}</b></td>
+        <td>${share.toFixed(1)}%</td>
+        <td>${a.calls || 0}</td>
+        <td>${fmtTok(a.promptTokens || 0)}</td>
+        <td>${fmtTok(a.completionTokens || 0)}</td>
+        <td style="font-size:12px">${models || '<span class="muted">—</span>'}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" class="muted">今天还没有按账号的调用记录</td></tr>';
+  }
+  if ($('acctUsageHint') && tacct.length) {
+    const top = tacct[0];
+    $('acctUsageHint').textContent =
+      `消耗最多的账号：${top.account}（${(+top.credit).toFixed(2)} credit，占 ${(((+top.credit) || 0) / totalCredit * 100).toFixed(0)}%）` +
+      ` · 账号维度从本次更新后开始记录，历史数据只含汇总`;
+  }
+
+  const stamp = $('usageUpdated');
+  if (stamp) stamp.textContent = '最后更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+/**
+ * 定时刷新：只在「用量」页可见、页面在前台、且勾选了自动刷新时才拉数据。
+ * 8 秒一次，与控制台状态轮询（20 秒）错开，避免同一拍打三个请求。
+ */
+async function usageTick() {
+  if (document.hidden) return;
+  if (ACTIVE_TAB !== 'usage') return;
+  const box = $('usageAuto');
+  if (box && !box.checked) return;
+  await loadUsage({ quiet: true });
+}
+
+async function resetUsage() {
+  if (!confirm('确定清空用量统计？')) return;
+  await api('/usage/reset', { method: 'POST' });
+  loadUsage();
+}
+
+// ---------- 日志 ----------
+let lastSeq = 0;
+async function pollLogs() {
+  try {
+    const r = await api('/logs?after=' + lastSeq);
+    lastSeq = r.lastSeq;
+    if (r.list.length) {
+      const box = $('logs');
+      // 追加前先量两个数：容器总高、当前距底距离。
+      // 为什么要这么做：没勾「自动滚动」时你正在下面看日志，
+      // 新行插进来会把内容往上顶、你看的那行被挤走。
+      // 所以按「距底距离」补偿，而不是按 scrollTop 绝对值。
+      // Math.max(0, ...) 防止容器未溢出时算出负数。
+      // 那种状态下 scrollTop 恒为 0，但写成负数会让「距底距离」语义失真。
+      const distFromBottom = Math.max(0, box.scrollHeight - box.scrollTop);
+      const atBottom = distFromBottom - box.clientHeight < 24;
+      // 用 DocumentFragment + textContent：比 insertAdjacentHTML 少一次 HTML 解析，
+      // 且 textContent 天然不解析标签，不需要 esc() 拼字符串。
+      const frag = document.createDocumentFragment();
+      for (const l of r.list) {
+        const d = document.createElement('div');
+        d.className = 'lv-' + l.level;
+        d.textContent = l.time + ' [' + String(l.level).toUpperCase() + '] ' + l.text;
+        frag.appendChild(d);
+      }
+      box.appendChild(frag);
+      // 截断到跟后端缓冲一致的上限（src/log.mjs BUFFER_MAX=500）。
+      // 不假截断的话页面开一天就是几千个 div，Android WebView 会直接掉帧。
+      while (box.childElementCount > LOGS_MAX_NODES) box.removeChild(box.firstChild);
+      if ($('autoScroll').checked) {
+        box.scrollTop = box.scrollHeight;
+      } else if (!atBottom) {
+        // 用户正在上面看：保持目光落在同一行
+        box.scrollTop = box.scrollHeight - distFromBottom;
+      }
+      记住日志滚动(box.scrollTop);
+    }
+  } catch { /* 忽略 */ }
+}
+
+// ---------- 账号（号池） ----------
+function acctStatusPill(a) {
+  if (!a.enabled) return '<span class="pill">已禁用</span>';
+  if (a.exhausted) return '<span class="pill bad">额度耗尽</span>';
+  if (a.usable) return '<span class="pill ok">可用</span>';
+  if (a.cooldown_until) return '<span class="pill warn">冷却中</span>';
+  return '<span class="pill warn">不可用</span>';
+}
+
+// ---------- 凭证保活 ----------
+// 后端 GET /keepalive 只体检（不写任何东西），POST 才真正续期。
+// 为什么要单独做这一块：refresh_token 每次刷新只顺延 30 天，而网关原来
+// 只在 AT 到期前 5 分钟才动，中间 28 天完全不管，错过那 5 分钟号就掉。
+//
+// 为什么要查**所有站点**而不是只查当前站点：
+// 原来只查 EARN_SITE（= cn-cli），于是 Trae 的两份凭证（traecode / traework）
+// 永远不出现在这张表里 —— 用户看到「5 个号全在安全期」就以为全都保住了，
+// 但 Trae 的 RT 是另一套逻辑（ECDSA + RefreshExpireAt，还剩 180 天），
+// 哪天它真的过期了，这张表也不会告诉他。保活的意义就是「一眼看全」，不能只盯一个站。
+async function kaFetchAll(mode) {
+  const sites = (STATE && Array.isArray(STATE.sites) ? STATE.sites : [])
+    .map((s) => s.site || s)
+    .filter(Boolean);
+  // STATE 还没加载完时退回只查当前站点，别让整块面板空着
+  if (!sites.length) return [await kaFetchSingle(mode)];
+
+  const opts = mode === 'refresh' ? { method: 'POST' } : {};
+  const results = await Promise.all(sites.map(async (site) => {
+    try {
+      const d = await api(`/keepalive?site=${encodeURIComponent(site)}`, opts);
+      return { ...d, site: d.site || site };
+    } catch (e) {
+      return { ok: false, site, error: (e && e.message) || String(e), accounts: [] };
+    }
+  }));
+  return results;
+}
+
+async function kaFetchSingle(mode) {
+  const site = (EARN_SITE || (STATE && STATE.default_site) || 'cn-cli');
+  const u = `/keepalive?site=${encodeURIComponent(site)}`;
+  return api(u, mode === 'refresh' ? { method: 'POST' } : {});
+}
+
+/** 把剩余天数渲染成带颜色的标签。 */
+function kaDaysBadge(d) {
+  if (d == null) return '<span class="muted">—</span>';
+  const n = Number(d);
+  let color = 'var(--ok)';
+  if (n <= 3) color = 'var(--bad)';
+  else if (n <= 7) color = '#e8a33d';
+  else if (n <= 14) color = '#c9b458';
+  return `<b style="color:${color}">${n} 天</b>`;
+}
+
+function renderKeepalive(dataOrList, mode) {
+  const body = $('kaTable') ? $('kaTable').querySelector('tbody') : null;
+  if (!body) return;
+  // 兼容两种输入：单站点对象（老调用）和站点数组（多站点合并）
+  const list = Array.isArray(dataOrList) ? dataOrList : [dataOrList];
+  const rows = [];
+  const failed = [];
+  for (const data of list) {
+    if (!data) continue;
+    if (data.error && !(data.accounts || data.results || []).length) {
+      failed.push(`${data.site || '?'}：${data.error}`);
+      continue;
+    }
+    const site = data.site || '';
+    const isTrae = data.kind === 'trae';
+    for (const r of (data.accounts || data.results || [])) {
+      rows.push({
+        label: r.label,
+        site,
+        kind: isTrae ? 'Trae' : 'WorkBuddy',
+        rtType: r.rtType,
+        daysLeft: r.newDaysLeft != null ? r.newDaysLeft : r.daysLeft,
+        needRefresh: r.needRefresh,
+        refreshed: r.refreshed,
+        error: r.error,
+        reason: r.reason,
+      });
+    }
+  }
+
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="6" class="muted">没有找到任何带 refresh_token 的账号</td></tr>';
+    return;
+  }
+
+  // 最紧急的排上面，一眼就看到谁快到期
+  rows.sort((a, b) => (a.daysLeft ?? 9e9) - (b.daysLeft ?? 9e9));
+
+  body.innerHTML = rows.map((r) => {
+    let status;
+    if (r.error) status = '<span class="pill bad">失败</span>';
+    else if (r.refreshed) status = '<span class="pill ok">已续期</span>';
+    else if (r.needRefresh) status = '<span class="pill warn">待续期</span>';
+    else status = '<span class="pill ok">安全</span>';
+    const typePill = r.rtType === 'Offline'
+      ? `<span class="pill ok">${esc(r.rtType)}</span>`
+      : `<span class="pill warn">${esc(r.rtType || '未知')}</span>`;
+    // Trae 的凭证是 ECDSA 签名的一套，视觉上区分开，免得和号池号混为一谈
+    const siteCell = r.kind === 'Trae'
+      ? `${esc(r.site)} <span class="pill" style="opacity:.75">Trae</span>`
+      : esc(r.site);
+    return `<tr>
+      <td><code>${esc(r.label)}</code></td>
+      <td>${siteCell}</td>
+      <td>${typePill}</td>
+      <td>${kaDaysBadge(r.daysLeft)}</td>
+      <td>${status}</td>
+      <td class="muted" style="font-size:12px">${esc(r.error || r.reason || '')}</td>
+    </tr>`;
+  }).join('') + (failed.length
+    ? `<tr><td colspan="6" class="muted" style="font-size:12px">部分站点体检失败：${esc(failed.join('；'))}</td></tr>`
+    : '');
+}
+
+/**
+ * 查出 Trae 各通道的额度共享关系，在该面板底部给一句明确提示。
+ *
+ * 为什么值得单独做：traecode 和 traework 读出来是同一份余额。
+ * 表格里两行各显示同一个数字，人看到会以为「我有两份」，
+ * 于是把重活派给 Work 时以为在花另一笔钱 —— 实际是在同一个池子里重复记账。
+ */
+async function loadTraeShareHint() {
+  const el = document.getElementById('traeShareHint');
+  if (!el) return;
+  const sites = (STATE && Array.isArray(STATE.sites) ? STATE.sites : [])
+    .map((x) => x.site || x)
+    .filter((x) => x && x.startsWith('trae'));
+  if (sites.length < 2) { el.style.display = 'none'; return; }
+  try {
+    const results = await Promise.all(sites.map((site) =>
+      api(`/trae/quota?site=${encodeURIComponent(site)}`).catch(() => null)));
+    const shared = results.find((r) => r && r.sharing && r.sharing.shared);
+    if (!shared) { el.style.display = 'none'; return; }
+    const bal = shared.sharing.pool_balance;
+    el.textContent = '⚠ ' + shared.sharing.note
+      + (bal != null ? `；真实可用总额 ${bal}（不是各通道数字之和）` : '');
+    el.style.display = '';
+  } catch {
+    el.style.display = 'none';
+  }
+}
+
+async function kaCheck() {
+  const btn = $('kaCheckBtn');
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '检查中…';
+  say('kaMsg', '');
+  try {
+    const all = await kaFetchAll('check');
+    renderKeepalive(all, 'check');
+    const total = all.reduce((n, d) => n + (d.total || 0), 0);
+    const need = all.reduce((n, d) => n + (d.needRefresh || 0), 0);
+    const bad = all.filter((d) => d.ok === false).length;
+    let msg = need > 0 ? `${total} 个凭证中 ${need} 个需要续期` : `${total} 个凭证全部在安全期`;
+    if (bad) msg += `（${bad} 个站点体检失败）`;
+    say('kaMsg', msg, need > 0 || bad ? 'bad' : 'ok');
+    loadTraeShareHint();
+  } catch (e) {
+    say('kaMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+
+async function kaRefresh() {
+  const btn = $('kaRefreshBtn');
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '续期中…';
+  say('kaMsg', '正在续期，请稍候…');
+  try {
+    const all = await kaFetchAll('refresh');
+    renderKeepalive(all, 'refresh');
+    const ok = all.reduce((n, d) => n + (d.refreshed || 0), 0);
+    const skip = all.reduce((n, d) => n + (d.skipped || 0), 0);
+    const fail = all.reduce((n, d) => n + (d.failed || 0), 0);
+    say('kaMsg', `续期 ${ok} 个，跳过 ${skip} 个，失败 ${fail} 个`, fail > 0 ? 'bad' : 'ok');
+  } catch (e) {
+    say('kaMsg', '失败：' + (e.message || e), 'bad');
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+
+$('kaCheckBtn') && ($('kaCheckBtn').onclick = kaCheck);
+$('kaRefreshBtn') && ($('kaRefreshBtn').onclick = kaRefresh);
+
+function renderAccounts() {
+  if (!STATE) return;
+  $('accountCards').innerHTML = STATE.sites.map((s) => {
+    const accounts = s.accounts || [];
+    const 概览 = accounts.length
+      ? `${accounts.length} 个账号，${s.account_usable || 0} 个可用`
+      : '未登录';
+    return `
+    <div class="card">
+      <h3><span class="dot ${s.logged_in ? 'on' : 'off'}"></span>${esc(s.label)}
+        <span class="pill" style="margin-left:6px">${esc(概览)}</span></h3>
+      <div class="kv"><span>站点键</span><span>${esc(s.site)}</span></div>
+      ${accounts.length ? `<div class="acct-list">${accounts.map((a) => acctRow(s.site, a)).join('')}</div>`
+        : '<div class="muted" style="margin:8px 0">还没有账号，点下面的按钮添加。</div>'}
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" onclick="startLogin('${esc(s.site)}')">添加账号</button>
+        <button class="btn" onclick="refreshPool('${esc(s.site)}')">刷新余额</button>
+        ${accounts.length ? `<button class="btn danger" onclick="logout('${esc(s.site)}')">清空账号池</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function acctRow(site, a) {
+  const 到期 = a.expires_at ? new Date(a.expires_at).toLocaleDateString() : '—';
+  const 余额 = a.credit !== undefined ? `${a.credit} 积分`
+    : a.credit_error ? `<span class="muted" title="${esc(a.credit_error)}">查询失败</span>` : '—';
+  return `
+    <div class="acct ${a.usable ? '' : 'acct-off'}">
+      <div class="acct-head">
+        <span class="acct-name">${esc(a.label)}</span>
+        ${acctStatusPill(a)}
+        ${a.is_default ? '<span class="pill">默认</span>' : ''}
+      </div>
+      <div class="acct-meta">
+        uid ${esc(String(a.uid || '').slice(0, 8))}… · 余额 ${余额} · token 至 ${esc(到期)}
+        ${a.fail_count ? ` · 连续失败 ${a.fail_count} 次` : ''}
+      </div>
+      ${a.last_error ? `<div class="acct-err" title="${esc(a.last_error)}">${esc(a.last_error.slice(0, 90))}</div>` : ''}
+      <div class="acct-ops">
+        <button class="btn mini" onclick="renameAccount('${esc(site)}','${esc(a.id)}','${esc(a.label)}')">改名</button>
+        <button class="btn mini" onclick="toggleAccount('${esc(site)}','${esc(a.id)}',${a.enabled ? 'false' : 'true'})">${a.enabled ? '禁用' : '启用'}</button>
+        ${(a.exhausted || a.fail_count) ? `<button class="btn mini" onclick="resetAccount('${esc(site)}','${esc(a.id)}')">重置状态</button>` : ''}
+        <button class="btn mini danger" onclick="removeAccount('${esc(site)}','${esc(a.id)}','${esc(a.label)}')">删除</button>
+      </div>
+    </div>`;
+}
+
+async function poolPost(path, body) {
+  await api(path, { method: 'POST', body });
+  await loadState();
+  renderAccounts();
+}
+
+async function toggleAccount(site, id, enabled) {
+  await poolPost('/pool/account', { site, id, enabled });
+}
+
+async function resetAccount(site, id) {
+  await poolPost('/pool/account', { site, id, reset: true });
+}
+
+async function renameAccount(site, id, old) {
+  const label = window.prompt('账号显示名：', old);
+  if (!label || !label.trim()) return;
+  await poolPost('/pool/account', { site, id, label: label.trim() });
+}
+
+async function removeAccount(site, id, label) {
+  if (!window.confirm(`确认删除账号「${label}」？\n（只删本机保存的凭证，不影响你的账号本身）`)) return;
+  await poolPost('/pool/account/remove', { site, id });
+}
+
+async function refreshPool(site) {
+  const r = await api('/pool?site=' + encodeURIComponent(site));
+  STATE.sites = STATE.sites.map((s) => (s.site === site ? { ...s, accounts: r.accounts } : s));
+  renderAccounts();
+}
+
+async function startLogin(site) {
+  loginSite = site;
+  const label = window.prompt('给这个账号起个名字（可留空，用昵称）：', '') || null;
+  let r;
+  try {
+    r = await api('/login/start', { method: 'POST', body: { site, label } });
+  } catch (e) {
+    // DeepSeek 官方站点没有设备授权流程，改用「粘贴 token」
+    if (e.needToken) {
+      return promptTokenLogin(site, e.hint);
+    }
+    throw e;
+  }
+  $('loginBox').classList.remove('hidden');
+  $('loginUrl').textContent = r.authUrl;
+  $('loginMsg').textContent = '等待授权…';
+  openLoginUrl();
+  pollLogin();
+}
+
+// DeepSeek 官方站点：粘贴 token 登录
+async function promptTokenLogin(site, hint) {
+  const 是TRAE = /^trae/.test(site);
+  const 提示 = 是TRAE
+    ? `【${site}】TRAE 站点要粘贴凭证文件内容\n\n` +
+      'Trae 没有网页授权接口，只能把登录态搬过来：\n' +
+      '1. 电脑浏览器登录 www.trae.cn（或用 Trae IDE 登录）\n' +
+      '2. F12 → Application → Local Storage → 找 trae-credential 相关条目\n' +
+      '3. 整段 JSON 复制（必须有 Result.Token / Result.RefreshToken / device 私钥）\n\n' +
+      '⚠️ 缺 device 私钥也能用，但 token 过期后无法自动刷新。\n\n' +
+      (hint ? '提示：' + hint + '\n\n' : '') +
+      '把凭证 JSON 粘贴到这里：'
+    : `【${site}】需要粘贴 token\n\n` +
+      '取法：浏览器登录 chat.deepseek.com → F12 → Console（如被拦先输入「允许粘贴」）→ 执行：\n' +
+      "JSON.parse(localStorage.getItem('userToken')).value\n\n" +
+      (hint ? '提示：' + hint + '\n\n' : '') +
+      '把 token 粘贴到这里：';
+  const token = window.prompt(提示);
+  if (!token || !token.trim()) return;
+  try {
+    const r = await api('/login/token', { method: 'POST', body: { site, token: token.trim() } });
+    $('loginBox').classList.remove('hidden');
+    $('loginUrl').textContent = '（凭证登录，无需跳转）';
+    $('loginMsg').innerHTML =
+      `<span class="pill ok">登录成功</span> ${esc(r.label || r.account || '')}` +
+      (r.warning ? ` <span class="pill warn">${esc(r.warning)}</span>` : '') +
+      (r.account_count > 1 ? ` <span class="muted">（该站点现有 ${r.account_count} 个账号）</span>` : '');
+    await loadState();
+    renderAccounts();
+  } catch (e) {
+    $('loginBox').classList.remove('hidden');
+    $('loginMsg').innerHTML = `<span class="pill bad">${esc(e.message)}</span>`;
+  }
+}
+
+function openLoginUrl() { window.open($('loginUrl').textContent, '_blank'); }
+
+async function pollLogin() {
+  if (!loginSite) return;
+  try {
+    const r = await api('/login/poll?site=' + encodeURIComponent(loginSite));
+    if (r.done) {
+      $('loginMsg').innerHTML = `<span class="pill ok">登录成功</span> ${esc(r.label || '')} ${esc(r.nickname || '')}` +
+        (r.account_count > 1 ? ` <span class="muted">（该站点现有 ${r.account_count} 个账号）</span>` : '');
+      await loadState();
+      renderAccounts();
+      return;
+    }
+    $('loginMsg').textContent = '等待授权…（' + String(r.msg || '').slice(0, 60) + '）';
+  } catch (e) {
+    $('loginMsg').innerHTML = `<span class="pill bad">${esc(e.message)}</span>`;
+    return;
+  }
+  setTimeout(pollLogin, 3000);
+}
+
+async function logout(site) {
+  if (!confirm(`确定退出 ${site} 的登录？（只删除本项目内的凭证文件）`)) return;
+  await api('/login/logout', { method: 'POST', body: { site } });
+  await loadState();
+  renderAccounts();
+}
+
+// ---------- 服务 ----------
+// 硬停止：后端走 am force-stop 杀整个 App 进程组。
+// 为什么不用 /service/stop：process.exit(0) 被 libnode 宿主拦截，PID 不变；
+// App 自带的「停止」只 pkill server.mjs，而 GatewayService 是前台服务会把 node 拉回来。
+async function hardStopService() {
+  if (!confirm('硬停止会直接杀掉整个网关 App（包括控制台）。\n\n停后需重新打开「WorkBuddy 反代」App 才能恢复。\n\n确定继续？')) return;
+
+  // 先把页面切成「正在停止」状态，否则 App 一挂你会不知道发生了什么
+  document.body.innerHTML =
+    '<div style="padding:48px;font:15px/1.9 var(--sans);color:var(--fg);background:var(--bg);min-height:100vh">' +
+    '<h2 style="margin:0 0 8px;font-size:19px">正在强制停止…</h2>' +
+    '<p style="color:var(--fg-2);margin:0" id="hsMsg">已发送停止指令，等待进程退出。</p>' +
+    '</div>';
+
+  try {
+    // 用现成的 api()：它自带 /console/api 前缀与 X-Console-Token 鉴权头。
+    // 不等回包：App 很可能在响应返回前就被杀，fetch 会报错，那是预期内的。
+    api('/service/hardstop', { method: 'POST' }).catch(() => {});
+  } catch { /* 忽略 */ }
+}
+
+function copyText(t) { navigator.clipboard?.writeText(t); }
+
+// ---------- 启动 ----------
+// 恢复上次停留的页签：必须等 loadState 完成之后再做，否则页签自己的
+// 加载函数会读到空的 STATE。用 localStorage 而不是 URL hash，是为了
+// 不污染网关自身的地址；读不到或值非法时 switchTab 自动退回总览。
+function restoreTab() {
+  // 顺序很重要：hash 跟「这一次导航」绑定，是用户刚刚停留的那个页签；
+  // localStorage 是跨会话的旧值。两者冲突时以 hash 为准，否则用户在地址栏
+  // 手动带 #usage 打开、或者从书签进来，会被旧存储硬拽回上一个页签。
+  let qs = '';
+  try { qs = String(new URL(location.href).searchParams.get('tab') || ''); } catch { /* 忽略 */ }
+  let hash = '';
+  try { hash = String(location.hash || '').replace(/^#/, ''); } catch { /* 忽略 */ }
+  let stored = null;
+  try { stored = localStorage.getItem(TAB_KEY); } catch { /* 隐私模式下忽略 */ }
+
+  // 优先序：查询参数（刷新必存活）> hash（本次导航）> localStorage（跨会话）
+  const last = TABS.includes(qs) ? qs
+             : TABS.includes(hash) ? hash
+             : (TABS.includes(stored) ? stored : 'overview');
+  // 即使两个来源都非法也要调 switchTab——它内部会把非法值归一到
+  // 'overview'。若这里只在合法时才调用，页面会既不切换也不高亮，
+  // 整块区域直接空白。
+  switchTab(last, { save: false });
+  // 把选定的页签写回两条通道，让地址栏和存储立刻一致（含首次访问的
+  // overview 归一化），后续刷新就不必再猜。
+  记住页签(last);
+}
+
+(async () => {
+  await loadState();
+  await loadModels();
+  renderAccounts();
+  await pollLogs();          // 等日志渲染完，否则恢复滚动时高度不够滚不到位
+  restoreTab();              // 里面的 switchTab → 恢复滚动() 已自带高度就绪等待
+  loadTravelLocations();
+  // 不再靠 setTimeout(300) 猜：恢复滚动() 用 ResizeObserver 盯着页面高度，
+  // 稳定后自己落地并解绑。这里不需要额外补偿。
+  setInterval(pollLogs, 2000);
+  setInterval(loadState, 20000);
+  setInterval(usageTick, 8000);
+})();
+</script>
+
+<script>
+// 关页 / 刷新前把位置写盘。beforeunload 在部分 WebView 里不起作用，
+// 所以 visibilitychange(hidden) 也要记一次——手机上切后台再回来靠它。
+function 快照滚动() {
+  try {
+    if (ACTIVE_TAB) 记住滚动(ACTIVE_TAB, window.scrollY || document.documentElement.scrollTop || 0);
+    const lb = $('logs');
+    if (lb) 记住日志滚动(lb.scrollTop);
+  } catch { /* 忽略 */ }
+}
+window.addEventListener('beforeunload', 快照滚动);
+window.addEventListener('pagehide', 快照滚动);
+document.addEventListener('visibilitychange', () => { if (document.hidden) 快照滚动(); });
+
+window.addEventListener('error', (e) => {
+  document.title = 'ERR: ' + (e.message || '') + ' @' + (e.lineno||'');
+  try {
+    var b = document.createElement('div');
+    b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#c00;color:#fff;font:12px/1.5 monospace;padding:6px;white-space:pre-wrap';
+    b.textContent = 'JS ERROR: ' + (e.message||'') + '\nline ' + (e.lineno||'') + ':' + (e.colno||'');
+    document.body.appendChild(b);
+  } catch(_) {}
+});
+</script>
+</body>
+</html>

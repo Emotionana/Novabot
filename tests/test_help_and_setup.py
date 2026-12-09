@@ -160,3 +160,119 @@ def test_migrate_from_old_copies_db_dirs_and_local_toml(tmp_path):
     db_new = Database(new / "data" / "novabot.db")
     assert Settings(db_new).get("security.owner_qq") == "55555"
     db_new.close()
+
+
+def test_base_plugins_inspect_and_install_isolated(tmp_path):
+    from app.env_check import inspect_base_plugins, install_base_plugin
+
+    fake_root = tmp_path / "novabot"
+    fake_home = tmp_path / "home"
+    (fake_root / "dsh-plugin" / "novabot").mkdir(parents=True)
+    (fake_root / "dsh-plugin" / "novabot" / "config.json").write_text('{"workspaceRoot":""}', encoding="utf-8")
+    (fake_root / "antigravity-plugin" / "novabot" / "rules").mkdir(parents=True)
+    (fake_root / "antigravity-plugin" / "novabot" / "plugin.json").write_text('{"name":"novabot"}', encoding="utf-8")
+    (fake_root / "antigravity-plugin" / "novabot" / "mcp_server.py").write_text("print('ok')\n", encoding="utf-8")
+    (fake_root / "antigravity-plugin" / "novabot" / "rules" / "AGENTS.md").write_text(
+        "dir=<NOVABOT_ROOT>\\workspaces\n", encoding="utf-8"
+    )
+    (fake_root / "trae-plugin" / "novabot-trae-bridge").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "novabot-trae-bridge" / "index.js").write_text("// bridge\n", encoding="utf-8")
+    (fake_root / "trae-plugin" / "trae-gateway").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "trae-gateway" / "config.example.json").write_text('{"port":9231}\n', encoding="utf-8")
+    (fake_root / "trae-plugin" / "dsh-launcher").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "dsh-launcher" / "index.js").write_text("// launcher\n", encoding="utf-8")
+
+    # 准备模拟 DSH profile
+    dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
+    dsh_profile.mkdir(parents=True)
+    (dsh_profile / "package.json").write_text(
+        json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
+        encoding="utf-8",
+    )
+
+    before = inspect_base_plugins(root=fake_root, home=fake_home)["by_id"]
+    assert before["dsh"]["installed"] is False
+    assert before["antigravity"]["installed"] is False
+    assert before["trae"]["installed"] is False
+
+    # 1. 一键安装反重力插件
+    r_agy = install_base_plugin("antigravity", endpoint="http://127.0.0.1:19101", root=fake_root, home=fake_home)
+    assert r_agy["ok"] is True
+    agy_dir = fake_home / ".gemini" / "config" / "plugins" / "novabot"
+    mcp_cfg = json.loads((agy_dir / "mcp_config.json").read_text(encoding="utf-8"))
+    assert mcp_cfg["mcpServers"]["novabot"]["env"]["NOVABOT_ENDPOINT"] == "http://127.0.0.1:19101"
+    assert str(fake_root) in (agy_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+
+    # 2. 一键安装 DSH 插件
+    r_dsh = install_base_plugin("dsh", root=fake_root, home=fake_home)
+    assert r_dsh["ok"] is True
+    pkg = json.loads((dsh_profile / "package.json").read_text(encoding="utf-8"))
+    assert "dsh-novabot" in pkg["dependencies"]
+    assert "dsh-novabot" in pkg["dsh"]["profile"]["bundles"]
+    assert (dsh_profile / "node_modules" / "dsh-novabot").exists()
+
+    # 3. 一键安装 TRAE 插件
+    r_trae = install_base_plugin("trae", root=fake_root, home=fake_home)
+    assert r_trae["ok"] is True
+    assert (fake_root / "trae-plugin" / "trae-gateway" / "config.json").is_file()
+    pkg2 = json.loads((dsh_profile / "package.json").read_text(encoding="utf-8"))
+    assert "novabot-trae-launcher" in pkg2["dependencies"]
+
+    after = inspect_base_plugins(root=fake_root, home=fake_home)["by_id"]
+    assert after["antigravity"]["installed"] is True
+    assert after["dsh"]["installed"] is True
+
+
+def test_help_select_base_api_sets_settings_and_reports_plugin_state(tmp_path, monkeypatch):
+    import app.db as db_mod
+    import app.main as main_mod
+    import app.memory.system as mem_mod
+    import app.web.help_api as help_mod
+
+    db = Database(tmp_path / "base.db")
+    init_schema(db)
+    monkeypatch.setattr(db_mod, "_db", db)
+    monkeypatch.setattr(mem_mod, "_memory", None)
+    st = Settings(db)
+    st.set("gateway.enabled", False)
+    st.set("platform.auto_detect", False)
+
+    fake_plugins = {
+        "items": [
+            {"id": "dsh", "name": "DSH 插件", "installed": False},
+            {"id": "antigravity", "name": "反重力插件", "installed": False},
+            {"id": "trae", "name": "TRAE 插件", "installed": True},
+        ],
+        "by_id": {
+            "dsh": {"id": "dsh", "name": "DSH 插件", "installed": False},
+            "antigravity": {"id": "antigravity", "name": "反重力插件", "installed": False},
+            "trae": {"id": "trae", "name": "TRAE 插件", "installed": True},
+        },
+    }
+    monkeypatch.setattr(help_mod, "inspect_base_plugins", lambda: fake_plugins)
+
+    app = main_mod.create_app()
+    with TestClient(app) as client:
+        r1 = client.post("/api/help/select-base", json={"base": "antigravity"})
+        assert r1.status_code == 200
+        j1 = r1.json()
+        assert j1["ok"] is True
+        assert j1["needs_plugin_install"] is True
+        assert Settings(db).get("llm.agent_enabled") is True
+        assert Settings(db).get("llm.agent_type") == "antigravity"
+
+        r2 = client.post("/api/help/select-base", json={"base": "dsh"})
+        assert r2.status_code == 200
+        j2 = r2.json()
+        assert j2["needs_plugin_install"] is True
+        assert Settings(db).get("llm.agent_type") == "dsh"
+
+        r3 = client.post("/api/help/select-base", json={"base": "trae"})
+        assert r3.status_code == 200
+        assert r3.json()["needs_plugin_install"] is False
+        assert Settings(db).get("llm.agent_type") == "trae"
+
+        r4 = client.post("/api/help/select-base", json={"base": "api"})
+        assert r4.status_code == 200
+        assert r4.json()["needs_plugin_install"] is False
+        assert Settings(db).get("llm.agent_enabled") is False

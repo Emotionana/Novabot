@@ -1,0 +1,33 @@
+{
+  "name": "workbuddy-gateway",
+  "version": "1.5.0",
+  "description": "把 WorkBuddy / CodeBuddy（腾讯）与 Trae（字节）的账号额度，封装成本机 OpenAI + Anthropic 兼容 API 网关。零依赖，仅监听回环地址。",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "openai-compatible",
+    "anthropic",
+    "responses-api",
+    "codebuddy",
+    "workbuddy",
+    "trae",
+    "gateway",
+    "proxy"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhouzhicheng2573-dot/workbuddy-gateway.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhouzhicheng2573-dot/workbuddy-gateway/issues"
+  },
+  "homepage": "https://github.com/zhouzhicheng2573-dot/workbuddy-gateway#readme",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test --test-reporter=spec test/*.test.mjs",
+    "test:watch": "node --test --test-reporter=spec --watch test/*.test.mjs"
+  }
+}

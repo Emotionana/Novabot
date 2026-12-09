@@ -27,12 +27,21 @@ python -m app.main
 
 ---
 
-## 第二步：打开「帮助」窗口与首次设置
+## 第二步：首次设置向导 —— 选择底座与一键装插件
 
-首次打开空库时会自动弹出 **「首次设置」** 引导，也可以随时点击顶栏右上角 **`帮助`** 按钮（或按 `F1`）打开帮助窗口：
+首次打开空库时会自动弹出 **「首次设置与安装辅助」** 向导，也可以随时点击顶栏右上角 **`帮助`** 按钮（或按 `F1`）打开帮助窗口：
+- **选择主对话底座**：先选择用 **DSH 底座** 还是 **反重力（Antigravity）独立底座**（也可以选 **TRAE 桥接底座** 或直连 **OpenAI 兼容 API / Ollama**）。
+- **底座插件自动检测与一键安装**：
+  - 发布包已内置三套脱敏插件：`dsh-plugin/novabot/`（DSH）、`antigravity-plugin/novabot/`（反重力）、`trae-plugin/`（TRAE）。
+  - 选中 DSH / 反重力 / TRAE 底座时，若检测到本机尚未安装对应插件，向导会**直接弹窗询问是否一键安装**，点确认即可自动配置好并提示是否需要重启对应客户端。
 - **新设备安装索引**：查看 5 步完成进度与环境自检，缺失可选组件（如 `ffmpeg`、`yt-dlp`、直播扩展）可点「一键补装」。
 - **模块与功能指引**：浏览全部 10 大板块说明，点击即可直达对应配置页。
 - **AI 一键自动安装**：选择你的模型与需求，一键复制提示词粘贴给大模型底座，自动完成配置。
+
+命令行用户也可以直接运行交互式安装辅助：
+```bash
+.venv\Scripts\python.exe scripts/setup_env.py --interactive
+```
 
 ---
 
@@ -66,8 +75,14 @@ python -m app.main
 ## 常用运维与自检命令
 
 ```bash
-# 查看环境与缺失项
+# 查看环境、底座插件与缺失项
 .venv\Scripts\python.exe scripts/setup_env.py --check
+
+# 交互式安装向导（询问选 DSH / 反重力底座，未装插件询问一键安装）
+.venv\Scripts\python.exe scripts/setup_env.py --interactive
+
+# 单独一键安装底座插件（支持 dsh / antigravity / trae）
+.venv\Scripts\python.exe scripts/setup_env.py --install-plugin antigravity
 
 # 自动补装全部缺失依赖（含 ffmpeg / yt-dlp / 直播音频扩展）
 .venv\Scripts\python.exe scripts/setup_env.py --auto --full --mirror

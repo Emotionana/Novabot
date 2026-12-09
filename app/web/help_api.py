@@ -8,7 +8,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from ..env_check import ROOT, get_install_job, inspect_environment, start_install_job
+from ..env_check import (
+    ROOT,
+    get_install_job,
+    inspect_base_plugins,
+    inspect_environment,
+    install_base_plugin,
+    start_install_job,
+)
 
 router = APIRouter(prefix="/api/help", tags=["help"])
 
@@ -172,7 +179,11 @@ FAQS: list[dict] = [
     },
     {
         "q": "干净版 0.2.0 安装后能直接用吗？需要手动建数据库或改代码吗？",
-        "a": "可以直接使用。首次启动会自动创建空数据库并加载原始默认预设，保留内置情绪词典，不携带任何他人账号或隐私数据。按「新设备安装索引」填入主人 QQ、模型和账号即可。",
+        "a": "可以直接使用。首次启动会自动创建空数据库并加载原始默认预设，保留内置情绪词典，不携带任何他人账号或隐私数据。按「新设备安装索引」选择 DSH 或反重力底座并填入主人 QQ、账号即可。",
+    },
+    {
+        "q": "DSH 插件、反重力插件和 TRAE 插件怎么安装？",
+        "a": "三套插件均已内置在发布包中（dsh-plugin/、antigravity-plugin/、trae-plugin/）。打开顶栏「帮助 → 新设备安装索引」，选好你的底座后，如果对应插件未安装会直接询问并支持一键安装；也可以命令行运行 python scripts/setup_env.py --interactive 或 --install-plugin dsh,antigravity,trae。",
     },
     {
         "q": "为什么记忆摘要没更新，或者语音语气没随情绪变化？",
@@ -233,17 +244,22 @@ def build_agent_prompt(
         "   - 检查 Python 3.11+；若缺失且为 Windows，自动执行 `winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements`。",
         "   - 若 `.venv` 不存在则执行 `python -m venv .venv`。",
         f"   - 执行 `.venv\\Scripts\\python.exe scripts/setup_env.py --auto{full_flag}{mirror_flag} --json`（Linux/macOS 用 `.venv/bin/python`），直到返回 JSON 中 `environment.ready == true`。",
-        "2. **安全配置原则**：",
+        "2. **底座选择与插件一键安装（重要）**：",
+        "   - 先向我确认主对话底座选择：**DSH 底座** 还是 **反重力（Antigravity）独立底座**（以及是否额外需要 **TRAE 桥接插件** 或直连 OpenAI 兼容 API）。",
+        f"   - 当前预设目标：{model_desc}。",
+        "   - 读取 `scripts/setup_env.py --check --json` 返回的 `environment.plugins.by_id`：",
+        "     - 若我选的 **DSH / 反重力 / TRAE** 对应插件 `installed == false`，**必须先询问我是否需要一键安装该底座插件**；",
+        "     - 我确认后，执行 `.venv\\Scripts\\python.exe scripts/setup_env.py --install-plugin <dsh|antigravity|trae> --json` 完成一键安装，并按返回提示提醒我是否需要重启对应客户端。",
+        "3. **安全配置原则**：",
         "   - 绝不覆盖已有数据库 `data/novabot.db` 或已有密钥；仅在缺失时初始化 `config/local.toml`。",
-        f"   - 模型底座目标：{model_desc}。",
         owner_line,
         f"   - 附加组件：{'；'.join(extras) if extras else '仅核心对话与记忆环境'}。",
-        "3. **启动与端到端验证**：",
+        "4. **启动与端到端验证**：",
         "   - 启动 Novabot 后端：`uvicorn app.main:app --host 127.0.0.1 --port 19100`（若存在其他目录的 Novabot 占着 19100，请自动避让到 19101）。",
         "   - 依次校验 `GET http://127.0.0.1:19100/healthz`、`GET http://127.0.0.1:19100/api/help/guide`、`GET http://127.0.0.1:19100/api/system/modules` 均返回 200 且无缺失核心模块。",
         "   - 若模型已配置，调用 `POST http://127.0.0.1:19100/api/system/model/test` 验证真实回复链路。",
-        "4. **最终汇报**：",
-        "   - 简洁列出：已安装/已就绪的环境清单、模型连通测试结果、面板打开地址 `http://127.0.0.1:19100`（可点顶栏「帮助」查看全模块指引），以及需要我本人扫码或确认的最后一步。",
+        "5. **最终汇报**：",
+        "   - 简洁列出：已安装/已就绪的环境与底座插件清单、模型连通测试结果、面板打开地址 `http://127.0.0.1:19100`（可点顶栏「帮助」查看全模块指引），以及需要我本人扫码或确认的最后一步。",
     ])
 
 
@@ -263,6 +279,35 @@ class PromptIn(BaseModel):
     workdir: str = ""
 
 
+class SelectBaseIn(BaseModel):
+    base: str = "dsh"  # dsh | antigravity | trae | api
+    account_id: str = ""
+
+
+class PluginInstallIn(BaseModel):
+    plugin: str  # dsh | antigravity | trae
+    endpoint: str = ""
+
+
+def _detect_current_base(db, account_id: str = "") -> str:
+    if db is None:
+        return ""
+    try:
+        from ..settings import Settings
+
+        st = Settings(db, account_id=account_id or "")
+        if bool(st.get("llm.agent_enabled")):
+            atype = str(st.get("llm.agent_type") or "dsh").strip().lower()
+            if atype in ("dsh", "antigravity", "trae"):
+                return atype
+            return "dsh"
+        if str(st.get("llm.default") or "").strip():
+            return "api"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 @router.get("/guide")
 def help_guide(request: Request, account_id: str = ""):
     db = getattr(request.app.state, "db", None)
@@ -270,12 +315,67 @@ def help_guide(request: Request, account_id: str = ""):
     return {
         "ok": True,
         "env": env,
+        "plugins": env.get("plugins") or inspect_base_plugins(),
+        "current_base": _detect_current_base(db, account_id),
         "checklist": env.get("checklist") or [],
         "modules": MODULE_GUIDES,
         "faqs": FAQS,
         "default_prompt": build_agent_prompt(),
         "install_job": get_install_job(),
     }
+
+
+@router.post("/select-base")
+def help_select_base(req: SelectBaseIn, request: Request):
+    base = str(req.base or "").strip().lower()
+    if base not in ("dsh", "antigravity", "trae", "api"):
+        return {"ok": False, "error": f"不支持的底座类型：{req.base}"}
+    db = getattr(request.app.state, "db", None)
+    if db is not None:
+        from ..settings import Settings
+
+        st = Settings(db, account_id=req.account_id or "")
+        if base == "dsh":
+            st.set("llm.agent_enabled", True)
+            st.set("llm.agent_type", "dsh")
+            st.set("llm.agent_auto", True)
+            if not str(st.get("llm.agent_endpoint") or "").strip():
+                st.set("llm.agent_endpoint", "http://127.0.0.1:55784/novabot/api/chat")
+        elif base == "antigravity":
+            st.set("llm.agent_enabled", True)
+            st.set("llm.agent_type", "antigravity")
+            st.set("llm.agent_auto", False)
+        elif base == "trae":
+            st.set("llm.agent_enabled", True)
+            st.set("llm.agent_type", "trae")
+            if not str(st.get("llm.agent_endpoint") or "").strip():
+                st.set("llm.agent_endpoint", "http://127.0.0.1:9230/novabot/api/chat")
+            if not str(st.get("llm.agent_token") or "").strip():
+                st.set("llm.agent_token", "novabot-trae-local")
+        else:
+            st.set("llm.agent_enabled", False)
+
+    plugins = inspect_base_plugins()
+    pinfo = (plugins.get("by_id") or {}).get(base)
+    needs_plugin = bool(pinfo and not pinfo.get("installed"))
+    return {
+        "ok": True,
+        "base": base,
+        "plugin": pinfo,
+        "plugin_installed": bool(pinfo and pinfo.get("installed")),
+        "needs_plugin_install": needs_plugin,
+        "plugins": plugins,
+    }
+
+
+@router.post("/plugins/install")
+def help_install_plugin(req: PluginInstallIn, request: Request):
+    ep = (req.endpoint or "").strip()
+    if not ep:
+        ep = str(request.base_url).rstrip("/")
+    res = install_base_plugin(req.plugin, endpoint=ep)
+    plugins = inspect_base_plugins()
+    return {**res, "plugins": plugins}
 
 
 @router.post("/env/install")

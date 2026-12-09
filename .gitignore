@@ -30,3 +30,17 @@ tmp-*
 
 # 设计稿归档包
 design/*.zip
+
+# TRAE 网关本地凭证与日志（勿提交）
+trae-plugin/trae-gateway/auth.json
+trae-plugin/trae-gateway/auth.*.json
+trae-plugin/trae-gateway/trae-credential.json*
+trae-plugin/trae-gateway/config.json
+trae-plugin/trae-gateway/config.json.bak*
+trae-plugin/trae-gateway/console-token.json
+trae-plugin/trae-gateway/usage.json
+trae-plugin/trae-gateway/expiry-alert.json
+trae-plugin/trae-gateway/.login-state.json
+trae-plugin/trae-gateway/.trae-login-state.json
+trae-plugin/trae-gateway/logs/
+trae-plugin/**/*.log

@@ -1,0 +1,9 @@
+{
+  "name": "novabot-trae-launcher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "node": ">=18" }
+}

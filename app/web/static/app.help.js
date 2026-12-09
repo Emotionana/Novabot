@@ -148,6 +148,48 @@ async function openHelpModal(initialTab = 'install') {
     renderActive()
   }
 
+  async function triggerPluginInstall(pluginId, label) {
+    const r = await api('/api/help/plugins/install', {
+      method: 'POST',
+      body: { plugin: pluginId },
+    }).catch(e => ({ ok: false, error: e.message }))
+    if (data && r && r.plugins) {
+      data.plugins = r.plugins
+      if (data.env) data.env.plugins = r.plugins
+    }
+    if (!r || !r.ok) {
+      toast((r && r.error) || `${label || pluginId} 插件安装失败`, 'err')
+    } else {
+      toast(r.message || `${label || pluginId} 插件安装完成`, 'ok')
+    }
+    renderActive()
+    return r
+  }
+
+  async function selectBaseMode(baseId, label) {
+    const r = await api('/api/help/select-base', {
+      method: 'POST',
+      body: { base: baseId, account_id: currentAccount || '' },
+    }).catch(e => ({ ok: false, error: e.message }))
+    if (!r || !r.ok) return toast((r && r.error) || '切换底座失败', 'err')
+    if (data) {
+      data.current_base = r.base
+      if (r.plugins) {
+        data.plugins = r.plugins
+        if (data.env) data.env.plugins = r.plugins
+      }
+    }
+    renderActive()
+    if (r.needs_plugin_install) {
+      const pName = (r.plugin && r.plugin.name) || `${label}插件`
+      if (confirm(`已选择「${label}」，但检测到 ${pName} 尚未安装。\n\n是否现在一键安装？`)) {
+        await triggerPluginInstall(baseId, label)
+        return
+      }
+    }
+    toast(`主底座已设为：${label}`, 'ok')
+  }
+
   function renderTabs() {
     tabBar.innerHTML = ''
     for (const t of tabs) {
@@ -192,7 +234,54 @@ async function openHelpModal(initialTab = 'install') {
         }, '交给 AI 自动装')),
       stepList))
 
-    // 2. 环境自检与一键补装
+    // 2. 底座选择与插件一键安装（DSH / 反重力 / TRAE）
+    const curBase = data.current_base || ''
+    const plugins = (data.plugins && data.plugins.items) || (env.plugins && env.plugins.items) || []
+    const baseOpts = [
+      { id: 'dsh', label: 'DSH 底座', desc: '桌面端默认多 Agent 生态' },
+      { id: 'antigravity', label: '反重力独立底座', desc: 'Antigravity 直连，免 DSH' },
+      { id: 'trae', label: 'TRAE 桥接底座', desc: '本地 9230 桥接 + 9231 网关' },
+      { id: 'api', label: '普通 API / Ollama', desc: '直连 OpenAI 兼容接口' },
+    ]
+    const baseBar = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:12px' })
+    for (const b of baseOpts) {
+      const active = curBase === b.id
+      baseBar.append(h('button', {
+        class: 'btn ' + (active ? 'btn-primary' : 'btn-ghost'),
+        style: 'height:auto;padding:8px 10px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:2px',
+        onclick: () => selectBaseMode(b.id, b.label),
+      },
+      h('span', { style: 'font-weight:600' }, (active ? '✓ ' : '') + b.label),
+      h('span', { style: 'font-size:11px;opacity:.8;font-weight:400' }, b.desc)))
+    }
+
+    const pluginRows = h('div', { class: 'help-env-list' })
+    for (const p of plugins) {
+      pluginRows.append(h('div', { class: 'help-env-row' },
+        h('span', { class: 'tag ' + (p.installed ? 'ok' : 'warn') }, p.installed ? '已安装' : '未安装'),
+        h('div', { class: 'help-env-main' },
+          h('div', { class: 'help-env-name' }, p.name),
+          h('div', { class: 'hint' }, p.detail)),
+        h('button', {
+          class: 'btn btn-sm ' + (p.installed ? 'btn-ghost' : 'btn-primary'),
+          onclick: async () => {
+            if (!p.installed || confirm(`确定重新安装/修复「${p.name}」吗？（不会覆盖已有凭证）`)) {
+              await triggerPluginInstall(p.id, p.name)
+            }
+          },
+        }, p.installed ? '重装/修复' : '一键安装插件')))
+    }
+
+    wrap.append(h('div', { class: 'card' },
+      h('div', { class: 'help-card-head' },
+        h('div', {},
+          h('div', { class: 'card-title', style: 'margin:0' }, '选择主对话底座 & 底座插件一键安装'),
+          h('div', { class: 'hint', style: 'margin-top:3px' },
+            '先选择用 DSH 还是反重力（或 TRAE / 普通 API）做底座；若所选底座插件未安装，会自动询问并支持一键安装。'))),
+      baseBar,
+      pluginRows))
+
+    // 3. 环境自检与一键补装
     const sum = env.summary || {}
     const envRows = h('div', { class: 'help-env-list' })
     for (const it of (env.items || [])) {
@@ -308,9 +397,10 @@ async function openHelpModal(initialTab = 'install') {
     const modeSel = h('select', { class: 'wide', style: 'max-width:260px' },
       ...([
         ['auto', '自动探测本机可用底座（推荐）'],
-        ['openai', 'OpenAI 兼容 API（DeepSeek / 硅基流动等）'],
-        ['antigravity', 'Antigravity CLI（agy）'],
         ['dsh', 'DSH Agent 底座'],
+        ['antigravity', '反重力 Antigravity 独立底座'],
+        ['trae', 'TRAE 桥接底座'],
+        ['openai', 'OpenAI 兼容 API（DeepSeek / 硅基流动等）'],
         ['ollama', '本机 Ollama 离线模型'],
       ].map(([val, txt]) => h('option', { value: val, selected: promptOpts.model_mode === val }, txt))))
     modeSel.addEventListener('change', () => { promptOpts.model_mode = modeSel.value; rebuildPrompt() })

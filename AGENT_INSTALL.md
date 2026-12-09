@@ -34,12 +34,21 @@ python -m venv .venv
 ```
 - 解析输出的 JSON：确认 `environment.ready == true`。若部分包失败，读取 `install.results` 定位并重试。
 
-### Step 3：初始化配置与写入用户偏好
-- 若 `config/local.toml` 不存在，`setup_env.py --auto` 已从 `config/default.toml` 复制生成。
-- 若用户提供了模型参数（如 OpenAI 兼容 `base_url` / `api_key` / `model`，或 Antigravity / DSH / Ollama），写入对应配置：
-  - API 模型：写入 `config/local.toml` 的 `[llm]` / `[llm.<name>]` 或在服务启动后调用 `POST /api/settings/set`；
-  - Agent 底座（Antigravity / DSH）：调用 `POST /api/settings/set` 开启 `llm.agent_enabled = true` 并设置 `llm.agent_type`。
-- 若用户提供了主人 QQ，服务启动后调用 `POST /api/system/owner`（`{"qq": "<OWNER_QQ>"}`）。
+### Step 3：询问底座选择与底座插件一键安装（必做）
+1. 如果用户尚未明确说明底座，**先向用户询问**：
+   - 主对话底座选 **DSH 底座** 还是 **反重力（Antigravity）独立底座**？（也可选择 **TRAE 桥接底座** 或直连 **OpenAI 兼容 API / Ollama**）
+   - 是否需要额外启用 **TRAE 桥接插件**？
+2. 读取 Step 2 返回 JSON 中的 `environment.plugins.by_id`（`dsh`、`antigravity`、`trae`）：
+   - 如果用户选择的底座（DSH / 反重力 / TRAE）对应插件 `installed == false`，**先询问用户是否一键安装该底座插件**。
+   - 用户同意后执行一键安装命令（严禁覆盖已有凭证）：
+     ```bash
+     .venv\Scripts\python.exe scripts/setup_env.py --install-plugin <dsh|antigravity|trae> --json
+     ```
+   - 根据返回结果告知用户是否需要重启一次 DSH / Antigravity 客户端，或运行 `trae-plugin/start-trae.ps1`。
+3. 写入配置与用户偏好：
+   - 若 `config/local.toml` 不存在，`setup_env.py --auto` 已从 `config/default.toml` 复制生成。
+   - 服务启动后可调用 `POST /api/help/select-base`（`{"base": "dsh|antigravity|trae|api"}`）自动写入对应底座配置；若选 OpenAI 兼容 API，则在用户确认后写入 `base_url` / `api_key` / `model`。
+   - 若用户提供了主人 QQ，服务启动后调用 `POST /api/system/owner`（`{"qq": "<OWNER_QQ>"}`）。
 
 ### Step 4：启动后端并做端到端健康验证
 1. 后台启动服务（确保 `19100` 端口可用）：

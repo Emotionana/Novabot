@@ -1,0 +1,40 @@
+# ── 凭证与本地状态：一律不进版本库 ──────────────────────────────
+# 账号池（JWT access/refresh token，解出来带账号 uid 与昵称）
+auth.json
+auth.*.json
+auth.*.pool.json
+trae-credential.json
+trae-credential.json.bak*
+.gh-token
+
+# 本地配置（含本机 apiKey、端口、站点开关）
+config.json
+config.json.bak*
+config.*.json.bak*
+
+# 运行期状态
+usage.json
+expiry-alert.json
+console-token.json
+.login-state.json
+.trae-login-state.json
+.installed
+server.log
+*.log
+*.pid
+.pid
+
+# ── 备份文件：手工改动前留的快照，同样含密钥 ─────────────────────
+*.bak
+*.bak-*
+*.before-*
+server.mjs.bak-*
+
+# ── 依赖与产物 ────────────────────────────────────────────────
+node_modules/
+.DS_Store
+Thumbs.db
+
+# ── 测试临时目录 ──────────────────────────────────────────────
+test/.tmp/
+coverage/

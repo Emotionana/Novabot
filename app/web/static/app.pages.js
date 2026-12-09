@@ -2460,29 +2460,102 @@ async function renderBackup(container = null) {
 }
 
 async function openSetupWizard() {
-  const [safety, vals, gw] = await Promise.all([
+  const [safety, vals, gw, guide] = await Promise.all([
     api('/api/system/safety').catch(() => ({})),
     api('/api/settings/values').catch(() => ({ values: {} })),
     api('/api/gateway/status').catch(() => ({ accounts: [] })),
+    api('/api/help/guide').catch(() => ({})),
   ])
   const v = vals.values || {}
   const mask = h('div', { class: 'modal-mask' })
   const owner = h('input', { type: 'text', class: 'wide', value: v['security.owner_qq'] || '', placeholder: '你的 QQ 号' })
   const dry = h('input', { type: 'checkbox' }); dry.checked = safety.dry_run !== false
   const master = h('input', { type: 'checkbox' }); master.checked = safety.master_enabled !== false
+  let selectedBase = (guide && guide.current_base) || 'dsh'
+  let pluginMap = (guide && guide.plugins && guide.plugins.by_id) || {}
+
+  const baseChoices = [
+    { id: 'dsh', label: 'DSH 底座', desc: '默认多 Agent 桌面底座（含视觉/工具生态）' },
+    { id: 'antigravity', label: '反重力底座 (Antigravity)', desc: '纯反重力独立主底座，无需 DSH' },
+    { id: 'trae', label: 'TRAE 桥接底座', desc: '本地 TRAE 协议桥与代理网关' },
+    { id: 'api', label: '普通 API / Ollama', desc: '直连 OpenAI 兼容接口（无需底座插件）' },
+  ]
+  const baseGrid = h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px' })
+  const pluginBox = h('div', { style: 'margin-top:10px' })
+
+  async function installWizardPlugin(pid, pname) {
+    const r = await api('/api/help/plugins/install', { method: 'POST', body: { plugin: pid } }).catch(e => ({ ok: false, error: e.message }))
+    if (r && r.plugins && r.plugins.by_id) pluginMap = r.plugins.by_id
+    if (!r || !r.ok) toast((r && r.error) || `${pname} 安装失败`, 'err')
+    else toast(r.message || `${pname} 安装完成`, 'ok')
+    drawBasePicker()
+    return r
+  }
+
+  function drawBasePicker() {
+    baseGrid.innerHTML = ''
+    for (const b of baseChoices) {
+      const pinfo = pluginMap[b.id]
+      const active = selectedBase === b.id
+      const statusTxt = pinfo ? (pinfo.installed ? ' · 插件已装' : ' · 插件未装') : ''
+      baseGrid.append(h('button', {
+        type: 'button',
+        class: 'btn ' + (active ? 'btn-primary' : 'btn-ghost'),
+        style: 'height:auto;padding:8px 10px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:2px',
+        onclick: async () => {
+          selectedBase = b.id
+          drawBasePicker()
+          const curP = pluginMap[b.id]
+          if (curP && !curP.installed) {
+            if (confirm(`你选择了「${b.label}」，检测到 ${curP.name} 尚未安装。\n\n是否现在一键安装？`)) {
+              await installWizardPlugin(b.id, curP.name)
+            }
+          }
+        },
+      },
+      h('span', { style: 'font-weight:600' }, (active ? '✓ ' : '') + b.label + statusTxt),
+      h('span', { style: 'font-size:11px;opacity:.85;font-weight:400' }, b.desc)))
+    }
+
+    pluginBox.innerHTML = ''
+    const allPlugins = ['dsh', 'antigravity', 'trae'].map(k => pluginMap[k]).filter(Boolean)
+    if (allPlugins.length) {
+      const list = h('div', { style: 'display:flex;flex-direction:column;gap:6px' })
+      for (const p of allPlugins) {
+        const highlight = p.id === selectedBase && !p.installed
+        list.append(h('div', {
+          style: 'display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;border:1px solid var(--border);' + (highlight ? 'background:var(--surface-2);' : ''),
+        },
+        h('span', { class: 'tag ' + (p.installed ? 'ok' : 'warn') }, p.installed ? '已安装' : '未安装'),
+        h('div', { style: 'flex:1;min-width:0' },
+          h('div', { style: 'font-size:12px;font-weight:600' }, p.name),
+          h('div', { class: 'hint', style: 'font-size:11px' }, p.detail)),
+        !p.installed ? h('button', {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          onclick: () => installWizardPlugin(p.id, p.name),
+        }, '一键安装') : null))
+      }
+      pluginBox.append(list)
+    }
+  }
+  drawBasePicker()
+
   const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
-  const modal = h('div', { class: 'modal', style: 'width:min(600px,92vw)' },
-    h('div', { class: 'modal-head' }, h('div', { class: 'modal-title' }, '首次设置'), h('button', { class: 'btn btn-ghost btn-sm', onclick: close }, '稍后')),
-    h('div', { class: 'modal-body', style: 'max-height:65vh;overflow:auto' },
-      h('div', { class: 'card-title' }, '1. 主人'),
+  const modal = h('div', { class: 'modal', style: 'width:min(660px,94vw)' },
+    h('div', { class: 'modal-head' }, h('div', { class: 'modal-title' }, '首次设置与安装辅助'), h('button', { class: 'btn btn-ghost btn-sm', onclick: close }, '稍后')),
+    h('div', { class: 'modal-body', style: 'max-height:74vh;overflow:auto' },
+      h('div', { class: 'card-title' }, '1. 选择主对话底座（DSH / 反重力 / TRAE / API）'),
+      h('div', { class: 'hint' }, '请选择你打算使用的底座；若对应插件尚未安装，可点击立即一键安装。'),
+      baseGrid,
+      pluginBox,
+      h('div', { class: 'card-title', style: 'margin-top:16px' }, '2. 主人'),
       h('div', { class: 'persona-field' }, h('label', {}, '主人 QQ'), owner),
       h('div', { class: 'hint' }, '主人拥有完整权限；群聊权限仍按账号权限表。'),
-      h('div', { class: 'card-title', style: 'margin-top:16px' }, '2. 安全'),
+      h('div', { class: 'card-title', style: 'margin-top:16px' }, '3. 安全与接入'),
       h('label', { class: 'perm-row' }, master, h('span', {}, '总开关'), h('span', { class: 'muted', style: 'margin-left:auto' }, '关闭后不向 QQ 发任何消息')),
       h('label', { class: 'perm-row' }, dry, h('span', {}, '先试运行'), h('span', { class: 'muted', style: 'margin-left:auto' }, '只写日志，不真实发送')),
-      h('div', { class: 'card-title', style: 'margin-top:16px' }, '3. 接入与模型'),
-      h('div', { class: 'muted' }, `当前账号 ${(gw.accounts || []).length} 个；模型可在「模型与联动」页配置或检测。`),
-      h('div', { class: 'hint' }, '需要新设备全流程引导、环境补装或让大模型自动安装，点下方打开帮助中心。'),
+      h('div', { class: 'muted', style: 'margin-top:6px' }, `当前账号 ${(gw.accounts || []).length} 个；可在「帮助 → 新设备安装索引」随时补装环境与插件。`),
       h('div', { style: 'display:flex;gap:8px;margin-top:10px;flex-wrap:wrap' },
         h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); if (typeof openHelpModal === 'function') openHelpModal('install') } }, '打开新设备安装索引'),
         h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); if (typeof openHelpModal === 'function') openHelpModal('agent') } }, '复制 AI 自动安装提示词')),
@@ -2490,14 +2563,20 @@ async function openSetupWizard() {
         h('button', { class: 'btn btn-primary', onclick: async () => {
           const set = async (key, value) => api('/api/settings/set', { method: 'POST', body: { key, value, account_id: '' } })
           const ownerVal = owner.value.trim()
+          const rBase = await api('/api/help/select-base', { method: 'POST', body: { base: selectedBase, account_id: '' } }).catch(e => ({ ok: false, error: e.message }))
+          if (rBase && rBase.needs_plugin_install && rBase.plugin) {
+            if (confirm(`你选择了「${selectedBase}」底座，但 ${rBase.plugin.name} 尚未安装。\n\n是否现在顺手一键安装插件？`)) {
+              await installWizardPlugin(selectedBase, rBase.plugin.name)
+            }
+          }
           const r1 = ownerVal
             ? await api('/api/system/owner', { method: 'POST', body: { qq: ownerVal } }).catch(e => ({ ok: false, error: e.message }))
             : { ok: true }
           const r2 = await set('runtime.master_enabled', master.checked)
           const r3 = await set('runtime.dry_run', dry.checked)
           const r4 = await set('runtime.setup_done', true)
-          if (![r1, r2, r3, r4].every(x => x && x.ok)) return toast((r1 && r1.error) || '保存失败', 'err')
-          close(); toast('设置已保存', 'ok'); go('overview')
+          if (![rBase, r1, r2, r3, r4].every(x => x && x.ok)) return toast((r1 && r1.error) || (rBase && rBase.error) || '保存失败', 'err')
+          close(); toast('首次设置已保存', 'ok'); go('overview')
         } }, '完成'),
         h('button', { class: 'btn btn-ghost', onclick: async () => {
           await api('/api/settings/set', { method: 'POST', body: { key: 'runtime.setup_done', value: true, account_id: '' } }).catch(() => null)
