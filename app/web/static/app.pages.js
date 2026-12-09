@@ -2481,13 +2481,41 @@ async function openSetupWizard() {
     { id: 'api', label: '普通 API / Ollama', desc: '直连 OpenAI 兼容接口（无需底座插件）' },
   ]
   const baseGrid = h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px' })
+  const pluginNoticeBox = h('div', {})
   const pluginBox = h('div', { style: 'margin-top:10px' })
+  let wizardNotice = null
+
+  function drawWizardNotice() {
+    pluginNoticeBox.innerHTML = ''
+    if (!wizardNotice) return
+    pluginNoticeBox.append(h('div', {
+      class: 'help-notice-banner ' + (wizardNotice.kind === 'err' ? 'is-err' : 'is-ok'),
+    },
+    h('div', { style: 'flex:1' }, (wizardNotice.kind === 'err' ? '⚠ ' : '✓ ') + wizardNotice.text),
+    h('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+      style: 'padding:2px 6px;min-height:auto',
+      onclick: () => { wizardNotice = null; drawWizardNotice() },
+    }, '×')))
+  }
 
   async function installWizardPlugin(pid, pname) {
     const r = await api('/api/help/plugins/install', { method: 'POST', body: { plugin: pid } }).catch(e => ({ ok: false, error: e.message }))
     if (r && r.plugins && r.plugins.by_id) pluginMap = r.plugins.by_id
-    if (!r || !r.ok) toast((r && r.error) || `${pname} 安装失败`, 'err')
-    else toast(r.message || `${pname} 安装完成`, 'ok')
+    if (!r || !r.ok) {
+      const errMsg = (r && r.error) || `${pname} 安装失败`
+      wizardNotice = { kind: 'err', text: errMsg }
+      toast(errMsg, 'err')
+      if (typeof showNoticeModal === 'function') {
+        showNoticeModal(`无法安装 ${pname}`, errMsg, 'err')
+      }
+    } else {
+      const okMsg = r.message || `${pname} 安装完成`
+      wizardNotice = { kind: 'ok', text: okMsg }
+      toast(okMsg, 'ok')
+    }
+    drawWizardNotice()
     drawBasePicker()
     return r
   }
@@ -2548,6 +2576,7 @@ async function openSetupWizard() {
       h('div', { class: 'card-title' }, '1. 选择主对话底座（DSH / 反重力 / TRAE / API）'),
       h('div', { class: 'hint' }, '请选择你打算使用的底座；若对应插件尚未安装，可点击立即一键安装。'),
       baseGrid,
+      pluginNoticeBox,
       pluginBox,
       h('div', { class: 'card-title', style: 'margin-top:16px' }, '2. 主人'),
       h('div', { class: 'persona-field' }, h('label', {}, '主人 QQ'), owner),

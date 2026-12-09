@@ -167,11 +167,35 @@ function icon(name, cls = '') {
 let toastTimer
 function toast(msg, kind = '') {
   const t = $('#toast')
+  if (!t) return
+  const text = String(msg || '')
   t.className = 'toast show ' + kind
   t.textContent = ''
-  t.append(document.createTextNode(msg))
+  t.append(document.createTextNode(text))
+  t.onclick = () => { t.className = 'toast ' + kind }
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { t.className = 'toast ' + kind }, 2400)
+  const ms = kind === 'err' ? 6000 : (text.length > 36 ? 4200 : 2600)
+  toastTimer = setTimeout(() => { t.className = 'toast ' + kind }, ms)
+}
+
+function showNoticeModal(title, message, kind = 'err') {
+  const mask = h('div', { class: 'modal-mask modal-mask-top' })
+  const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+  const badge = kind === 'err'
+    ? h('span', { class: 'tag err' }, '提示')
+    : h('span', { class: 'tag ok' }, '完成')
+  const modal = h('div', { class: 'modal', style: 'width:min(480px,92vw)' },
+    h('div', { class: 'modal-head' },
+      h('div', { style: 'display:flex;align-items:center;gap:8px' }, badge, h('div', { class: 'modal-title' }, title || '提示')),
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: close }, '关闭')),
+    h('div', { class: 'modal-body', style: 'line-height:1.65;font-size:13px;white-space:pre-wrap;word-break:break-word' },
+      String(message || ''),
+      h('div', { style: 'display:flex;justify-content:flex-end;margin-top:18px' },
+        h('button', { class: 'btn btn-primary', onclick: close }, '我知道了'))))
+  mask.append(modal)
+  mask.addEventListener('click', e => { if (e.target === mask) close() })
+  document.body.append(mask)
+  requestAnimationFrame(() => mask.classList.add('show'))
 }
 
 /* 请求（带静态 Schema 永存缓存 + 6 秒只读 GET 缓存 + 并发去重 + 写操作自动失效） */

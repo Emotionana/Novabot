@@ -162,7 +162,8 @@ def test_migrate_from_old_copies_db_dirs_and_local_toml(tmp_path):
     db_new.close()
 
 
-def test_base_plugins_inspect_and_install_isolated(tmp_path):
+def test_base_plugins_inspect_and_install_isolated(tmp_path, monkeypatch):
+    import app.env_check as ec
     from app.env_check import inspect_base_plugins, install_base_plugin
 
     fake_root = tmp_path / "novabot"
@@ -182,13 +183,21 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path):
     (fake_root / "trae-plugin" / "dsh-launcher").mkdir(parents=True)
     (fake_root / "trae-plugin" / "dsh-launcher" / "index.js").write_text("// launcher\n", encoding="utf-8")
 
-    # 准备模拟 DSH profile
+    # 0. 未安装主程序（无 DSH、无 ~/.gemini/agy、无 Node.js）时必须明确报错
+    monkeypatch.setattr(ec.shutil, "which", lambda _name: None)
+    assert install_base_plugin("dsh", root=fake_root, home=fake_home)["ok"] is False
+    assert install_base_plugin("antigravity", root=fake_root, home=fake_home)["ok"] is False
+    assert install_base_plugin("trae", root=fake_root, home=fake_home)["ok"] is False
+
+    # 准备模拟 DSH profile、Antigravity 目录与 Node.js
+    (fake_home / ".gemini").mkdir(parents=True)
     dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
     dsh_profile.mkdir(parents=True)
     (dsh_profile / "package.json").write_text(
         json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
         encoding="utf-8",
     )
+    monkeypatch.setattr(ec, "_find_node_exe", lambda _home: "node")
 
     before = inspect_base_plugins(root=fake_root, home=fake_home)["by_id"]
     assert before["dsh"]["installed"] is False
@@ -221,6 +230,7 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path):
     after = inspect_base_plugins(root=fake_root, home=fake_home)["by_id"]
     assert after["antigravity"]["installed"] is True
     assert after["dsh"]["installed"] is True
+    assert after["trae"]["installed"] is True
 
 
 def test_help_select_base_api_sets_settings_and_reports_plugin_state(tmp_path, monkeypatch):

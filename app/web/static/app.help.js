@@ -58,6 +58,7 @@ async function openHelpModal(initialTab = 'install') {
   let activeTab = initialTab || 'install'
   let data = null
   let moduleQuery = ''
+  let pluginNotice = null
   const promptOpts = {
     model_mode: 'auto',
     include_qq: true,
@@ -158,9 +159,16 @@ async function openHelpModal(initialTab = 'install') {
       if (data.env) data.env.plugins = r.plugins
     }
     if (!r || !r.ok) {
-      toast((r && r.error) || `${label || pluginId} 插件安装失败`, 'err')
+      const errMsg = (r && r.error) || `${label || pluginId} 插件安装失败`
+      pluginNotice = { kind: 'err', text: errMsg }
+      toast(errMsg, 'err')
+      if (typeof showNoticeModal === 'function') {
+        showNoticeModal(`无法安装 ${label || pluginId}`, errMsg, 'err')
+      }
     } else {
-      toast(r.message || `${label || pluginId} 插件安装完成`, 'ok')
+      const okMsg = r.message || `${label || pluginId} 插件安装完成`
+      pluginNotice = { kind: 'ok', text: okMsg }
+      toast(okMsg, 'ok')
     }
     renderActive()
     return r
@@ -272,6 +280,14 @@ async function openHelpModal(initialTab = 'install') {
         }, p.installed ? '重装/修复' : '一键安装插件')))
     }
 
+    const noticeEl = pluginNotice ? h('div', { class: 'help-notice-banner ' + (pluginNotice.kind === 'err' ? 'is-err' : 'is-ok') },
+      h('div', { style: 'flex:1' }, (pluginNotice.kind === 'err' ? '⚠ ' : '✓ ') + pluginNotice.text),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        style: 'padding:2px 6px;min-height:auto',
+        onclick: () => { pluginNotice = null; renderActive() },
+      }, '×')) : null
+
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'help-card-head' },
         h('div', {},
@@ -279,6 +295,7 @@ async function openHelpModal(initialTab = 'install') {
           h('div', { class: 'hint', style: 'margin-top:3px' },
             '先选择用 DSH 还是反重力（或 TRAE / 普通 API）做底座；若所选底座插件未安装，会自动询问并支持一键安装。'))),
       baseBar,
+      noticeEl,
       pluginRows))
 
     // 3. 环境自检与一键补装

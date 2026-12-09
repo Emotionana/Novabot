@@ -713,7 +713,13 @@ def install_base_plugin(
         src = base / "antigravity-plugin" / "novabot"
         if not src.is_dir():
             return {"ok": False, "error": f"找不到反重力插件源码目录：{src}"}
-        dst = user_home / ".gemini" / "config" / "plugins" / "novabot"
+        gemini_root = user_home / ".gemini"
+        if not gemini_root.is_dir() and not shutil.which("agy"):
+            return {
+                "ok": False,
+                "error": f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。请先安装并登录一次反重力客户端后再点一键安装；或者先切换为普通 API / DSH 底座。",
+            }
+        dst = gemini_root / "config" / "plugins" / "novabot"
         (dst / "rules").mkdir(parents=True, exist_ok=True)
         for fname in ("plugin.json", "README.md", "mcp_server.py"):
             if (src / fname).is_file():
@@ -782,6 +788,12 @@ def install_base_plugin(
         src = base / "trae-plugin"
         if not src.is_dir():
             return {"ok": False, "error": f"找不到 TRAE 插件目录：{src}"}
+        node_exe = _find_node_exe(user_home)
+        if not node_exe:
+            return {
+                "ok": False,
+                "error": "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。请先安装 Node.js 20+（https://nodejs.org）后再点一键安装。",
+            }
         gw_dir = src / "trae-gateway"
         gw_cfg = gw_dir / "config.json"
         gw_example = gw_dir / "config.example.json"
@@ -795,22 +807,18 @@ def install_base_plugin(
         if profile is not None and launcher_src.is_dir():
             _register_dsh_bundle(profile, "novabot-trae-launcher", launcher_src)
             dsh_linked = True
-        node_exe = _find_node_exe(user_home)
         notes = []
         if created_cfg:
             notes.append("已从 config.example.json 生成 trae-gateway/config.json")
         if dsh_linked:
             notes.append("已向 DSH 注册 novabot-trae-launcher 启动器")
-        if not node_exe:
-            notes.append("⚠ 未检测到 Node.js，请先安装 Node.js 20+ 再运行 trae-plugin/start-trae.ps1")
-        else:
-            notes.append("运行 trae-plugin/start-trae.ps1 即可启动 9231 网关与 9230 协议桥")
+        notes.append("运行 trae-plugin/start-trae.ps1 即可启动 9231 网关与 9230 协议桥")
         return {
             "ok": True,
             "plugin": "trae",
             "target": str(src),
             "dsh_linked": dsh_linked,
-            "has_node": bool(node_exe),
+            "has_node": True,
             "restart_required": dsh_linked,
             "message": "TRAE 插件初始化完成：" + "；".join(notes),
         }
