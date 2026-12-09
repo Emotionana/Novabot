@@ -531,14 +531,22 @@ def migrate_from_old(src_root: Path | str, *, dst_root: Path | None = None, forc
 # ---------------------------------------------------------------------------
 
 def _find_dsh_profile(home: Path) -> Path | None:
-    cand = home / ".dsh" / "profiles" / "desktop"
-    if cand.is_dir():
-        return cand
-    profiles = home / ".dsh" / "profiles"
-    if profiles.is_dir():
-        for child in sorted(profiles.iterdir()):
-            if child.is_dir() and (child / "package.json").is_file():
-                return child
+    env_dir = (os.environ.get("DSH_PROFILE_DIR") or "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+    env_home = (os.environ.get("DSH_HOME") or "").strip()
+    bases = [home / ".dsh"]
+    if env_home:
+        bases.insert(0, Path(env_home))
+    for dsh_base in bases:
+        cand = dsh_base / "profiles" / "desktop"
+        if cand.is_dir():
+            return cand
+        profiles = dsh_base / "profiles"
+        if profiles.is_dir():
+            for child in sorted(profiles.iterdir()):
+                if child.is_dir() and (child / "package.json").is_file():
+                    return child
     return None
 
 
@@ -546,11 +554,15 @@ def _find_node_exe(home: Path) -> str:
     direct = shutil.which("node")
     if direct:
         return direct
-    dsh_node = home / ".dsh" / "dsh-runtimes" / "dsh-primary-runtime" / "dependencies" / "node" / "bin" / (
-        "node.exe" if os.name == "nt" else "node"
-    )
-    if dsh_node.is_file():
-        return str(dsh_node)
+    for cand in (
+        home / ".dsh" / "dsh-runtimes" / "dsh-primary-runtime" / "dependencies" / "node" / "bin" / (
+            "node.exe" if os.name == "nt" else "node"
+        ),
+        Path(r"C:\Program Files\nodejs\node.exe"),
+        Path(r"C:\Program Files (x86)\nodejs\node.exe"),
+    ):
+        if cand.is_file():
+            return str(cand)
     return ""
 
 
@@ -559,45 +571,77 @@ def _dsh_bundle_installed(profile: Path | None, pkg_name: str) -> bool:
         return False
     pkg_json = profile / "package.json"
     mod_dir = profile / "node_modules" / pkg_name
-    if not mod_dir.exists():
+    if not mod_dir.exists() or not (mod_dir / "index.js").is_file():
         return False
     if not pkg_json.is_file():
         return True
     try:
-        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+        data = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
         deps = data.get("dependencies") or {}
         bundles = ((data.get("dsh") or {}).get("profile") or {}).get("bundles") or []
         return (pkg_name in deps) and (pkg_name in bundles)
     except Exception:  # noqa: BLE001
-        return mod_dir.exists()
+        return (mod_dir / "index.js").is_file()
+
+
+def _is_win_reparse_point(path: Path) -> bool:
+    if os.name != "nt":
+        return path.is_symlink()
+    try:
+        import ctypes
+
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+        return attrs != 0xFFFFFFFF and bool(attrs & 0x0400)
+    except Exception:  # noqa: BLE001
+        return path.is_symlink()
+
+
+def _remove_existing_target(dst: Path) -> None:
+    if not dst.exists() and not dst.is_symlink():
+        return
+    if dst.is_symlink():
+        dst.unlink()
+        return
+    if os.name == "nt" and _is_win_reparse_point(dst):
+        # 目录联接 (junction) 用 os.rmdir 安全移除，绝不删源目录内容，且不经 cmd.exe 避免空格/中文引号问题
+        os.rmdir(dst)
+        return
+    if dst.is_dir():
+        shutil.rmtree(dst)
+    else:
+        dst.unlink()
 
 
 def _link_or_copy_dir(src: Path, dst: Path) -> str:
-    """将插件目录链接或复制到目标位置；Windows 优先用免管理员权限的目录联接 (junction)。"""
+    """将插件目录安全链接或复制到目标位置；完整兼容空格、中文路径、非 NTFS 盘与已存在目录。"""
+    src_res = src.resolve()
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.is_symlink() or dst.exists():
-        if dst.is_symlink():
-            dst.unlink()
-        elif os.name == "nt" and dst.is_dir():
-            # 目录联接用 rmdir 删除，绝不误删源目录内容
-            rc, _ = _run_cmd_sync(["cmd", "/c", "rmdir", str(dst)], timeout=15)
-            if rc != 0 and dst.exists():
-                shutil.rmtree(dst)
-        elif dst.is_dir():
-            shutil.rmtree(dst)
-        else:
-            dst.unlink()
+    with contextlib.suppress(OSError):
+        _remove_existing_target(dst)
 
-    if os.name == "nt":
-        rc, _ = _run_cmd_sync(["cmd", "/c", "mklink", "/J", str(dst), str(src)], timeout=15)
-        if rc == 0 and dst.exists():
+    if os.name == "nt" and not dst.exists():
+        # 用 PowerShell 单引号传参建 Junction，100% 免疫空格、中文和括号路径
+        s_esc = str(src_res).replace("'", "''")
+        d_esc = str(dst).replace("'", "''")
+        rc, _ = _run_cmd_sync(
+            [
+                "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                f"New-Item -ItemType Junction -Path '{d_esc}' -Target '{s_esc}' | Out-Null",
+            ],
+            timeout=15,
+        )
+        if rc == 0 and (dst / "index.js").is_file():
             return "junction"
-    else:
         with contextlib.suppress(OSError):
-            dst.symlink_to(src, target_is_directory=True)
-            return "symlink"
+            _remove_existing_target(dst)
+    elif os.name != "nt" and not dst.exists():
+        with contextlib.suppress(OSError):
+            dst.symlink_to(src_res, target_is_directory=True)
+            if (dst / "index.js").is_file():
+                return "symlink"
 
-    shutil.copytree(src, dst)
+    # 兜底实体复制（dirs_exist_ok=True 防止目录残留报 FileExistsError）
+    shutil.copytree(src_res, dst, dirs_exist_ok=True)
     return "copy"
 
 
@@ -615,7 +659,10 @@ def _register_dsh_bundle(profile: Path, pkg_name: str, src_dir: Path) -> tuple[b
         if not bak.exists():
             with contextlib.suppress(Exception):
                 shutil.copy2(pkg_json, bak)
-        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+        raw_txt = pkg_json.read_text(encoding="utf-8-sig").strip()
+        data = json.loads(raw_txt) if raw_txt else {}
+        if not isinstance(data, dict):
+            data = {}
 
     deps = data.setdefault("dependencies", {})
     if not isinstance(deps, dict):
@@ -624,13 +671,29 @@ def _register_dsh_bundle(profile: Path, pkg_name: str, src_dir: Path) -> tuple[b
     deps[pkg_name] = f"link:{src_dir.resolve().as_posix()}"
 
     dsh_sec = data.setdefault("dsh", {})
+    if not isinstance(dsh_sec, dict):
+        dsh_sec = {}
+        data["dsh"] = dsh_sec
     prof_sec = dsh_sec.setdefault("profile", {})
+    if not isinstance(prof_sec, dict):
+        prof_sec = {}
+        dsh_sec["profile"] = prof_sec
     bundles = prof_sec.setdefault("bundles", [])
-    if isinstance(bundles, list) and pkg_name not in bundles:
+    if not isinstance(bundles, list):
+        bundles = []
+        prof_sec["bundles"] = bundles
+    if pkg_name not in bundles:
         bundles.append(pkg_name)
 
-    pkg_json.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    mode = _link_or_copy_dir(src_dir.resolve(), profile / "node_modules" / pkg_name)
+    # 原子写入 package.json，避免写入中断导致 DSH 配置损坏
+    tmp_pkg = pkg_json.with_suffix(".json.novabot-tmp")
+    tmp_pkg.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp_pkg.replace(pkg_json)
+
+    dst_mod = profile / "node_modules" / pkg_name
+    mode = _link_or_copy_dir(src_dir.resolve(), dst_mod)
+    if not (dst_mod / "index.js").is_file():
+        raise RuntimeError(f"插件目录已写入但缺少入口文件：{dst_mod / 'index.js'}")
     return True, mode
 
 
@@ -638,13 +701,27 @@ def _find_agy_exe(home: Path) -> str:
     direct = shutil.which("agy")
     if direct:
         return direct
+    local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
     for cand in (
         home / ".gemini" / "bin" / ("agy.exe" if os.name == "nt" else "agy"),
-        home / "AppData" / "Local" / "Programs" / "Antigravity" / "bin" / "agy.exe",
+        local_app / "Programs" / "Antigravity" / "bin" / "agy.exe",
+        local_app / "Programs" / "Antigravity" / "Antigravity.exe",
     ):
         if cand.is_file():
             return str(cand)
     return ""
+
+
+def _detect_antigravity_installed(home: Path) -> bool:
+    if _find_agy_exe(home) or (home / ".gemini").is_dir():
+        return True
+    if os.name == "nt":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        roaming = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        for d in (local_app / "Programs" / "Antigravity", roaming / "Antigravity"):
+            if d.is_dir():
+                return True
+    return False
 
 
 def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) -> dict[str, Any]:
@@ -661,8 +738,12 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
     # 2. 反重力 (Antigravity) 插件
     agy_src = base / "antigravity-plugin" / "novabot"
     agy_dst = user_home / ".gemini" / "config" / "plugins" / "novabot"
-    agy_installed = (agy_dst / "plugin.json").is_file() and (agy_dst / "mcp_config.json").is_file()
-    agy_cli = bool(_find_agy_exe(user_home) or (user_home / ".gemini").is_dir())
+    agy_installed = (
+        (agy_dst / "plugin.json").is_file()
+        and (agy_dst / "mcp_config.json").is_file()
+        and (agy_dst / "mcp_server.py").is_file()
+    )
+    agy_cli = _detect_antigravity_installed(user_home)
 
     # 3. TRAE 插件（桥接 + 网关 + 可选 DSH 启动器）
     trae_src = base / "trae-plugin"
@@ -706,7 +787,11 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
             "detail": (
                 f"已安装至 {agy_dst}"
                 if agy_installed
-                else "尚未安装到 ~/.gemini/config/plugins/novabot（可一键安装，含 6 个记忆/人物/联网 MCP 工具与规则）"
+                else (
+                    "已检测到反重力环境，尚未安装插件到 ~/.gemini/config/plugins/novabot（可一键安装）"
+                    if agy_cli
+                    else "未检测到反重力客户端（未找到 agy 或 ~/.gemini 目录）；安装并登录一次反重力后可一键安装"
+                )
             ),
         },
         {
@@ -740,124 +825,148 @@ def install_base_plugin(
     root: Path | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
-    """一键安装 DSH / 反重力 (Antigravity) / TRAE 插件（严格白名单、幂等且不覆盖已有凭证）。"""
+    """一键安装 DSH / 反重力 (Antigravity) / TRAE 插件（严格白名单、幂等、全异常兜底且安装后自检）。"""
     k = str(kind or "").strip().lower()
     base = Path(root or ROOT).resolve()
     user_home = Path(home or Path.home()).resolve()
     ep = (endpoint or "http://127.0.0.1:19100").strip().rstrip("/")
 
-    if k == "antigravity":
-        src = base / "antigravity-plugin" / "novabot"
-        if not src.is_dir():
-            return {"ok": False, "error": f"找不到反重力插件源码目录：{src}"}
-        gemini_root = user_home / ".gemini"
-        if not gemini_root.is_dir() and not _find_agy_exe(user_home):
-            return {
-                "ok": False,
-                "error": f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。请先安装并登录一次反重力客户端后再点一键安装；或者先切换为普通 API / DSH 底座。",
-            }
-        dst = gemini_root / "config" / "plugins" / "novabot"
-        (dst / "rules").mkdir(parents=True, exist_ok=True)
-        for fname in ("plugin.json", "README.md", "mcp_server.py"):
-            if (src / fname).is_file():
-                shutil.copy2(src / fname, dst / fname)
+    try:
+        if k == "antigravity":
+            src = base / "antigravity-plugin" / "novabot"
+            if not src.is_dir():
+                return {"ok": False, "error": f"找不到反重力插件源码目录：{src}"}
+            gemini_root = user_home / ".gemini"
+            if not _detect_antigravity_installed(user_home):
+                return {
+                    "ok": False,
+                    "error": f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。请先安装并登录一次反重力客户端后再点一键安装；或者先切换为普通 API / DSH 底座。",
+                }
+            dst = gemini_root / "config" / "plugins" / "novabot"
+            (dst / "rules").mkdir(parents=True, exist_ok=True)
+            for fname in ("plugin.json", "README.md", "mcp_server.py"):
+                if (src / fname).is_file():
+                    shutil.copy2(src / fname, dst / fname)
 
-        # 生成指向当前设备实际路径的 mcp_config.json
-        venv_py = base / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        py_cmd = str(venv_py if venv_py.is_file() else Path(sys.executable))
-        mcp_cfg = {
-            "mcpServers": {
-                "novabot": {
-                    "command": py_cmd,
-                    "args": [str(dst / "mcp_server.py")],
-                    "env": {"NOVABOT_ENDPOINT": ep},
+            venv_py = base / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            py_cmd = str(venv_py if venv_py.is_file() else Path(sys.executable))
+            mcp_cfg = {
+                "mcpServers": {
+                    "novabot": {
+                        "command": py_cmd,
+                        "args": [str(dst / "mcp_server.py")],
+                        "env": {"NOVABOT_ENDPOINT": ep},
+                    }
                 }
             }
-        }
-        (dst / "mcp_config.json").write_text(
-            json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+            (dst / "mcp_config.json").write_text(
+                json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
 
-        # 渲染工作区规则文件
-        rules_src = src / "rules" / "AGENTS.md"
-        if rules_src.is_file():
-            rules_txt = rules_src.read_text(encoding="utf-8").replace("<NOVABOT_ROOT>", str(base))
-            (dst / "rules" / "AGENTS.md").write_text(rules_txt, encoding="utf-8")
+            rules_src = src / "rules" / "AGENTS.md"
+            if rules_src.is_file():
+                rules_txt = rules_src.read_text(encoding="utf-8").replace("<NOVABOT_ROOT>", str(base))
+                (dst / "rules" / "AGENTS.md").write_text(rules_txt, encoding="utf-8")
 
-        return {
-            "ok": True,
-            "plugin": "antigravity",
-            "target": str(dst),
-            "restart_required": True,
-            "message": f"反重力插件已安装至 {dst}（重启或重载 Antigravity 插件后即可使用 6 个 Novabot MCP 工具）",
-        }
+            # 安装后完整性自检
+            for req_f in ("plugin.json", "mcp_config.json", "mcp_server.py"):
+                if not (dst / req_f).is_file():
+                    return {"ok": False, "error": f"反重力插件写入不完整，缺少 {dst / req_f}"}
 
-    if k == "dsh":
-        src = base / "dsh-plugin" / "novabot"
-        if not src.is_dir():
-            return {"ok": False, "error": f"找不到 DSH 插件源码目录：{src}"}
-        profile = _find_dsh_profile(user_home)
-        if profile is None:
             return {
-                "ok": False,
-                "error": f"未检测到本机 DSH 目录（{user_home / '.dsh' / 'profiles' / 'desktop'}）。请先安装并启动一次 DSH，再回来点一键安装；或手动将 {src} 装入 DSH 插件目录。",
+                "ok": True,
+                "plugin": "antigravity",
+                "target": str(dst),
+                "restart_required": True,
+                "message": f"反重力插件已安装至 {dst}（重启或重载 Antigravity 插件后即可使用 6 个 Novabot MCP 工具）",
             }
-        # 确保 config.json 的 endpoint 指向当前后端且不覆盖已有配置
-        cfg_file = src / "config.json"
-        if cfg_file.is_file():
-            with contextlib.suppress(Exception):
-                cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
-                if not str(cfg_data.get("workspaceRoot") or "").strip():
-                    cfg_data["workspaceRoot"] = (base / "workspaces").as_posix()
-                    cfg_file.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        _, mode = _register_dsh_bundle(profile, "dsh-novabot", src)
-        return {
-            "ok": True,
-            "plugin": "dsh",
-            "mode": mode,
-            "target": str(profile / "node_modules" / "dsh-novabot"),
-            "restart_required": True,
-            "message": f"DSH 插件 dsh-novabot 已安装（方式：{mode}），请重启一次 DSH 即可生效。",
-        }
 
-    if k == "trae":
-        src = base / "trae-plugin"
-        if not src.is_dir():
-            return {"ok": False, "error": f"找不到 TRAE 插件目录：{src}"}
-        node_exe = _find_node_exe(user_home)
-        if not node_exe:
+        if k == "dsh":
+            src = base / "dsh-plugin" / "novabot"
+            if not src.is_dir():
+                return {"ok": False, "error": f"找不到 DSH 插件源码目录：{src}"}
+            profile = _find_dsh_profile(user_home)
+            if profile is None:
+                return {
+                    "ok": False,
+                    "error": f"未检测到本机 DSH 目录（{user_home / '.dsh' / 'profiles' / 'desktop'}）。请先安装并启动一次 DSH，再回来点一键安装；或手动将 {src} 装入 DSH 插件目录。",
+                }
+            cfg_file = src / "config.json"
+            cfg_data: dict[str, Any] = {}
+            if cfg_file.is_file():
+                with contextlib.suppress(Exception):
+                    cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+            changed_cfg = False
+            if not str(cfg_data.get("workspaceRoot") or "").strip():
+                cfg_data["workspaceRoot"] = (base / "workspaces").as_posix()
+                changed_cfg = True
+            if ep and str(cfg_data.get("endpoint") or "").strip().rstrip("/") != ep:
+                cfg_data["endpoint"] = ep
+                changed_cfg = True
+            if changed_cfg or not cfg_file.is_file():
+                cfg_file.write_text(json.dumps(cfg_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            _, mode = _register_dsh_bundle(profile, "dsh-novabot", src)
             return {
-                "ok": False,
-                "error": "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。请先安装 Node.js 20+（https://nodejs.org）后再点一键安装。",
+                "ok": True,
+                "plugin": "dsh",
+                "mode": mode,
+                "target": str(profile / "node_modules" / "dsh-novabot"),
+                "restart_required": True,
+                "message": f"DSH 插件 dsh-novabot 已安装（方式：{mode}，已指向 {ep}），请重启一次 DSH 即可生效。",
             }
-        gw_dir = src / "trae-gateway"
-        gw_cfg = gw_dir / "config.json"
-        gw_example = gw_dir / "config.example.json"
-        created_cfg = False
-        if not gw_cfg.is_file() and gw_example.is_file():
-            shutil.copy2(gw_example, gw_cfg)
-            created_cfg = True
-        dsh_linked = False
-        profile = _find_dsh_profile(user_home)
-        launcher_src = src / "dsh-launcher"
-        if profile is not None and launcher_src.is_dir():
-            _register_dsh_bundle(profile, "novabot-trae-launcher", launcher_src)
-            dsh_linked = True
-        notes = []
-        if created_cfg:
-            notes.append("已从 config.example.json 生成 trae-gateway/config.json")
-        if dsh_linked:
-            notes.append("已向 DSH 注册 novabot-trae-launcher 启动器")
-        notes.append("运行 trae-plugin/start-trae.ps1 即可启动 9231 网关与 9230 协议桥")
-        return {
-            "ok": True,
-            "plugin": "trae",
-            "target": str(src),
-            "dsh_linked": dsh_linked,
-            "has_node": True,
-            "restart_required": dsh_linked,
-            "message": "TRAE 插件初始化完成：" + "；".join(notes),
-        }
 
-    return {"ok": False, "error": f"不支持的插件类型：{kind}（仅支持 dsh / antigravity / trae）"}
+        if k == "trae":
+            src = base / "trae-plugin"
+            if not src.is_dir():
+                return {"ok": False, "error": f"找不到 TRAE 插件目录：{src}"}
+            node_exe = _find_node_exe(user_home)
+            if not node_exe:
+                return {
+                    "ok": False,
+                    "error": "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。请先安装 Node.js 20+（https://nodejs.org）后再点一键安装。",
+                }
+            gw_dir = src / "trae-gateway"
+            gw_cfg = gw_dir / "config.json"
+            gw_example = gw_dir / "config.example.json"
+            created_cfg = False
+            if not gw_cfg.is_file() and gw_example.is_file():
+                shutil.copy2(gw_example, gw_cfg)
+                created_cfg = True
+            dsh_linked = False
+            dsh_warn = ""
+            profile = _find_dsh_profile(user_home)
+            launcher_src = src / "dsh-launcher"
+            if profile is not None and launcher_src.is_dir():
+                try:
+                    _register_dsh_bundle(profile, "novabot-trae-launcher", launcher_src)
+                    dsh_linked = True
+                except Exception as e:  # noqa: BLE001
+                    dsh_warn = f"注册 DSH 启动器失败（可先关闭 DSH 后重试）：{e}"
+            notes = []
+            if created_cfg:
+                notes.append("已从 config.example.json 生成 trae-gateway/config.json")
+            if dsh_linked:
+                notes.append("已向 DSH 注册 novabot-trae-launcher 启动器")
+            if dsh_warn:
+                notes.append(dsh_warn)
+            notes.append("运行 trae-plugin/start-trae.ps1 即可启动 9231 网关与 9230 协议桥")
+            return {
+                "ok": True,
+                "plugin": "trae",
+                "target": str(src),
+                "dsh_linked": dsh_linked,
+                "has_node": True,
+                "restart_required": dsh_linked,
+                "message": "TRAE 插件初始化完成：" + "；".join(notes),
+            }
+
+        return {"ok": False, "error": f"不支持的插件类型：{kind}（仅支持 dsh / antigravity / trae）"}
+    except PermissionError as e:
+        return {
+            "ok": False,
+            "error": f"文件被占用或权限不足（请先关闭正在运行的 DSH / 反重力客户端后再点一键安装）：{e}",
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"安装 {k} 插件失败：{e}"}

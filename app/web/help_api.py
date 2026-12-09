@@ -378,8 +378,14 @@ def help_install_plugin(req: PluginInstallIn, request: Request):
     ep = (req.endpoint or "").strip()
     if not ep:
         ep = str(request.base_url).rstrip("/")
-    res = install_base_plugin(req.plugin, endpoint=ep)
-    plugins = inspect_base_plugins()
+    try:
+        res = install_base_plugin(req.plugin, endpoint=ep)
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "error": f"插件安装异常：{e}"}
+    try:
+        plugins = inspect_base_plugins()
+    except Exception:  # noqa: BLE001
+        plugins = {"items": [], "by_id": {}}
     return {**res, "plugins": plugins}
 
 

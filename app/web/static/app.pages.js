@@ -2546,9 +2546,12 @@ async function openSetupWizard() {
     { id: 'api', label: '普通 API / Ollama', desc: '直连 OpenAI 兼容接口（无需底座插件）' },
   ]
   const baseGrid = h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px' })
+  const pluginPromptBox = h('div', {})
   const pluginNoticeBox = h('div', {})
   const pluginBox = h('div', { style: 'margin-top:10px' })
   let wizardNotice = null
+  let installingPlugin = ''
+  let dismissedPromptFor = ''
 
   function drawWizardNotice() {
     pluginNoticeBox.innerHTML = ''
@@ -2565,24 +2568,63 @@ async function openSetupWizard() {
     }, '×')))
   }
 
+  function drawPluginPrompt() {
+    pluginPromptBox.innerHTML = ''
+    const curP = pluginMap[selectedBase]
+    if (!curP || curP.installed || dismissedPromptFor === selectedBase) return
+    const labelObj = baseChoices.find(x => x.id === selectedBase)
+    const baseLabel = (labelObj && labelObj.label) || selectedBase
+    const busy = installingPlugin === selectedBase
+    pluginPromptBox.append(h('div', {
+      class: 'help-notice-banner',
+      style: 'border-color:var(--accent-border);background:color-mix(in srgb, var(--accent) 7%, var(--bg-surface));align-items:center;flex-wrap:wrap',
+    },
+    h('div', { style: 'flex:1;min-width:220px' },
+      h('strong', {}, `检测到「${baseLabel}」尚未安装插件`),
+      h('div', { class: 'hint', style: 'margin-top:2px' }, curP.detail || '点击右侧按钮即可一键安装。')),
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+      h('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        disabled: Boolean(installingPlugin) || null,
+        onclick: () => installWizardPlugin(selectedBase, curP.name),
+      }, busy ? '安装中…' : '立即一键安装'),
+      h('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm',
+        disabled: Boolean(installingPlugin) || null,
+        onclick: () => { dismissedPromptFor = selectedBase; drawPluginPrompt() },
+      }, '暂不安装'))))
+  }
+
   async function installWizardPlugin(pid, pname) {
-    const r = await api('/api/help/plugins/install', { method: 'POST', body: { plugin: pid } }).catch(e => ({ ok: false, error: e.message }))
-    if (r && r.plugins && r.plugins.by_id) pluginMap = r.plugins.by_id
-    if (!r || !r.ok) {
-      const errMsg = (r && r.error) || `${pname} 安装失败`
-      wizardNotice = { kind: 'err', text: errMsg }
-      toast(errMsg, 'err')
-      if (typeof showNoticeModal === 'function') {
-        showNoticeModal(`无法安装 ${pname}`, errMsg, 'err')
-      }
-    } else {
-      const okMsg = r.message || `${pname} 安装完成`
-      wizardNotice = { kind: 'ok', text: okMsg }
-      toast(okMsg, 'ok')
-    }
-    drawWizardNotice()
+    if (installingPlugin) return { ok: false, error: '已有插件正在安装，请稍候…' }
+    installingPlugin = pid
+    drawPluginPrompt()
     drawBasePicker()
-    return r
+    try {
+      const r = await api('/api/help/plugins/install', { method: 'POST', body: { plugin: pid } }).catch(e => ({ ok: false, error: e.message }))
+      if (r && r.plugins && r.plugins.by_id) pluginMap = r.plugins.by_id
+      if (!r || !r.ok) {
+        const errMsg = (r && r.error) || `${pname} 安装失败`
+        wizardNotice = { kind: 'err', text: errMsg }
+        toast(errMsg, 'err')
+        if (typeof showNoticeModal === 'function') {
+          showNoticeModal(`无法安装 ${pname}`, errMsg, 'err')
+        }
+      } else {
+        const okMsg = r.message || `${pname} 安装完成`
+        wizardNotice = { kind: 'ok', text: okMsg }
+        dismissedPromptFor = ''
+        toast(okMsg, 'ok')
+      }
+      return r || { ok: false, error: '安装失败' }
+    } finally {
+      installingPlugin = ''
+      drawWizardNotice()
+      drawPluginPrompt()
+      drawBasePicker()
+    }
   }
 
   function drawBasePicker() {
@@ -2595,15 +2637,12 @@ async function openSetupWizard() {
         type: 'button',
         class: 'btn ' + (active ? 'btn-primary' : 'btn-ghost'),
         style: 'height:auto;padding:8px 10px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:2px',
-        onclick: async () => {
+        disabled: Boolean(installingPlugin) || null,
+        onclick: () => {
           selectedBase = b.id
+          dismissedPromptFor = ''
           drawBasePicker()
-          const curP = pluginMap[b.id]
-          if (curP && !curP.installed) {
-            if (confirm(`你选择了「${b.label}」，检测到 ${curP.name} 尚未安装。\n\n是否现在一键安装？`)) {
-              await installWizardPlugin(b.id, curP.name)
-            }
-          }
+          drawPluginPrompt()
         },
       },
       h('span', { style: 'font-weight:600' }, (active ? '✓ ' : '') + b.label + statusTxt),
@@ -2616,6 +2655,7 @@ async function openSetupWizard() {
       const list = h('div', { style: 'display:flex;flex-direction:column;gap:6px' })
       for (const p of allPlugins) {
         const highlight = p.id === selectedBase && !p.installed
+        const busy = installingPlugin === p.id
         list.append(h('div', {
           style: 'display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;border:1px solid var(--border);' + (highlight ? 'background:var(--surface-2);' : ''),
         },
@@ -2626,13 +2666,15 @@ async function openSetupWizard() {
         !p.installed ? h('button', {
           type: 'button',
           class: 'btn btn-primary btn-sm',
+          disabled: Boolean(installingPlugin) || null,
           onclick: () => installWizardPlugin(p.id, p.name),
-        }, '一键安装') : null))
+        }, busy ? '安装中…' : '一键安装') : null))
       }
       pluginBox.append(list)
     }
   }
   drawBasePicker()
+  drawPluginPrompt()
 
   const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
   const modal = h('div', { class: 'modal', style: 'width:min(660px,94vw)' },
@@ -2641,6 +2683,7 @@ async function openSetupWizard() {
       h('div', { class: 'card-title' }, '1. 选择主对话底座（DSH / 反重力 / TRAE / API）'),
       h('div', { class: 'hint' }, '请选择你打算使用的底座；若对应插件尚未安装，可点击立即一键安装。'),
       baseGrid,
+      pluginPromptBox,
       pluginNoticeBox,
       pluginBox,
       h('div', { class: 'card-title', style: 'margin-top:16px' }, '2. 主人'),
@@ -2655,21 +2698,18 @@ async function openSetupWizard() {
         h('button', { class: 'btn btn-ghost btn-sm', onclick: () => { close(); if (typeof openHelpModal === 'function') openHelpModal('agent') } }, '复制 AI 自动安装提示词')),
       h('div', { class: 'proactive-actions', style: 'margin-top:20px' },
         h('button', { class: 'btn btn-primary', onclick: async () => {
+          if (installingPlugin) return toast('插件正在安装中，请稍候…', 'err')
           const set = async (key, value) => api('/api/settings/set', { method: 'POST', body: { key, value, account_id: '' } })
           const ownerVal = owner.value.trim()
           const rBase = await api('/api/help/select-base', { method: 'POST', body: { base: selectedBase, account_id: '' } }).catch(e => ({ ok: false, error: e.message }))
-          if (rBase && rBase.needs_plugin_install && rBase.plugin) {
-            if (confirm(`你选择了「${selectedBase}」底座，但 ${rBase.plugin.name} 尚未安装。\n\n是否现在顺手一键安装插件？`)) {
-              await installWizardPlugin(selectedBase, rBase.plugin.name)
-            }
-          }
+          if (!rBase || !rBase.ok) return toast((rBase && rBase.error) || '保存底座失败', 'err')
           const r1 = ownerVal
             ? await api('/api/system/owner', { method: 'POST', body: { qq: ownerVal } }).catch(e => ({ ok: false, error: e.message }))
             : { ok: true }
           const r2 = await set('runtime.master_enabled', master.checked)
           const r3 = await set('runtime.dry_run', dry.checked)
           const r4 = await set('runtime.setup_done', true)
-          if (![rBase, r1, r2, r3, r4].every(x => x && x.ok)) return toast((r1 && r1.error) || (rBase && rBase.error) || '保存失败', 'err')
+          if (![r1, r2, r3, r4].every(x => x && x.ok)) return toast((r1 && r1.error) || '保存失败', 'err')
           close(); toast('首次设置已保存', 'ok'); go('overview')
         } }, '完成'),
         h('button', { class: 'btn btn-ghost', onclick: async () => {

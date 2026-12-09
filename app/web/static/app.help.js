@@ -59,6 +59,8 @@ async function openHelpModal(initialTab = 'install') {
   let data = null
   let moduleQuery = ''
   let pluginNotice = null
+  let installingPlugin = ''
+  let pendingPluginPrompt = null
   const promptOpts = {
     model_mode: 'auto',
     include_qq: true,
@@ -150,31 +152,40 @@ async function openHelpModal(initialTab = 'install') {
   }
 
   async function triggerPluginInstall(pluginId, label) {
-    const r = await api('/api/help/plugins/install', {
-      method: 'POST',
-      body: { plugin: pluginId },
-    }).catch(e => ({ ok: false, error: e.message }))
-    if (data && r && r.plugins) {
-      data.plugins = r.plugins
-      if (data.env) data.env.plugins = r.plugins
-    }
-    if (!r || !r.ok) {
-      const errMsg = (r && r.error) || `${label || pluginId} 插件安装失败`
-      pluginNotice = { kind: 'err', text: errMsg }
-      toast(errMsg, 'err')
-      if (typeof showNoticeModal === 'function') {
-        showNoticeModal(`无法安装 ${label || pluginId}`, errMsg, 'err')
-      }
-    } else {
-      const okMsg = r.message || `${label || pluginId} 插件安装完成`
-      pluginNotice = { kind: 'ok', text: okMsg }
-      toast(okMsg, 'ok')
-    }
+    if (installingPlugin) return { ok: false, error: '已有插件正在安装，请稍候…' }
+    installingPlugin = pluginId
+    pendingPluginPrompt = null
     renderActive()
-    return r
+    try {
+      const r = await api('/api/help/plugins/install', {
+        method: 'POST',
+        body: { plugin: pluginId },
+      }).catch(e => ({ ok: false, error: e.message }))
+      if (data && r && r.plugins) {
+        data.plugins = r.plugins
+        if (data.env) data.env.plugins = r.plugins
+      }
+      if (!r || !r.ok) {
+        const errMsg = (r && r.error) || `${label || pluginId} 插件安装失败`
+        pluginNotice = { kind: 'err', text: errMsg }
+        toast(errMsg, 'err')
+        if (typeof showNoticeModal === 'function') {
+          showNoticeModal(`无法安装 ${label || pluginId}`, errMsg, 'err')
+        }
+      } else {
+        const okMsg = r.message || `${label || pluginId} 插件安装完成`
+        pluginNotice = { kind: 'ok', text: okMsg }
+        toast(okMsg, 'ok')
+      }
+      return r
+    } finally {
+      installingPlugin = ''
+      renderActive()
+    }
   }
 
   async function selectBaseMode(baseId, label) {
+    if (installingPlugin) return toast('插件正在安装中，请稍候…', 'err')
     const r = await api('/api/help/select-base', {
       method: 'POST',
       body: { base: baseId, account_id: currentAccount || '' },
@@ -187,14 +198,17 @@ async function openHelpModal(initialTab = 'install') {
         if (data.env) data.env.plugins = r.plugins
       }
     }
-    renderActive()
     if (r.needs_plugin_install) {
-      const pName = (r.plugin && r.plugin.name) || `${label}插件`
-      if (confirm(`已选择「${label}」，但检测到 ${pName} 尚未安装。\n\n是否现在一键安装？`)) {
-        await triggerPluginInstall(baseId, label)
-        return
+      pendingPluginPrompt = {
+        id: baseId,
+        label,
+        name: (r.plugin && r.plugin.name) || `${label}插件`,
+        detail: (r.plugin && r.plugin.detail) || '',
       }
+    } else {
+      pendingPluginPrompt = null
     }
+    renderActive()
     toast(`主底座已设为：${label}`, 'ok')
   }
 
@@ -265,6 +279,7 @@ async function openHelpModal(initialTab = 'install') {
 
     const pluginRows = h('div', { class: 'help-env-list' })
     for (const p of plugins) {
+      const busy = installingPlugin === p.id
       pluginRows.append(h('div', { class: 'help-env-row' },
         h('span', { class: 'tag ' + (p.installed ? 'ok' : 'warn') }, p.installed ? '已安装' : '未安装'),
         h('div', { class: 'help-env-main' },
@@ -272,13 +287,29 @@ async function openHelpModal(initialTab = 'install') {
           h('div', { class: 'hint' }, p.detail)),
         h('button', {
           class: 'btn btn-sm ' + (p.installed ? 'btn-ghost' : 'btn-primary'),
-          onclick: async () => {
-            if (!p.installed || confirm(`确定重新安装/修复「${p.name}」吗？（不会覆盖已有凭证）`)) {
-              await triggerPluginInstall(p.id, p.name)
-            }
-          },
-        }, p.installed ? '重装/修复' : '一键安装插件')))
+          disabled: Boolean(installingPlugin) || null,
+          onclick: () => triggerPluginInstall(p.id, p.name),
+        }, busy ? '安装中…' : (p.installed ? '重装/修复' : '一键安装插件'))))
     }
+
+    const promptEl = pendingPluginPrompt ? h('div', {
+      class: 'help-notice-banner',
+      style: 'border-color:var(--accent-border);background:color-mix(in srgb, var(--accent) 7%, var(--bg-surface));align-items:center;flex-wrap:wrap',
+    },
+    h('div', { style: 'flex:1;min-width:220px' },
+      h('strong', {}, `已选择「${pendingPluginPrompt.label}」，检测到 ${pendingPluginPrompt.name} 尚未安装`),
+      pendingPluginPrompt.detail ? h('div', { class: 'hint', style: 'margin-top:2px' }, pendingPluginPrompt.detail) : null),
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+      h('button', {
+        class: 'btn btn-primary btn-sm',
+        disabled: Boolean(installingPlugin) || null,
+        onclick: () => triggerPluginInstall(pendingPluginPrompt.id, pendingPluginPrompt.name),
+      }, installingPlugin === pendingPluginPrompt.id ? '安装中…' : '立即一键安装'),
+      h('button', {
+        class: 'btn btn-ghost btn-sm',
+        disabled: Boolean(installingPlugin) || null,
+        onclick: () => { pendingPluginPrompt = null; renderActive() },
+      }, '稍后再说'))) : null
 
     const noticeEl = pluginNotice ? h('div', { class: 'help-notice-banner ' + (pluginNotice.kind === 'err' ? 'is-err' : 'is-ok') },
       h('div', { style: 'flex:1' }, (pluginNotice.kind === 'err' ? '⚠ ' : '✓ ') + pluginNotice.text),
@@ -295,6 +326,7 @@ async function openHelpModal(initialTab = 'install') {
           h('div', { class: 'hint', style: 'margin-top:3px' },
             '先选择用 DSH 还是反重力（或 TRAE / 普通 API）做底座；若所选底座插件未安装，会自动询问并支持一键安装。'))),
       baseBar,
+      promptEl,
       noticeEl,
       pluginRows))
 

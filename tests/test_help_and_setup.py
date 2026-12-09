@@ -166,9 +166,11 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path, monkeypatch):
     import app.env_check as ec
     from app.env_check import inspect_base_plugins, install_base_plugin
 
-    fake_root = tmp_path / "novabot"
-    fake_home = tmp_path / "home"
+    # 刻意使用含中文、空格与括号的路径，覆盖 Windows 新设备桌面解压常见路径
+    fake_root = tmp_path / "新设备 (测试)" / "Novabot 0.2.0"
+    fake_home = tmp_path / "用户 目录"
     (fake_root / "dsh-plugin" / "novabot").mkdir(parents=True)
+    (fake_root / "dsh-plugin" / "novabot" / "index.js").write_text("export const name='novabot'\n", encoding="utf-8")
     (fake_root / "dsh-plugin" / "novabot" / "config.json").write_text('{"workspaceRoot":""}', encoding="utf-8")
     (fake_root / "antigravity-plugin" / "novabot" / "rules").mkdir(parents=True)
     (fake_root / "antigravity-plugin" / "novabot" / "plugin.json").write_text('{"name":"novabot"}', encoding="utf-8")
@@ -183,18 +185,22 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path, monkeypatch):
     (fake_root / "trae-plugin" / "dsh-launcher").mkdir(parents=True)
     (fake_root / "trae-plugin" / "dsh-launcher" / "index.js").write_text("// launcher\n", encoding="utf-8")
 
-    # 0. 未安装主程序（无 DSH、无 ~/.gemini/agy、无 Node.js）时必须明确报错
+    # 0. 未安装主程序（隔离宿主机环境变量）时必须明确报错
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(fake_home / "AppData" / "Roaming"))
+    monkeypatch.delenv("DSH_PROFILE_DIR", raising=False)
+    monkeypatch.delenv("DSH_HOME", raising=False)
     monkeypatch.setattr(ec.shutil, "which", lambda _name: None)
     assert install_base_plugin("dsh", root=fake_root, home=fake_home)["ok"] is False
     assert install_base_plugin("antigravity", root=fake_root, home=fake_home)["ok"] is False
     assert install_base_plugin("trae", root=fake_root, home=fake_home)["ok"] is False
 
-    # 准备模拟 DSH profile、Antigravity 目录与 Node.js
+    # 准备模拟 DSH profile（带 UTF-8 BOM）、Antigravity 目录与 Node.js
     (fake_home / ".gemini").mkdir(parents=True)
     dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
     dsh_profile.mkdir(parents=True)
     (dsh_profile / "package.json").write_text(
-        json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
+        "\ufeff" + json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
         encoding="utf-8",
     )
     monkeypatch.setattr(ec, "_find_node_exe", lambda _home: "node")
@@ -204,7 +210,7 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path, monkeypatch):
     assert before["antigravity"]["installed"] is False
     assert before["trae"]["installed"] is False
 
-    # 1. 一键安装反重力插件
+    # 1. 一键安装反重力插件（含中文/空格路径）
     r_agy = install_base_plugin("antigravity", endpoint="http://127.0.0.1:19101", root=fake_root, home=fake_home)
     assert r_agy["ok"] is True
     agy_dir = fake_home / ".gemini" / "config" / "plugins" / "novabot"
@@ -212,17 +218,22 @@ def test_base_plugins_inspect_and_install_isolated(tmp_path, monkeypatch):
     assert mcp_cfg["mcpServers"]["novabot"]["env"]["NOVABOT_ENDPOINT"] == "http://127.0.0.1:19101"
     assert str(fake_root) in (agy_dir / "rules" / "AGENTS.md").read_text(encoding="utf-8")
 
-    # 2. 一键安装 DSH 插件
-    r_dsh = install_base_plugin("dsh", root=fake_root, home=fake_home)
+    # 2. 一键安装 DSH 插件 + 幂等重复安装（验证不会报 FileExistsError，且 endpoint 同步更新）
+    r_dsh = install_base_plugin("dsh", endpoint="http://127.0.0.1:19101", root=fake_root, home=fake_home)
     assert r_dsh["ok"] is True
+    r_dsh2 = install_base_plugin("dsh", endpoint="http://127.0.0.1:19101", root=fake_root, home=fake_home)
+    assert r_dsh2["ok"] is True
     pkg = json.loads((dsh_profile / "package.json").read_text(encoding="utf-8"))
     assert "dsh-novabot" in pkg["dependencies"]
     assert "dsh-novabot" in pkg["dsh"]["profile"]["bundles"]
-    assert (dsh_profile / "node_modules" / "dsh-novabot").exists()
+    assert (dsh_profile / "node_modules" / "dsh-novabot" / "index.js").is_file()
+    dsh_cfg = json.loads((fake_root / "dsh-plugin" / "novabot" / "config.json").read_text(encoding="utf-8"))
+    assert dsh_cfg["endpoint"] == "http://127.0.0.1:19101"
 
-    # 3. 一键安装 TRAE 插件
+    # 3. 一键安装 TRAE 插件 + 重复安装
     r_trae = install_base_plugin("trae", root=fake_root, home=fake_home)
     assert r_trae["ok"] is True
+    assert install_base_plugin("trae", root=fake_root, home=fake_home)["ok"] is True
     assert (fake_root / "trae-plugin" / "trae-gateway" / "config.json").is_file()
     pkg2 = json.loads((dsh_profile / "package.json").read_text(encoding="utf-8"))
     assert "novabot-trae-launcher" in pkg2["dependencies"]
