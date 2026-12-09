@@ -1,155 +1,139 @@
 # Novabot
 
-一个跑在自己电脑上的 QQ 机器人：Python 后端 + Web 面板，支持多账号、长期记忆、人格卡和可插拔模型。
+> **独立 QQ Bot 桌面应用（v0.2.0）**：Python 后端 + 独立桌面窗口 / Web 面板，支持多账号隔离、长期记忆与摘要蒸馏、情绪驱动语音、严格隐私与权限分级，以及 **DSH / 反重力 (Antigravity) / TRAE / OpenAI 兼容 API / Ollama** 多底座自由切换。
 
-> 这是干净的 `0.2.0` 默认发行版：不包含任何账号、聊天记录、人格卡、语音素材、表情包、API Key 或本机配置。
-> 第一次启动会自动创建空数据库并保留全部原始默认预设，按「首次设置」向导填入自己的信息即可使用。
+> 本仓库 / 发行包为干净的 **`0.2.0` 默认版本**：不含任何个人账号、聊天记录、人格卡、语音素材、API Key 或登录凭证。首次启动会自动建库并弹出「首次设置与安装辅助」向导，按引导选择底座即可开箱使用。
 
-## 功能
+---
 
-- **QQ 接入**：OneBot v11（SnowLuma / NapCat / Lagrange / LLOneBot 等），支持连接插件自动拉起
-- **多账号隔离**：每个号独立连接、参数、人格、记忆、表情包、文件沙箱、语音参考音与权限
-- **长期记忆**：原话、事实、摘要、人物画像、情绪、联想图、指代消解、向量检索与记忆编辑
-- **人格卡**：身份 / 背景 / 性格 / 说话方式 / 边界 / 示例，支持触发关键词、手写区、头像与动态状态
-- **生活模块**：模拟作息与当前活动注入聊天，支持自定义作息日程、安静时段与频率
-- **可插拔模型**：OpenAI 兼容接口、本地 Ollama、假模型；支持 DSH Agent / 多平台桥接与反重力联动
-- **媒体与表情包**：图片/视频/语音条本地识别、QQ 收藏表情同步、自动打标与语义挑选
-- **语音**：GPT-SoVITS / CosyVoice / OpenAI 兼容 / 自定义 HTTP，支持按情绪/长度自动选参考音与多种输出模式
-- **工作台与工具**：笔记、提醒、文档知识库问答、文件传输沙箱与审批、自然语言动作
-- **扩展模块**（默认关闭）：主动私聊、AI 秘书工具、B 站模块、B 站直播模块、B 站翻唱
-- **对外接口与内置插件**：DSH 插件（`dsh-plugin/novabot`）、反重力插件（`antigravity-plugin/novabot`）、TRAE 桥接插件（`trae-plugin`）、MCP（`app.mcp_server`）、HTTP 平台接口；首次设置向导支持选择底座并在缺失时一键安装插件
-- **安全与隐私**：默认只监听 `127.0.0.1`，支持面板密码、CSRF/Host 校验、一键备份恢复与隐私边界隔离
+## 核心特性
 
-## 环境要求
+- **多账号 QQ 接入（OneBot v11）**：支持 SnowLuma / NapCat / Lagrange / LLOneBot 等协议端，内置协议端下载与自动拉起；每个 QQ 号拥有完全独立的连接、参数、人格卡、记忆、表情库、语音参考音、文件沙箱与权限。
+- **自然群聊与互动**：支持消息防抖合并、群聊 `@` / 唤醒词 / 唤醒窗口连续对话、自然拆条、戳一戳、贴表情回应、QQ 收藏表情双向同步与语义挑选。
+- **长期记忆与后台蒸馏**：原话（海马体）、事实与阶段摘要（新皮层）、人物画像与好感/熟悉度、情绪与基线、联想图、指代消解、向量检索与安全记忆编辑。
+- **人格卡、作息与主动私聊**：可视化编辑身份/背景/性格/说话方式/边界/示例、触发关键词、手写区与一周生活作息；模型返回的实时情绪会自动反馈到后续对话语气与 TTS 参考音选择。
+- **情绪驱动语音（TTS）与多模态媒体**：支持 GPT-SoVITS / CosyVoice / OpenAI 兼容 / 自定义 HTTP；支持图片/表情视觉识别、本地 Whisper 语音转写与视频抽帧理解。
+- **严格隐私隔离与权限分级**：默认跨群、跨私聊、跨账号严格隔离对话记忆，输出防泄露兜底；支持主人/管理员/自定义档位、工具 Hook 物理拦截、文件沙箱与统一审批中心。
+- **可插拔多底座 & 内置三套插件**：原生支持 **DSH 底座**、**反重力（Antigravity）独立底座**、**TRAE 桥接底座**、OpenAI 兼容 API（DeepSeek / 硅基流动 / OpenRouter 等）及本地 Ollama，并支持三场景路由与故障转移。
+- **新设备零门槛安装辅助 & 帮助中心**：内置环境自检、缺失组件一键补装、初次询问底座并一键安装对应插件、全模块指引帮助窗（快捷键 `F1`）以及 **AI 一键自动安装协议**。
+- **多目录隔离与平滑升级**：同一台电脑可同时运行多个目录的 Novabot，端口自动顺延（`19100 → 19101`）绝不串库；支持网页备份恢复与 `--migrate-from` 在线迁移旧版数据。
+- **可选扩展模块（默认关闭）**：工作台（笔记 / 到点提醒 / 文档知识库）、安全文件传输、主动私聊、B 站自动互动、B 站直播伴侣、B 站翻唱。
 
-- Python 3.11+
-- Windows / Linux / macOS；桌面窗口目前仅 Windows（需要 WebView2）
-- SQLite（Python 自带，建议启用 FTS5）
+---
 
-## 快速开始
+## 快速开始（任选一种方式）
+
+### 方式一：Windows 一键启动（最简单，推荐）
+
+直接双击根目录的 **`启动Novabot.bat`**（或 `start.bat`）：
+1. 自动优先查找本机 **Python 3.11–3.13**（若未安装会自动尝试 `winget` 安装 Python 3.12）；
+2. 自动创建独立虚拟环境 `.venv` 并安装全部核心依赖（PyPI 超时自动切换国内清华镜像）；
+3. 自动初始化 `config/local.toml` 并弹出桌面窗口（无 WebView2 或 Python 3.14+ 时自动以 Edge/Chrome 独立应用窗口打开）；
+4. 首次打开自动弹出 **「首次设置与安装辅助」**：
+   - 先询问你选择 **DSH 底座** 还是 **反重力底座**（也可选 TRAE 或普通 API）；
+   - 如果所选底座插件尚未安装，直接弹窗询问并支持 **一键安装插件**；
+   - 填入主人 QQ，随后按顶栏 **「帮助（`F1`）」→「新设备安装索引」** 完成账号接入与人格卡即可使用。
+
+关闭直接关掉桌面窗口，或双击 **`停止Novabot.bat`**（仅停止当前目录实例，不会误杀其他版本）。
+
+### 方式二：命令行交互式安装辅助（Windows / Linux / macOS）
 
 ```bash
 python -m venv .venv
 
 # Windows
-.venv\Scripts\activate
+.venv\Scripts\python.exe scripts/setup_env.py --interactive
+.venv\Scripts\python.exe -m app.main
+
 # Linux / macOS
-source .venv/bin/activate
-
-pip install -e .
-# 跑测试再装：pip install -e ".[dev]"
+.venv/bin/python scripts/setup_env.py --interactive
+.venv/bin/python -m app.main
 ```
 
-复制一份本地配置（`local.toml` 不会进版本库）：
+启动后在浏览器访问：<http://127.0.0.1:19100>
 
-```bash
-# Windows
-copy config\default.toml config\local.toml
-# Linux / macOS
-cp config/default.toml config/local.toml
-```
+### 方式三：交给大模型 / AI 工具一键自动安装
 
-在 `config/local.toml` 里至少配一个模型：
+把根目录的 [`AGENT_INSTALL.md`](AGENT_INSTALL.md) 交给任意具备终端/文件工具的 AI 助手（Antigravity / Claude Code / Codex / Cursor / DSH Agent 等），或在应用内点击顶栏 **「帮助 → AI 一键自动安装」** 一键复制定制提示词，AI 会自动完成环境补装、询问你的底座选择、一键装插件并验证服务连通。
 
-```toml
-[llm]
-default = "deepseek"
+---
 
-[llm.deepseek]
-type = "openai_compat"
-base_url = "https://api.deepseek.com"
-api_key = "sk-..."
-model = "deepseek-chat"
-```
+## 内置底座插件（开箱即用）
 
-不想先花 API 费用，可以先用假模型把界面跑起来：
+发行包已内置三套脱敏插件，可在首次设置向导、帮助中心或命令行一键安装：
 
-```toml
-[llm]
-default = "mock"
+| 底座插件 | 内置目录 | 用途 | 命令行一键安装 |
+|---|---|---|---|
+| **DSH 插件** | `dsh-plugin/novabot/` | 将 DSH 接入为默认多 Agent 主底座（含工作区、会话与视觉桥接） | `python scripts/setup_env.py --install-plugin dsh` |
+| **反重力插件** | `antigravity-plugin/novabot/` | Antigravity 独立主底座 / 联动插件（含 6 个记忆、人物、人格、联网资源 MCP 工具与规则） | `python scripts/setup_env.py --install-plugin antigravity` |
+| **TRAE 插件** | `trae-plugin/` | TRAE 协议桥（9230）+ 代理网关（9231，MIT 协议，不含任何个人凭证）+ DSH 自动启动器 | `python scripts/setup_env.py --install-plugin trae` |
 
-[llm.mock]
-type = "mock"
-```
+> 通用 MCP 客户端（TRAE / CodeBuddy / Cursor 等）也可以直接参考 [`mcp-config.example.json`](mcp-config.example.json) 接入 `python -m app.mcp_server`。
 
-启动：
+---
 
-```bash
-python -m app.main
-# 或
-python -m uvicorn app.main:app --host 127.0.0.1 --port 19100
-```
+## 旧版本平滑升级（保留全部数据）
 
-打开 <http://127.0.0.1:19100>，按「首次设置」填入主人 QQ，再在「接入」页添加一个 QQ 号。
+不同目录的 Novabot 默认按目录路径严格隔离，不会串库或误杀旧进程：
 
-Windows 也可以双击 `启动Novabot.bat` 打开桌面窗口，双击 `停止Novabot.bat` 停止。
-第一次双击会自动创建 `.venv` 并安装依赖（需要 Python 3.11+ 和网络），之后再启动就直接复用。
+- **网页一键迁移（推荐）**：在旧版「系统与参数总表 → 备份恢复」导出备份 `.zip`，在新版导入后重启即可（替换前会自动保留 `pre-restore` 回滚备份）。
+- **命令行在线迁移**：
+  ```bash
+  .venv\Scripts\python.exe scripts/setup_env.py --migrate-from "D:\旧版本Novabot目录"
+  ```
+  使用 SQLite 在线热备份拷贝数据库，并同步迁移 `personas`、`stickers`、`permissions`、`modules`、`voice`、`files`、`media` 与 `config/local.toml`，不破坏旧目录。
 
-## 接入 QQ
+---
 
-1. 启动一个 OneBot v11 实现（SnowLuma / NapCat / Lagrange / LLOneBot），让它监听 WebSocket
-2. 在网页「接入」页添加账号，填机器人 QQ、OneBot 地址和 Token
-3. 也可以在 `config/local.toml` 里写：
-
-```toml
-[gateway]
-enabled = true
-
-[gateway.accounts.mybot]
-bot_qq = "你的机器人QQ"
-onebot_url = "ws://127.0.0.1:3001"
-onebot_token = ""
-```
-
-## 数据与隐私
-
-- 运行时数据都在 `data/`：`novabot.db`（SQLite）、日志、上传文件、表情、语音参考音
-- `config/local.toml` 和 `data/` 默认不进版本库（见 `.gitignore`）
-- 发行包不附带数据库；第一次启动时自动建表
-- 面板默认只监听 `127.0.0.1`；开到局域网或公网前，请先设置面板密码和平台令牌
-- 不要把 `config/local.toml`、数据库、日志或包含真人信息的截图提交到公开仓库
-
-## 目录
+## 目录结构
 
 ```text
-app/                 应用本体
-├── gateway/         OneBot v11 接入与桥接
-├── core/            对话主流程、注意筛、拆条、计费
-├── memory/          记忆、画像、情绪、联想图、蒸馏
-├── persona/         人格卡、关键词、手写区、运行状态
-├── adapters/        模型 / 平台 / TTS 适配
-├── bilibili/        B 站扩展模块（默认关闭）
-├── bililive/        B 站直播扩展模块（默认关闭）
-├── web/             Web 后端与静态页面
-└── tools/           工具、笔记、提醒
+app/                 应用核心（FastAPI 后端 + Web 面板）
+├── gateway/         OneBot v11 多账号接入与桥接
+├── core/            对话主流程、防抖合并、唤醒筛、拆条与计费
+├── memory/          长期记忆、蒸馏摘要、画像、情绪、联想图与向量检索
+├── persona/         人格卡、触发关键词、手写区与动态状态
+├── adapters/        LLM / Agent 底座 / TTS 语音适配
+├── bilibili/        B 站自动互动模块（默认关闭）
+├── bililive/        B 站直播伴侣模块（默认关闭）
+├── web/             Web API、帮助中心与静态前端
+└── tools/           内置工具、笔记、提醒与资源下载
 antigravity-plugin/  反重力（Antigravity）插件与一键安装脚本
-assets/              应用图标
-config/              默认配置（local.toml 自行创建）
-data/                运行时数据（dict/ 为内置词典）
-docs/                协作与设计文档
-dsh-plugin/          DSH 插件
-scripts/             环境安装辅助与运维脚本
-tests/               测试
-trae-plugin/         TRAE 协议桥、网关与 DSH 启动器（不含个人凭证）
+dsh-plugin/          DSH 底座插件（dsh-novabot）
+trae-plugin/         TRAE 协议桥、网关与 DSH 启动器（干净无凭证）
+config/              默认预设（local.toml 首次自动初始化，不进版本库）
+data/                运行时数据（仅内置 data/dict/ 情绪词典）
+docs/                联动与协作架构说明
+scripts/             新设备环境自检、插件安装、数据迁移与运维脚本
+tests/               自动化测试套件（620+ 用例）
 ```
 
-## 测试
+---
+
+## 开发与测试
 
 ```bash
-pytest -q
+pip install -e ".[dev]"
 ruff check app tests scripts
+pytest -q
 ```
 
-冒烟脚本见 `使用指南.txt`。
+---
 
-## 文档
+## 安全与隐私说明
 
-- 新设备安装索引：`INSTALL.md`
-- 大模型 / AI 平台一键自动安装协议：`AGENT_INSTALL.md`
-- 使用指南：`使用指南.txt`
-- MCP 示例：`mcp-config.example.json`
-- 应用内帮助窗口：打开面板后点击顶栏 **`帮助`** 按钮（或按 `F1`）
+- 默认仅监听 `127.0.0.1`；开放局域网或公网访问前，请务必在「设置 → 安全」中开启**面板密码**与**平台令牌**。
+- `config/local.toml`、`data/*.db`、日志与 `trae-plugin/trae-gateway/` 登录凭证均已加入 `.gitignore`，切勿提交到公开仓库。
 
-## 许可
+## 文档导航
 
-MIT，见 `LICENSE`。
+- 新设备安装索引：[`INSTALL.md`](INSTALL.md)
+- AI 底座一键自动安装协议：[`AGENT_INSTALL.md`](AGENT_INSTALL.md)
+- DSH × 反重力协作架构：[`docs/antigravity-collab.md`](docs/antigravity-collab.md)
+- 完整功能使用指南：[`使用指南.txt`](使用指南.txt)
+- 通用 MCP 配置示例：[`mcp-config.example.json`](mcp-config.example.json)
+- 应用内帮助窗口：启动后点击顶栏 **`帮助`** 按钮或按 **`F1`**
+
+## 开源许可
+
+MIT License，详见 [`LICENSE`](LICENSE)。
