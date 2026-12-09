@@ -138,9 +138,10 @@ async function renderOverview() {
 }
 
 function stat(label, value, unit) {
+  const isTextVal = typeof value === 'string' && value.length >= 6
   return h('div', { class: 'stat' },
     h('div', { class: 'stat-label' }, label),
-    h('div', { class: 'stat-value' },
+    h('div', { class: 'stat-value' + (isTextVal ? ' stat-value-text' : ''), title: typeof value === 'string' ? value : '' },
       typeof value === 'number' ? fmtNum(value) : value,
       unit ? h('span', { class: 'stat-unit' }, unit) : null))
 }
@@ -5104,13 +5105,13 @@ async function renderPlatform() {
     if (!sessions.length) {
       table.append(h('div', { class: 'wb-empty' }, '还没有外部会话映射。Agent 第一次回复或 MCP 调用后会出现在这里。'))
     } else {
-      table.append(h('table', {},
+      table.append(h('table', { class: 'sessions-table' },
         h('thead', {}, h('tr', {}, h('th', {}, '平台'), h('th', {}, '外部会话'), h('th', {}, '映射到'), h('th', { class: 'num' }, '最后活跃'))),
         h('tbody', {}, ...sessions.map(s => h('tr', {},
           h('td', {}, h('span', { class: 'tag' }, s.platform)),
-          h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.session_id),
-          h('td', { class: 'muted', style: 'font-family:var(--font-mono);font-size:11.5px' }, s.chat_id),
-          h('td', { class: 'num' }, fmtTime(s.last_active)),
+          h('td', { class: 'muted session-mono', title: s.session_id || '' }, s.session_id),
+          h('td', { class: 'muted session-mono', title: s.chat_id || '' }, s.chat_id),
+          h('td', { class: 'num', style: 'white-space:nowrap' }, fmtTime(s.last_active)),
         )))))
     }
     wrap.append(h('div', { class: 'card' },

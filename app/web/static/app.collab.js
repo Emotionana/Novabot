@@ -642,7 +642,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
     h('div', { class: 'wb-card-head' },
       h('div', {},
         h('div', { class: 'card-title', style: 'margin:0;font-size:14px;color:var(--text-primary);font-weight:650' },
-          '🛠️ DSH 主底座（默认核心）',
+          h('span', { class: 'engine-title-text' }, '🛠️ DSH 主底座（默认核心）'),
           h('span', { class: 'tag ' + (dsh.healthy ? 'ok' : 'warn') }, dshStatusText)),
         h('div', { class: 'page-desc', style: 'margin-top:3px' }, '常规对话、工作区、视觉看图与兜底执行的唯一核心。')),
       h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
@@ -757,7 +757,7 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
     h('div', { class: 'wb-card-head' },
       h('div', {},
         h('div', { class: 'card-title', style: 'margin:0;font-size:14px;color:var(--text-primary);font-weight:650' },
-          isPureAgy ? '🚀 反重力主底座（独立模式）' : '🌟 反重力引擎',
+          h('span', { class: 'engine-title-text' }, isPureAgy ? '🚀 反重力主底座（独立模式）' : '🌟 反重力引擎'),
           h('span', { class: 'tag ' + ((collabOn || isPureAgy) ? 'ok' : '') },
             isPureAgy ? '独立主底座运行中' : (collabOn ? '协同联动已开启' : '未启用（走纯 DSH）'))),
         h('div', { class: 'page-desc', style: 'margin-top:3px' },
@@ -838,18 +838,19 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
       h('div', {},
         h('div', { class: 'card-title', style: 'margin:0;font-size:14px;color:var(--text-primary);font-weight:650' }, '🎯 主底座模式选择'),
         h('div', { class: 'page-desc', style: 'margin-top:3px' }, '群管、白名单、表情收发、贴表情、好感度、文件收发与权限均由 Novabot 核心统一提供，切到任意底座 100% 原样可用。'))),
-    h('div', { class: 'channel-pills', style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px' },
+    h('div', { class: 'mode-choice-grid' },
       ...modeChoices.map(mc => h('button', {
         type: 'button',
-        class: 'channel-pill' + (curEngineMode === mc.id ? ' active' : ''),
-        style: 'text-align:left;padding:12px 14px;height:auto;display:flex;flex-direction:column;align-items:flex-start;gap:4px;border-radius:10px',
+        class: 'mode-choice-card' + (curEngineMode === mc.id ? ' active' : ''),
         onclick: async () => {
           if (curEngineMode === mc.id) return
           await saveManyUnified(mc.patch, { values, message: mc.msg, onAfter: onRefresh })
         },
       },
-        h('div', { style: 'font-weight:650;font-size:13px' }, mc.title),
-        h('div', { style: 'font-size:11.5px;opacity:.82;line-height:1.45;white-space:normal' }, mc.desc)))))
+        h('div', { class: 'mode-choice-title' },
+          h('span', {}, mc.title),
+          curEngineMode === mc.id ? h('span', { class: 'tag ok' }, '当前') : null),
+        h('div', { class: 'mode-choice-desc' }, mc.desc)))))
 
   return h('div', {}, modeCard, h('div', { class: 'engine-split' }, dshCard, agyCard))
 }
@@ -1074,7 +1075,13 @@ function buildSceneStrategyMatrixTab(values, onRefresh) {
     const opts = [...options]
     if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur])
     const sel = h('select', {}, ...opts.map(([v, txt]) => h('option', { value: v, selected: v === cur || null }, txt)))
+    const syncTitle = () => {
+      const opt = sel.options[sel.selectedIndex]
+      sel.title = opt ? opt.textContent : ''
+    }
+    syncTitle()
     sel.addEventListener('change', async () => {
+      syncTitle()
       await saveSettingUnified(key, sel.value, { values, onAfter: onChanged || onRefresh })
     })
     const td = h('td', { class: dimmed ? 'matrix-cell-dim' : '' },
