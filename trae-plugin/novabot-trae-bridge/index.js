@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULTS = {
   listen: '127.0.0.1:9230',
-  apiKey: '',
-  upstreamBaseUrl: 'http://127.0.0.1:9220/v1',
-  upstreamApiKey: 'trae-local-api',
-  model: 'auto',
+  apiKey: 'novabot-trae-local',
+  upstreamBaseUrl: 'http://127.0.0.1:9231/v1',
+  upstreamApiKey: 'novabot-trae-gateway',
+  model: 'traecode/DeepSeek-V4-Pro',
 }
 
 function loadConfig() {

@@ -731,6 +731,191 @@ def _register_dsh_bundle(profile: Path, pkg_name: str, src_dir: Path) -> tuple[b
     return True, mode
 
 
+_TRAE_DSH_MODELS: list[tuple[str, str, int]] = [
+    ("traecode/DeepSeek-V4-Pro", "Trae Code · DeepSeek-V4-Pro", 116000),
+    ("traecode/DeepSeek-V4-Flash", "Trae Code · DeepSeek-V4-Flash", 116000),
+    ("traecode/Doubao-Seed-Code", "Trae Code · Doubao-Seed-Code", 256000),
+    ("traecode/glm-5.2", "Trae Code · GLM-5.2", 116000),
+    ("traecode/glm-5.1", "Trae Code · GLM-5.1", 116000),
+    ("traecode/glm-5", "Trae Code · GLM-5", 116000),
+    ("traecode/glm-4.7", "Trae Code · GLM-4.7", 116000),
+    ("traecode/glm-4.6", "Trae Code · GLM-4.6", 116000),
+    ("traecode/kimi-k2", "Trae Code · Kimi-K2", 116000),
+    ("traecode/minimax-m3", "Trae Code · MiniMax-M3", 116000),
+    ("traecode/minimax-m2.1", "Trae Code · MiniMax-M2.1", 116000),
+    ("traecode/qwen-3.7-plus", "Trae Code · Qwen-3.7-Plus", 200000),
+    ("traecode/qwen3-coder", "Trae Code · Qwen3-Coder", 116000),
+    ("traework/deepseek-v4.1-flash", "Trae Work · DeepSeek-V4.1-Flash", 200000),
+    ("traework/DeepSeek-V4-Pro-Official", "Trae Work · DeepSeek-V4-Pro-Official", 200000),
+    ("traework/glm-5.3", "Trae Work · GLM-5.3", 200000),
+    ("traework/glm-5.3-flash", "Trae Work · GLM-5.3-Flash", 200000),
+    ("traework/glm-5.3-flashx", "Trae Work · GLM-5.3-FlashX", 200000),
+    ("traework/kimi-k3", "Trae Work · Kimi-K3", 200000),
+    ("traework/kimi-k3.1-pro", "Trae Work · Kimi-K3.1-Pro", 200000),
+    ("traework/kimi-k3.1-pro-highspeed", "Trae Work · Kimi-K3.1-Pro-Highspeed", 200000),
+    ("traework/minimax-m3", "Trae Work · MiniMax-M3", 200000),
+    ("traework/minimax-m3.1-flash", "Trae Work · MiniMax-M3.1-Flash", 200000),
+    ("traework/mimo-v2.6-flash", "Trae Work · MiMo-V2.6-Flash", 200000),
+    ("traework/mimo-v2.6-pro", "Trae Work · MiMo-V2.6-Pro", 200000),
+    ("traework/Doubao-Seed-2.1-Pro", "Trae Work · Doubao-Seed-2.1-Pro", 200000),
+    ("traework/Doubao-Seed-2.1-Turbo", "Trae Work · Doubao-Seed-2.1-Turbo", 200000),
+    ("traework/Doubao-Seed-Evolving", "Trae Work · Doubao-Seed-Evolving", 200000),
+    ("traework/qwen3.8-max", "Trae Work · Qwen3.8-Max", 200000),
+    ("traework/qwen4-max", "Trae Work · Qwen4-Max", 200000),
+    ("traework/step-5-preview", "Trae Work · Step-5-Preview", 200000),
+]
+
+
+def _default_trae_gateway_config() -> dict[str, Any]:
+    return {
+        "host": "127.0.0.1",
+        "port": 9231,
+        "apiKey": "novabot-trae-gateway",
+        "defaultSite": "traecode",
+        "defaultModel": "DeepSeek-V4-Pro",
+        "sites": {
+            "traecode": {"enabled": True},
+            "traework": {"enabled": True},
+            "cn-cli": {"enabled": False},
+            "intl-cli": {"enabled": False},
+            "intl-work": {"enabled": False},
+        },
+    }
+
+
+def _ensure_dsh_trae_provider(profile: Path, *, base_url: str = "http://127.0.0.1:9231/v1") -> bool:
+    """将本机 Trae Gateway (9231) 作为 `trae` 提供商写入 DSH 配置，使 DSH 与 Novabot 真正连通 TRAE 模型。
+
+    同时维护：
+    1) cordis.patch.yml 中的内置 `@deepseek-ai/dsh-llm-pi-ai` (`id: llm-pi-ai`) -> `providers.trae`
+    2) settings.yaml 中的 `llm-custom.providers.trae`（向后兼容旧版 DSH 及模型探测）
+    严格保留用户原有其他配置与提供商，不触碰任何无关条目。
+    """
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except Exception:  # noqa: BLE001
+        yaml = None
+
+    wired = False
+    clean_base = base_url.strip().rstrip("/")
+
+    # 1. 更新 cordis.patch.yml 的 llm-pi-ai（DSH 0.2+ 原生自定义模型通道，无需第三方插件）
+    patch_file = profile / "cordis.patch.yml"
+    pi_provider = {
+        "displayName": "Trae Gateway",
+        "api": "openai-completions",
+        "baseURL": clean_base,
+        "apiKeyEnv": "TRAE_API_KEY",
+        "models": [{"id": mid, "name": mname} for mid, mname, _ in _TRAE_DSH_MODELS],
+    }
+    if yaml is not None:
+        try:
+            entries: list[Any] = []
+            if patch_file.is_file():
+                bak = profile / "cordis.patch.yml.bak-novabot"
+                if not bak.exists():
+                    with contextlib.suppress(Exception):
+                        shutil.copy2(patch_file, bak)
+                raw = patch_file.read_text(encoding="utf-8-sig").strip()
+                loaded = yaml.safe_load(raw) if raw else []
+                if isinstance(loaded, list):
+                    entries = loaded
+
+            pi_entry = None
+            for item in entries:
+                if isinstance(item, dict) and (
+                    item.get("id") == "llm-pi-ai" or item.get("name") == "@deepseek-ai/dsh-llm-pi-ai"
+                ):
+                    pi_entry = item
+                    break
+            if pi_entry is None:
+                pi_entry = {
+                    "id": "llm-pi-ai",
+                    "name": "@deepseek-ai/dsh-llm-pi-ai",
+                    "config": {"providers": {}},
+                }
+                entries.append(pi_entry)
+            cfg_sec = pi_entry.setdefault("config", {})
+            if not isinstance(cfg_sec, dict):
+                cfg_sec = {}
+                pi_entry["config"] = cfg_sec
+            provs = cfg_sec.setdefault("providers", {})
+            if not isinstance(provs, dict):
+                provs = {}
+                cfg_sec["providers"] = provs
+            provs["trae"] = pi_provider
+
+            tmp_patch = patch_file.with_suffix(".yml.novabot-tmp")
+            tmp_patch.write_text(
+                yaml.safe_dump(entries, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            tmp_patch.replace(patch_file)
+            wired = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 2. 更新 settings.yaml 的 llm-custom.providers.trae（兼容旧版 DSH 及本地 YAML 探测）
+    settings_file = profile / "settings.yaml"
+    custom_provider = {
+        "displayName": "Trae Gateway",
+        "apiKeyEnv": "TRAE_API_KEY",
+        "api": "openai-completions",
+        "baseURL": clean_base,
+        "compat": {
+            "supportsStore": False,
+            "supportsDeveloperRole": False,
+            "thinkingFormat": "deepseek",
+            "supportsReasoningEffort": True,
+            "maxTokensField": "max_tokens",
+            "requiresReasoningContentOnAssistantMessages": True,
+        },
+        "models": [
+            {
+                "id": mid,
+                "name": mname,
+                "contextWindow": ctx_win,
+                "maxTokens": 8192,
+                "reasoningEfforts": {"low": "low", "high": "high", "max": "max"},
+            }
+            for mid, mname, ctx_win in _TRAE_DSH_MODELS
+        ],
+    }
+    if yaml is not None:
+        try:
+            doc: dict[str, Any] = {}
+            if settings_file.is_file():
+                bak_s = profile / "settings.yaml.bak-novabot"
+                if not bak_s.exists():
+                    with contextlib.suppress(Exception):
+                        shutil.copy2(settings_file, bak_s)
+                raw_s = settings_file.read_text(encoding="utf-8-sig").strip()
+                loaded_s = yaml.safe_load(raw_s) if raw_s else {}
+                if isinstance(loaded_s, dict):
+                    doc = loaded_s
+            custom_sec = doc.setdefault("llm-custom", {})
+            if not isinstance(custom_sec, dict):
+                custom_sec = {}
+                doc["llm-custom"] = custom_sec
+            c_provs = custom_sec.setdefault("providers", {})
+            if not isinstance(c_provs, dict):
+                c_provs = {}
+                custom_sec["providers"] = c_provs
+            c_provs["trae"] = custom_provider
+
+            tmp_sf = settings_file.with_suffix(".yaml.novabot-tmp")
+            tmp_sf.write_text(
+                yaml.safe_dump(doc, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            tmp_sf.replace(settings_file)
+            wired = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    return wired
+
+
 def _find_agy_exe(home: Path) -> str:
     direct = shutil.which("agy")
     if direct:
@@ -974,41 +1159,113 @@ def install_base_plugin(
                     "ok": False,
                     "error": "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。请先安装 Node.js 20+（https://nodejs.org）后再点一键安装。",
                 }
+
+            # 1. 初始化或自动修复 trae-gateway/config.json（默认走 9231 端口 + traecode / traework）
             gw_dir = src / "trae-gateway"
             gw_cfg = gw_dir / "config.json"
-            gw_example = gw_dir / "config.example.json"
+            gw_data: dict[str, Any] = {}
             created_cfg = False
-            if not gw_cfg.is_file() and gw_example.is_file():
-                shutil.copy2(gw_example, gw_cfg)
-                created_cfg = True
+            repaired_cfg = False
+            if gw_cfg.is_file():
+                with contextlib.suppress(Exception):
+                    parsed = json.loads(gw_cfg.read_text(encoding="utf-8-sig"))
+                    if isinstance(parsed, dict):
+                        gw_data = parsed
+            # 检测是否来自旧版错误模板（port=8788 / defaultSite=cn-cli / 中文占位 apiKey）
+            old_broken_template = (
+                bool(gw_data)
+                and int(gw_data.get("port") or 0) == 8788
+                and str(gw_data.get("defaultSite") or "").strip() == "cn-cli"
+                and (
+                    not str(gw_data.get("apiKey") or "").strip()
+                    or "请填你自己的" in str(gw_data.get("apiKey") or "")
+                )
+            )
+            if not gw_data or old_broken_template:
+                gw_data = _default_trae_gateway_config()
+                gw_cfg.write_text(json.dumps(gw_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                if old_broken_template:
+                    repaired_cfg = True
+                else:
+                    created_cfg = True
+            gw_port = int(gw_data.get("port") or 9231)
+            gw_api_key = str(gw_data.get("apiKey") or "novabot-trae-gateway").strip() or "novabot-trae-gateway"
+            gw_base_url = f"http://127.0.0.1:{gw_port}/v1"
+
+            # 2. 同步 novabot-trae-bridge/config.json，保证桥接(9230)精准转发到 trae-gateway(9231) 且密钥一致
+            br_dir = src / "novabot-trae-bridge"
+            br_cfg_path = br_dir / "config.json"
+            br_data: dict[str, Any] = {}
+            if br_cfg_path.is_file():
+                with contextlib.suppress(Exception):
+                    parsed_br = json.loads(br_cfg_path.read_text(encoding="utf-8-sig"))
+                    if isinstance(parsed_br, dict):
+                        br_data = parsed_br
+            br_listen = str(br_data.get("listen") or "127.0.0.1:9230").strip() or "127.0.0.1:9230"
+            br_port = 9230
+            if ":" in br_listen:
+                with contextlib.suppress(ValueError):
+                    br_port = int(br_listen.rsplit(":", 1)[1])
+            br_data["listen"] = br_listen
+            if not str(br_data.get("apiKey") or "").strip():
+                br_data["apiKey"] = "novabot-trae-local"
+            br_data["upstreamBaseUrl"] = gw_base_url
+            br_data["upstreamApiKey"] = gw_api_key
+            if not str(br_data.get("model") or "").strip() or br_data.get("model") == "auto":
+                br_data["model"] = "traecode/DeepSeek-V4-Pro"
+            if br_dir.is_dir():
+                br_cfg_path.write_text(json.dumps(br_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            # 3. 注册 DSH 自动启动器 + 将 Trae Gateway(9231) 全部模型写入 DSH 提供商配置
             dsh_linked = False
+            dsh_provider_wired = False
             dsh_warn = ""
             profile = _find_dsh_profile(user_home)
             launcher_src = src / "dsh-launcher"
             if profile is not None and launcher_src.is_dir():
                 try:
-                    # 写入真实 traeRoot 与 nodePath，避免复制模式或新设备找不到 Node 导致 DSH 崩溃
+                    # 写入真实 traeRoot、nodePath、端口与网关密钥，避免新设备找不到 Node 或 DSH 连网关 401
                     (launcher_src / "config.json").write_text(
-                        json.dumps({"traeRoot": str(src), "nodePath": node_exe}, ensure_ascii=False, indent=2) + "\n",
+                        json.dumps(
+                            {
+                                "traeRoot": str(src),
+                                "nodePath": node_exe,
+                                "gatewayPort": gw_port,
+                                "bridgePort": br_port,
+                                "gatewayApiKey": gw_api_key,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+                        + "\n",
                         encoding="utf-8",
                     )
                     _register_dsh_bundle(profile, "novabot-trae-launcher", launcher_src)
                     dsh_linked = True
+                    dsh_provider_wired = _ensure_dsh_trae_provider(profile, base_url=gw_base_url)
                 except Exception as e:  # noqa: BLE001
-                    dsh_warn = f"注册 DSH 启动器失败（可先关闭 DSH 后重试）：{e}"
+                    dsh_warn = f"注册 DSH 启动器/模型源失败（可先关闭 DSH 后重试）：{e}"
             notes = []
-            if created_cfg:
-                notes.append("已从 config.example.json 生成 trae-gateway/config.json")
+            if repaired_cfg:
+                notes.append(f"已自动修复旧模板 trae-gateway/config.json 为 Trae Gateway（端口 {gw_port}，启用 traecode / traework）")
+            elif created_cfg:
+                notes.append(f"已生成 trae-gateway/config.json（端口 {gw_port}，启用 traecode / traework）")
+            notes.append(f"已对齐 novabot-trae-bridge（{br_port} → {gw_base_url}）")
             if dsh_linked:
                 notes.append("已向 DSH 注册 novabot-trae-launcher 启动器")
+            if dsh_provider_wired:
+                notes.append(f"已将 Trae Gateway ({gw_base_url}) 与 31 个模型接入 DSH 模型列表")
             if dsh_warn:
                 notes.append(dsh_warn)
-            notes.append("运行 trae-plugin/start-trae.ps1 即可启动 9231 网关与 9230 协议桥")
+            notes.append(f"重启 DSH（或运行 trae-plugin/start-trae.ps1）后访问 http://127.0.0.1:{gw_port}/console 完成 TRAE 登录即可使用")
             return {
                 "ok": True,
                 "plugin": "trae",
                 "target": str(src),
                 "dsh_linked": dsh_linked,
+                "dsh_provider_wired": dsh_provider_wired,
+                "gateway_port": gw_port,
+                "bridge_port": br_port,
                 "has_node": True,
                 "restart_required": dsh_linked,
                 "message": "TRAE 插件初始化完成：" + "；".join(notes),

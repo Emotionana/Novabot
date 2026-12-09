@@ -354,6 +354,11 @@ def help_select_base(req: SelectBaseIn, request: Request):
         elif base == "trae":
             st.set("llm.agent_enabled", True)
             st.set("llm.agent_type", "trae")
+            st.set("llm.agent_auto", False)
+            if not str(st.get("llm.trae_bridge_endpoint") or "").strip():
+                st.set("llm.trae_bridge_endpoint", "http://127.0.0.1:9230/novabot/api/chat")
+            if not str(st.get("llm.trae_bridge_token") or "").strip():
+                st.set("llm.trae_bridge_token", "novabot-trae-local")
             if not str(st.get("llm.agent_endpoint") or "").strip():
                 st.set("llm.agent_endpoint", "http://127.0.0.1:9230/novabot/api/chat")
             if not str(st.get("llm.agent_token") or "").strip():

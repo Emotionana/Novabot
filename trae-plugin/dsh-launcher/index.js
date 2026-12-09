@@ -113,18 +113,64 @@ async function start(label, nodeBin, dir, script, port) {
   }
 }
 
+function loadGatewaySettings(root, cfg) {
+  let port = Number(cfg.gatewayPort || 9231)
+  let apiKey = String(cfg.gatewayApiKey || '').trim()
+  if (root) {
+    try {
+      const p = join(root, 'trae-gateway', 'config.json')
+      if (existsSync(p)) {
+        const g = JSON.parse(readFileSync(p, 'utf8'))
+        if (Number(g.port) > 0) port = Number(g.port)
+        if (typeof g.apiKey === 'string' && g.apiKey.trim()) apiKey = g.apiKey.trim()
+      }
+    } catch {}
+  }
+  return { port: port || 9231, apiKey: apiKey || 'novabot-trae-gateway' }
+}
+
+// 尽早注入 TRAE_API_KEY（仅在本进程环境变量缺失时），让 DSH 内置 llm-pi-ai / llm-custom 无需用户手工配密钥即可直连本机 9231 网关
+try {
+  const _bootCfg = loadLauncherConfig()
+  const _bootRoot = resolveTraeRoot(_bootCfg)
+  const _bootGw = loadGatewaySettings(_bootRoot, _bootCfg)
+  if (_bootGw.apiKey && !process.env.TRAE_API_KEY) {
+    process.env.TRAE_API_KEY = _bootGw.apiKey
+  }
+} catch {}
+
 export function apply(ctx) {
   const cfg = loadLauncherConfig()
   const root = resolveTraeRoot(cfg)
   const nodeBin = findNodeBinary(cfg)
+  const gw = loadGatewaySettings(root, cfg)
+  const bridgePort = Number(cfg.bridgePort || 9230)
+
+  if (gw.apiKey && !process.env.TRAE_API_KEY) {
+    process.env.TRAE_API_KEY = gw.apiKey
+  }
+
+  const ensureDshCredential = async () => {
+    if (!gw.apiKey) return
+    try {
+      const creds = ctx.get?.('credentials')
+      if (!creds) return
+      const existing = typeof creds.resolve === 'function' ? await creds.resolve('TRAE_API_KEY').catch(() => undefined) : undefined
+      if (!existing?.value) {
+        if (typeof creds.set === 'function') await creds.set('TRAE_API_KEY', gw.apiKey)
+        else if (typeof creds.put === 'function') await creds.put('TRAE_API_KEY', gw.apiKey)
+      }
+    } catch {}
+  }
 
   const startAll = async () => {
+    await ensureDshCredential()
     if (!root) {
       console.warn('[novabot-trae-launcher] trae-plugin root not found, skip autostart')
       return
     }
-    await start('trae-gateway', nodeBin, join(root, 'trae-gateway'), 'server.mjs', 9231)
-    await start('novabot-trae-bridge', nodeBin, join(root, 'novabot-trae-bridge'), 'index.js', 9230)
+    await start('trae-gateway', nodeBin, join(root, 'trae-gateway'), 'server.mjs', gw.port)
+    await start('novabot-trae-bridge', nodeBin, join(root, 'novabot-trae-bridge'), 'index.js', bridgePort)
   }
   const stopAll = () => {
     for (const child of [...children]) {

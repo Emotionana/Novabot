@@ -600,3 +600,97 @@ def test_dsh_auto_detect_never_hijacks_antigravity_base_and_dry_run_default_off(
         r = client.get("/api/system/safety")
         assert r.status_code == 200
         assert r.json()["dry_run"] is False
+
+
+def test_trae_plugin_install_repairs_old_config_and_wires_dsh_provider(tmp_path, monkeypatch):
+    import yaml
+
+    import app.env_check as ec
+    from app.env_check import install_base_plugin
+
+    fake_home = tmp_path / "home"
+    fake_root = tmp_path / "Novabot"
+    (fake_root / "trae-plugin" / "trae-gateway").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "novabot-trae-bridge").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "dsh-launcher").mkdir(parents=True)
+    (fake_root / "trae-plugin" / "dsh-launcher" / "index.js").write_text("export function apply() {}\n", encoding="utf-8")
+
+    # 模拟旧版错误模板生成的 config.json（8788 / cn-cli / 中文占位 apiKey）
+    (fake_root / "trae-plugin" / "trae-gateway" / "config.json").write_text(
+        json.dumps({"host": "127.0.0.1", "port": 8788, "defaultSite": "cn-cli", "apiKey": "请填你自己的本地密钥"}),
+        encoding="utf-8",
+    )
+
+    dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
+    dsh_profile.mkdir(parents=True)
+    (dsh_profile / "package.json").write_text(
+        json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
+        encoding="utf-8",
+    )
+    (dsh_profile / "cordis.patch.yml").write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "id": "llm-pi-ai",
+                    "name": "@deepseek-ai/dsh-llm-pi-ai",
+                    "config": {
+                        "providers": {
+                            "keep-me": {
+                                "displayName": "Existing",
+                                "api": "openai-completions",
+                                "baseURL": "https://example.com/v1",
+                                "apiKeyEnv": "KEEP_KEY",
+                                "models": [{"id": "m1", "name": "M1"}],
+                            }
+                        }
+                    },
+                }
+            ],
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    fake_node = tmp_path / "node.exe"
+    fake_node.write_text("", encoding="utf-8")
+    monkeypatch.setattr(ec, "_find_node_exe", lambda home=None: str(fake_node))
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(fake_home / "AppData" / "Roaming"))
+    monkeypatch.delenv("DSH_PROFILE_DIR", raising=False)
+    monkeypatch.delenv("DSH_HOME", raising=False)
+
+    res = install_base_plugin("trae", root=fake_root, home=fake_home)
+    assert res["ok"] is True
+    assert res["dsh_linked"] is True
+    assert res["dsh_provider_wired"] is True
+    assert res["gateway_port"] == 9231
+
+    # 1. trae-gateway/config.json 已自动修复为 9231 + traecode/traework
+    gw = json.loads((fake_root / "trae-plugin" / "trae-gateway" / "config.json").read_text(encoding="utf-8"))
+    assert gw["port"] == 9231
+    assert gw["defaultSite"] == "traecode"
+    assert gw["sites"]["traecode"]["enabled"] is True
+    assert gw["sites"]["traework"]["enabled"] is True
+    assert gw["apiKey"] == "novabot-trae-gateway"
+
+    # 2. novabot-trae-bridge/config.json 已对齐到 9231 与相同密钥
+    br = json.loads((fake_root / "trae-plugin" / "novabot-trae-bridge" / "config.json").read_text(encoding="utf-8"))
+    assert br["upstreamBaseUrl"] == "http://127.0.0.1:9231/v1"
+    assert br["upstreamApiKey"] == "novabot-trae-gateway"
+
+    # 3. DSH cordis.patch.yml 保留了已有 keep-me 提供商，并新增了 trae 提供商（含 traecode/traework 全部模型）
+    patch_docs = yaml.safe_load((dsh_profile / "cordis.patch.yml").read_text(encoding="utf-8"))
+    pi = next(x for x in patch_docs if x.get("id") == "llm-pi-ai")
+    assert "keep-me" in pi["config"]["providers"]
+    trae_p = pi["config"]["providers"]["trae"]
+    assert trae_p["baseURL"] == "http://127.0.0.1:9231/v1"
+    assert trae_p["apiKeyEnv"] == "TRAE_API_KEY"
+    model_ids = [m["id"] for m in trae_p["models"]]
+    assert "traecode/DeepSeek-V4-Pro" in model_ids
+    assert "traework/glm-5.3" in model_ids
+    assert len(model_ids) == 31
+
+    # 4. DSH settings.yaml 也同步写入了 llm-custom.providers.trae
+    sf = yaml.safe_load((dsh_profile / "settings.yaml").read_text(encoding="utf-8"))
+    assert sf["llm-custom"]["providers"]["trae"]["baseURL"] == "http://127.0.0.1:9231/v1"
