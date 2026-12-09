@@ -56,6 +56,7 @@ def _dsh_process_ports() -> list[int]:
         ]
 
     pids: set[int] = set()
+    procs: list[tuple[int, int, str]] = []
     try:
         kernel32 = ctypes.windll.kernel32
         snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
@@ -64,10 +65,22 @@ def _dsh_process_ports() -> list[int]:
             entry.dwSize = ctypes.sizeof(entry)
             more = kernel32.Process32FirstW(snap, ctypes.byref(entry))
             while more:
-                if str(entry.szExeFile).lower() == "deepseek harness.exe":
-                    pids.add(int(entry.th32ProcessID))
+                pid = int(entry.th32ProcessID)
+                ppid = int(entry.th32ParentProcessID)
+                exe = str(entry.szExeFile).lower()
+                procs.append((pid, ppid, exe))
+                if exe in ("deepseek harness.exe", "dsh.exe", "dsh-server.exe"):
+                    pids.add(pid)
                 more = kernel32.Process32NextW(snap, ctypes.byref(entry))
             kernel32.CloseHandle(snap)
+        # 把 DSH 主进程拉起的子进程（如真正监听 HTTP 端口的内部 node.exe）一并纳入
+        changed = True
+        while changed and pids:
+            changed = False
+            for pid, ppid, _exe in procs:
+                if ppid in pids and pid not in pids:
+                    pids.add(pid)
+                    changed = True
     except Exception:  # noqa: BLE001
         pids.clear()
     if not pids:

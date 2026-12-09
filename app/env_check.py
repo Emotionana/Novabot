@@ -634,6 +634,19 @@ def _register_dsh_bundle(profile: Path, pkg_name: str, src_dir: Path) -> tuple[b
     return True, mode
 
 
+def _find_agy_exe(home: Path) -> str:
+    direct = shutil.which("agy")
+    if direct:
+        return direct
+    for cand in (
+        home / ".gemini" / "bin" / ("agy.exe" if os.name == "nt" else "agy"),
+        home / "AppData" / "Local" / "Programs" / "Antigravity" / "bin" / "agy.exe",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
 def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) -> dict[str, Any]:
     """检测 DSH、反重力 (Antigravity)、TRAE 三套底座插件的就绪状态。"""
     base = Path(root or ROOT).resolve()
@@ -649,7 +662,7 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
     agy_src = base / "antigravity-plugin" / "novabot"
     agy_dst = user_home / ".gemini" / "config" / "plugins" / "novabot"
     agy_installed = (agy_dst / "plugin.json").is_file() and (agy_dst / "mcp_config.json").is_file()
-    agy_cli = bool(shutil.which("agy") or (user_home / ".gemini").is_dir())
+    agy_cli = bool(_find_agy_exe(user_home) or (user_home / ".gemini").is_dir())
 
     # 3. TRAE 插件（桥接 + 网关 + 可选 DSH 启动器）
     trae_src = base / "trae-plugin"
@@ -738,7 +751,7 @@ def install_base_plugin(
         if not src.is_dir():
             return {"ok": False, "error": f"找不到反重力插件源码目录：{src}"}
         gemini_root = user_home / ".gemini"
-        if not gemini_root.is_dir() and not shutil.which("agy"):
+        if not gemini_root.is_dir() and not _find_agy_exe(user_home):
             return {
                 "ok": False,
                 "error": f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。请先安装并登录一次反重力客户端后再点一键安装；或者先切换为普通 API / DSH 底座。",

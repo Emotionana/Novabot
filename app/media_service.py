@@ -308,6 +308,26 @@ class MediaService:
                 errors.append(str(e)[:160])
         raise RuntimeError("; ".join(errors) or "没有可下载的媒体地址")
 
+    def _ffmpeg_bin(self) -> str:
+        """解析可用的 ffmpeg：优先用户配置，其次系统 PATH，再兜底帮助中心一键补装的 imageio-ffmpeg。"""
+        cfg = str(self._get("media.ffmpeg_path", "") or "").strip()
+        if cfg and cfg.lower() != "ffmpeg":
+            return cfg
+        import shutil as _shutil
+
+        found = _shutil.which("ffmpeg")
+        if found:
+            return found
+        try:
+            import imageio_ffmpeg  # type: ignore[import-not-found]
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return str(exe)
+        except Exception:  # noqa: BLE001
+            pass
+        return cfg or "ffmpeg"
+
     # ---------- 视觉 ----------
     async def _prepare_vision_data(self, data: bytes, mime: str) -> tuple[bytes, str]:
         """统一转成适中尺寸的 JPEG，避免大图直接把视觉模型顶爆。"""
@@ -321,7 +341,7 @@ class MediaService:
         animated = kind in ("image/gif", "image/webp", "image/avif") or data.startswith((b"GIF8", b"RIFF"))
         if not animated:
             return data, mime or _guess_mime(data)
-        ffmpeg = str(self._get("media.ffmpeg_path", "ffmpeg") or "ffmpeg")
+        ffmpeg = self._ffmpeg_bin()
         tmp = Path(tempfile.mkdtemp(prefix="pb-vision-"))
         try:
             src = tmp / "input.gif"
@@ -607,7 +627,7 @@ class MediaService:
         script = str(self._get("media.asr_local_script", "") or "").strip()
         if not python or not script or not Path(python).is_file() or not Path(script).is_file():
             return ""
-        ffmpeg = str(self._get("media.ffmpeg_path", "ffmpeg") or "ffmpeg")
+        ffmpeg = self._ffmpeg_bin()
         tmp = Path(tempfile.mkdtemp(prefix="pb-asr-"))
         try:
             src = tmp / ("voice" + (mimetypes.guess_extension(mime or "audio/ogg") or ".ogg"))
@@ -644,7 +664,7 @@ class MediaService:
 
     # ---------- 视频 ----------
     async def _video(self, data: bytes, mime: str) -> str:
-        ffmpeg = str(self._get("media.ffmpeg_path", "ffmpeg") or "ffmpeg")
+        ffmpeg = self._ffmpeg_bin()
         frames = max(1, min(6, int(self._get("media.video_frames", 3) or 3)))
         tmp = Path(tempfile.mkdtemp(prefix="pb-video-"))
         video = tmp / ("input" + (mimetypes.guess_extension(mime) or ".mp4"))
