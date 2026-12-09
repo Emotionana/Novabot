@@ -473,6 +473,25 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("向量索引 worker 没起来：%s", e)
 
+    # 启动时后台自动同步/覆盖更新本机已安装的旧版底座插件（不阻塞启动，pytest 下跳过）
+    import os as _os
+
+    if not _os.environ.get("PYTEST_CURRENT_TEST"):
+        async def _sync_plugins_bg():
+            try:
+                from .env_check import sync_installed_plugins
+
+                ep = f"http://127.0.0.1:{int(cfg.server.port or 19100)}"
+                res = await asyncio.to_thread(sync_installed_plugins, endpoint=ep)
+                upd = res.get("updated") or {}
+                if upd:
+                    summary = ", ".join(f"{k}:{'ok' if v.get('ok') else v.get('error', 'err')}" for k, v in upd.items())
+                    log.info("已自动同步本机已安装底座插件：%s", summary)
+            except Exception as e:  # noqa: BLE001
+                log.debug("自动同步底座插件跳过：%s", e)
+
+        asyncio.create_task(_sync_plugins_bg(), name="novabot-plugin-sync")
+
     yield
 
     # 优雅退出：先停主动私聊（不再发消息），再停网关，最后停蒸馏

@@ -1,22 +1,75 @@
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'novabot-trae-launcher'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const ROOT = process.env.NOVABOT_TRAE_ROOT || resolve(__dirname, '..')
-const DSH_NODE = join(homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe')
-const NODE = process.env.NOVABOT_TRAE_NODE || (existsSync(DSH_NODE) ? DSH_NODE : 'node')
 const children = []
 
+function loadLauncherConfig() {
+  try {
+    const p = join(__dirname, 'config.json')
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf8'))
+  } catch {}
+  return {}
+}
+
+function findNodeBinary(cfg) {
+  const exeName = process.platform === 'win32' ? 'node.exe' : 'node'
+  const cands = []
+  if (process.env.NOVABOT_TRAE_NODE) cands.push(process.env.NOVABOT_TRAE_NODE)
+  if (cfg.nodePath) cands.push(String(cfg.nodePath))
+  // DSH 插件本身往往直接运行在 node.exe 进程内，优先复用当前可执行文件
+  if (process.execPath && basename(process.execPath).toLowerCase().startsWith('node')) {
+    cands.push(process.execPath)
+  }
+  const runtimes = join(homedir(), '.dsh', 'dsh-runtimes')
+  if (existsSync(runtimes)) {
+    try {
+      for (const entry of readdirSync(runtimes, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const rt = join(runtimes, entry.name)
+        cands.push(
+          join(rt, 'dependencies', 'node', 'bin', exeName),
+          join(rt, 'dependencies', 'node', exeName),
+          join(rt, 'node', exeName),
+        )
+      }
+    } catch {}
+  }
+  if (process.platform === 'win32') {
+    cands.push(
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Program Files (x86)\\nodejs\\node.exe',
+    )
+  }
+  for (const c of cands) {
+    if (c && existsSync(c)) return c
+  }
+  return ''
+}
+
+function resolveTraeRoot(cfg) {
+  for (const cand of [
+    process.env.NOVABOT_TRAE_ROOT,
+    cfg.traeRoot,
+    resolve(__dirname, '..'),
+  ]) {
+    if (cand && existsSync(join(cand, 'trae-gateway', 'server.mjs'))) {
+      return cand
+    }
+  }
+  return ''
+}
+
 function portOpen(port) {
-  return new Promise((resolve) => {
+  return new Promise((resolveDone) => {
     const socket = connect({ host: '127.0.0.1', port })
-    const done = (v) => { try { socket.destroy() } catch {} ; resolve(v) }
+    const done = (v) => { try { socket.destroy() } catch {} ; resolveDone(v) }
     socket.setTimeout(500)
     socket.once('connect', () => done(true))
     socket.once('timeout', () => done(false))
@@ -24,29 +77,54 @@ function portOpen(port) {
   })
 }
 
-async function start(name, dir, script, port) {
-  if (await portOpen(port)) {
-    console.log(`[novabot-trae-launcher] ${name} already on ${port}`)
+async function start(label, nodeBin, dir, script, port) {
+  if (!nodeBin) {
+    console.warn(`[novabot-trae-launcher] skip ${label}: node binary not found`)
     return
   }
-  const child = spawn(NODE, [script], {
-    cwd: dir,
-    windowsHide: true,
-    stdio: 'ignore',
-  })
-  children.push(child)
-  child.on('exit', (code) => {
-    const i = children.indexOf(child)
-    if (i >= 0) children.splice(i, 1)
-    console.log(`[novabot-trae-launcher] ${name} exited ${code}`)
-  })
-  console.log(`[novabot-trae-launcher] started ${name} on ${port} pid=${child.pid}`)
+  const scriptPath = join(dir, script)
+  if (!existsSync(scriptPath)) {
+    console.warn(`[novabot-trae-launcher] skip ${label}: missing ${scriptPath}`)
+    return
+  }
+  if (await portOpen(port)) {
+    console.log(`[novabot-trae-launcher] ${label} already on ${port}`)
+    return
+  }
+  try {
+    const child = spawn(nodeBin, [script], {
+      cwd: dir,
+      windowsHide: true,
+      stdio: 'ignore',
+    })
+    child.on('error', (err) => {
+      // 绝不抛出未捕获 error 事件，避免拖垮 DeepSeek Harness 主进程
+      console.warn(`[novabot-trae-launcher] ${label} spawn error: ${err?.message || err}`)
+    })
+    children.push(child)
+    child.on('exit', (code) => {
+      const i = children.indexOf(child)
+      if (i >= 0) children.splice(i, 1)
+      console.log(`[novabot-trae-launcher] ${label} exited ${code}`)
+    })
+    console.log(`[novabot-trae-launcher] started ${label} on ${port} pid=${child.pid}`)
+  } catch (err) {
+    console.warn(`[novabot-trae-launcher] failed to start ${label}: ${err?.message || err}`)
+  }
 }
 
 export function apply(ctx) {
+  const cfg = loadLauncherConfig()
+  const root = resolveTraeRoot(cfg)
+  const nodeBin = findNodeBinary(cfg)
+
   const startAll = async () => {
-    await start('trae-gateway', `${ROOT}/trae-gateway`, 'server.mjs', 9231)
-    await start('novabot-trae-bridge', `${ROOT}/novabot-trae-bridge`, 'index.js', 9230)
+    if (!root) {
+      console.warn('[novabot-trae-launcher] trae-plugin root not found, skip autostart')
+      return
+    }
+    await start('trae-gateway', nodeBin, join(root, 'trae-gateway'), 'server.mjs', 9231)
+    await start('novabot-trae-bridge', nodeBin, join(root, 'novabot-trae-bridge'), 'index.js', 9230)
   }
   const stopAll = () => {
     for (const child of [...children]) {
@@ -56,11 +134,11 @@ export function apply(ctx) {
   }
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => {
-      startAll()
+      startAll().catch((err) => console.warn('[novabot-trae-launcher] startAll error:', err?.message || err))
       return stopAll
     }, 'novabot: trae stack')
   } else {
-    startAll()
+    startAll().catch((err) => console.warn('[novabot-trae-launcher] startAll error:', err?.message || err))
     process.once('exit', stopAll)
   }
 }

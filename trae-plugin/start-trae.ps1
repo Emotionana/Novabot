@@ -2,9 +2,13 @@
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) {
-  $cand = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
-  if (Test-Path $cand) { $node = $cand }
+  $rtRoot = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes'
+  if (Test-Path $rtRoot) {
+    $hit = Get-ChildItem $rtRoot -Recurse -Filter 'node.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hit) { $node = $hit.FullName }
+  }
 }
+if (-not $node -and (Test-Path 'C:\Program Files\nodejs\node.exe')) { $node = 'C:\Program Files\nodejs\node.exe' }
 if (-not $node) { throw 'Node.js not found. Please install Node.js 20+ or DSH runtime first.' }
 $gw = Join-Path $root 'trae-gateway'
 $br = Join-Path $root 'novabot-trae-bridge'

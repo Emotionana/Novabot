@@ -554,13 +554,23 @@ def _find_node_exe(home: Path) -> str:
     direct = shutil.which("node")
     if direct:
         return direct
-    for cand in (
-        home / ".dsh" / "dsh-runtimes" / "dsh-primary-runtime" / "dependencies" / "node" / "bin" / (
-            "node.exe" if os.name == "nt" else "node"
-        ),
+    exe_name = "node.exe" if os.name == "nt" else "node"
+    cands: list[Path] = [
+        home / ".dsh" / "dsh-runtimes" / "dsh-primary-runtime" / "dependencies" / "node" / "bin" / exe_name,
         Path(r"C:\Program Files\nodejs\node.exe"),
         Path(r"C:\Program Files (x86)\nodejs\node.exe"),
-    ):
+    ]
+    runtimes_dir = home / ".dsh" / "dsh-runtimes"
+    if runtimes_dir.is_dir():
+        with contextlib.suppress(OSError):
+            for rt in sorted(runtimes_dir.iterdir()):
+                for sub in (
+                    rt / "dependencies" / "node" / "bin" / exe_name,
+                    rt / "dependencies" / "node" / exe_name,
+                    rt / "node" / exe_name,
+                ):
+                    cands.append(sub)
+    for cand in cands:
         if cand.is_file():
             return str(cand)
     return ""
@@ -597,14 +607,33 @@ def _is_win_reparse_point(path: Path) -> bool:
 
 
 def _remove_existing_target(dst: Path) -> None:
-    if not dst.exists() and not dst.is_symlink():
+    """安全移除已存在的目标（含悬空/失效的 Windows Junction 与符号链接），绝不删除源目录内容。"""
+    is_reparse = _is_win_reparse_point(dst)
+    if not os.path.lexists(str(dst)) and not is_reparse and not dst.exists():
         return
     if dst.is_symlink():
         dst.unlink()
         return
-    if os.name == "nt" and _is_win_reparse_point(dst):
-        # 目录联接 (junction) 用 os.rmdir 安全移除，绝不删源目录内容，且不经 cmd.exe 避免空格/中文引号问题
-        os.rmdir(dst)
+    if os.name == "nt" and is_reparse:
+        # 悬空或有效的目录联接 (junction) 用 os.rmdir 安全卸载联接点本身，绝不跟随删除源目录
+        try:
+            os.rmdir(dst)
+            return
+        except OSError:
+            pass
+        try:
+            os.unlink(dst)
+            return
+        except OSError:
+            pass
+        d_esc = str(dst).replace("'", "''")
+        _run_cmd_sync(
+            [
+                "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                f"[System.IO.Directory]::Delete('{d_esc}', $false)",
+            ],
+            timeout=15,
+        )
         return
     if dst.is_dir():
         shutil.rmtree(dst)
@@ -613,13 +642,14 @@ def _remove_existing_target(dst: Path) -> None:
 
 
 def _link_or_copy_dir(src: Path, dst: Path) -> str:
-    """将插件目录安全链接或复制到目标位置；完整兼容空格、中文路径、非 NTFS 盘与已存在目录。"""
+    """将插件目录安全链接或复制到目标位置；完整兼容悬空联接、空格/中文路径与已存在目录。"""
     src_res = src.resolve()
     dst.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         _remove_existing_target(dst)
 
-    if os.name == "nt" and not dst.exists():
+    still_there = os.path.lexists(str(dst)) or _is_win_reparse_point(dst)
+    if os.name == "nt" and not still_there:
         # 用 PowerShell 单引号传参建 Junction，100% 免疫空格、中文和括号路径
         s_esc = str(src_res).replace("'", "''")
         d_esc = str(dst).replace("'", "''")
@@ -634,11 +664,15 @@ def _link_or_copy_dir(src: Path, dst: Path) -> str:
             return "junction"
         with contextlib.suppress(OSError):
             _remove_existing_target(dst)
-    elif os.name != "nt" and not dst.exists():
+    elif os.name != "nt" and not still_there:
         with contextlib.suppress(OSError):
             dst.symlink_to(src_res, target_is_directory=True)
             if (dst / "index.js").is_file():
                 return "symlink"
+
+    # 若仍存在失效重解析点再清一次，防止 copytree 触发 WinError 183
+    if _is_win_reparse_point(dst):
+        _remove_existing_target(dst)
 
     # 兜底实体复制（dirs_exist_ok=True 防止目录残留报 FileExistsError）
     shutil.copytree(src_res, dst, dirs_exist_ok=True)
@@ -894,9 +928,22 @@ def install_base_plugin(
                 }
             cfg_file = src / "config.json"
             cfg_data: dict[str, Any] = {}
+            # 覆盖升级时保留旧插件目录里用户已填过的令牌，不丢失鉴权配置
+            old_cfg_file = profile / "node_modules" / "dsh-novabot" / "config.json"
+            if old_cfg_file.is_file():
+                with contextlib.suppress(Exception):
+                    old_cfg = json.loads(old_cfg_file.read_text(encoding="utf-8-sig"))
+                    if isinstance(old_cfg, dict):
+                        for tk in ("platformToken", "token"):
+                            if str(old_cfg.get(tk) or "").strip():
+                                cfg_data[tk] = old_cfg[tk]
             if cfg_file.is_file():
                 with contextlib.suppress(Exception):
-                    cfg_data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+                    cur_cfg = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+                    if isinstance(cur_cfg, dict):
+                        for k2, v2 in cur_cfg.items():
+                            if k2 not in cfg_data or not str(cfg_data.get(k2) or "").strip():
+                                cfg_data[k2] = v2
             changed_cfg = False
             if not str(cfg_data.get("workspaceRoot") or "").strip():
                 cfg_data["workspaceRoot"] = (base / "workspaces").as_posix()
@@ -940,6 +987,11 @@ def install_base_plugin(
             launcher_src = src / "dsh-launcher"
             if profile is not None and launcher_src.is_dir():
                 try:
+                    # 写入真实 traeRoot 与 nodePath，避免复制模式或新设备找不到 Node 导致 DSH 崩溃
+                    (launcher_src / "config.json").write_text(
+                        json.dumps({"traeRoot": str(src), "nodePath": node_exe}, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
                     _register_dsh_bundle(profile, "novabot-trae-launcher", launcher_src)
                     dsh_linked = True
                 except Exception as e:  # noqa: BLE001
@@ -970,3 +1022,48 @@ def install_base_plugin(
         }
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"安装 {k} 插件失败：{e}"}
+
+
+def _dsh_has_bundle_entry(profile: Path | None, pkg_name: str) -> bool:
+    """检查 DSH 是否曾经安装过该插件（含悬空/失效联接或 package.json 中的历史注册）。"""
+    if profile is None:
+        return False
+    mod_dir = profile / "node_modules" / pkg_name
+    if os.path.lexists(str(mod_dir)) or _is_win_reparse_point(mod_dir):
+        return True
+    pkg_json = profile / "package.json"
+    if pkg_json.is_file():
+        with contextlib.suppress(Exception):
+            data = json.loads(pkg_json.read_text(encoding="utf-8-sig"))
+            deps = data.get("dependencies") or {}
+            bundles = ((data.get("dsh") or {}).get("profile") or {}).get("bundles") or []
+            return (pkg_name in deps) or (pkg_name in bundles)
+    return False
+
+
+def sync_installed_plugins(
+    *,
+    endpoint: str = "http://127.0.0.1:19100",
+    root: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """启动或升级时自动覆盖替换本机已安装的旧版/失效底座插件，不擅自安装用户从未装过的插件。"""
+    base = Path(root or ROOT).resolve()
+    user_home = Path(home or Path.home()).resolve()
+    profile = _find_dsh_profile(user_home)
+    updated: dict[str, Any] = {}
+
+    # 1. DSH 插件（曾安装过或存在悬空联接 → 自动覆盖更新到当前版本目录）
+    if _dsh_has_bundle_entry(profile, "dsh-novabot") and (base / "dsh-plugin" / "novabot").is_dir():
+        updated["dsh"] = install_base_plugin("dsh", endpoint=endpoint, root=base, home=user_home)
+
+    # 2. 反重力插件（~/.gemini/config/plugins/novabot 已存在 → 自动覆盖更新脚本、路径与规则）
+    agy_dst = user_home / ".gemini" / "config" / "plugins" / "novabot"
+    if (os.path.lexists(str(agy_dst)) or agy_dst.is_dir()) and (base / "antigravity-plugin" / "novabot").is_dir():
+        updated["antigravity"] = install_base_plugin("antigravity", endpoint=endpoint, root=base, home=user_home)
+
+    # 3. TRAE DSH 启动器（曾注册过 novabot-trae-launcher → 自动覆盖更新防 DSH 崩溃）
+    if _dsh_has_bundle_entry(profile, "novabot-trae-launcher") and (base / "trae-plugin").is_dir():
+        updated["trae"] = install_base_plugin("trae", endpoint=endpoint, root=base, home=user_home)
+
+    return {"ok": True, "updated": updated}

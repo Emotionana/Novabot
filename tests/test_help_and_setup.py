@@ -416,3 +416,49 @@ def test_custom_gateway_protocol_crud_and_card_path(tmp_path, monkeypatch):
         assert r_del.json()["ok"] is True
         assert not any(i["id"] == "my-ntqq" for i in r_del.json()["impls"])
     CUSTOM_PROFILES.clear()
+
+
+def test_dsh_install_replaces_dangling_junction_and_sync_upgrades_only_installed(tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    import app.env_check as ec
+    from app.env_check import install_base_plugin, sync_installed_plugins
+
+    fake_home = tmp_path / "home"
+    old_root = tmp_path / "Novabot-0.1.0"
+    new_root = tmp_path / "Novabot-0.2.0"
+
+    for r in (old_root, new_root):
+        (r / "dsh-plugin" / "novabot").mkdir(parents=True)
+        (r / "dsh-plugin" / "novabot" / "index.js").write_text(f"// {r.name}\n", encoding="utf-8")
+        (r / "dsh-plugin" / "novabot" / "config.json").write_text('{"workspaceRoot":""}', encoding="utf-8")
+        (r / "antigravity-plugin" / "novabot" / "rules").mkdir(parents=True)
+        (r / "antigravity-plugin" / "novabot" / "plugin.json").write_text('{"name":"novabot"}', encoding="utf-8")
+        (r / "antigravity-plugin" / "novabot" / "mcp_server.py").write_text(f"# {r.name}\n", encoding="utf-8")
+        (r / "antigravity-plugin" / "novabot" / "rules" / "AGENTS.md").write_text("<NOVABOT_ROOT>\n", encoding="utf-8")
+
+    dsh_profile = fake_home / ".dsh" / "profiles" / "desktop"
+    dsh_profile.mkdir(parents=True)
+    (dsh_profile / "package.json").write_text(
+        json.dumps({"name": "dsh-profile-desktop", "dependencies": {}, "dsh": {"profile": {"bundles": []}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(fake_home / "AppData" / "Roaming"))
+    monkeypatch.delenv("DSH_PROFILE_DIR", raising=False)
+    monkeypatch.delenv("DSH_HOME", raising=False)
+
+    # 先装旧版 DSH 插件，再删掉旧版目录制造「悬空 Junction」（复现 WinError 183）
+    assert install_base_plugin("dsh", root=old_root, home=fake_home)["ok"] is True
+    shutil.rmtree(old_root)
+    dangling = dsh_profile / "node_modules" / "dsh-novabot"
+    if os.name == "nt":
+        assert os.path.lexists(str(dangling)) or ec._is_win_reparse_point(dangling)
+
+    # 新版启动自动同步：必须自动清理悬空联接并覆盖更新为新版，且不会擅自安装从未装过的反重力插件
+    sync_res = sync_installed_plugins(endpoint="http://127.0.0.1:19100", root=new_root, home=fake_home)
+    assert "dsh" in sync_res["updated"]
+    assert sync_res["updated"]["dsh"]["ok"] is True
+    assert "antigravity" not in sync_res["updated"]
+    assert "Novabot-0.2.0" in (dangling / "index.js").read_text(encoding="utf-8")
