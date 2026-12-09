@@ -55,13 +55,13 @@ MODULE_GUIDES: list[dict] = [
         "title": "模型与联动",
         "page": "platform",
         "sub_tab": "",
-        "summary": "配置聊天模型底座（OpenAI 兼容 API / Ollama / Antigravity CLI / DSH Agent），支持三场景（主人私聊 / 熟人私聊 / 群聊）路由与多桥接故障转移。",
-        "how_to_enable": "选定一种底座填入地址或密钥，点「测试模型连通性」返回正常即可；多账号可各自绑定不同模型。",
+        "summary": "配置聊天模型底座（DSH 原生及 DSH 内全部自定义 API / 反重力 Antigravity CLI / TRAE 桥接 / OpenAI 兼容 API / Ollama），支持三场景路由与故障转移。",
+        "how_to_enable": "选定底座后可直接点「刷新模型 / 自动拉取模型」实时发现可用模型（支持读取 DSH 自定义 API、调用 agy models、拉取 OpenAI /models 或 Ollama /api/tags），再点连通性测试即可。",
         "tips": [
-            "OpenAI 兼容模式支持 DeepSeek、硅基流动、OpenRouter 与本地 Ollama。",
-            "Antigravity / DSH 底座支持自动解析情绪/好感标签并联动工具权限边界。",
+            "DSH 卡片切换到「DSH 全部已接模型」即可直接选用你在 DSH 里接入的任意第三方 API 模型。",
+            "反重力卡片会自动调用 agy models 同步你账号下最新可用模型；OpenAI 兼容与 Ollama 支持一键拉取模型下拉选择。",
         ],
-        "keywords": "模型 LLM API DeepSeek Ollama Antigravity DSH 联动 桥接",
+        "keywords": "模型 LLM API DeepSeek Ollama Antigravity DSH TRAE 联动 桥接 刷新模型 自动检测 agy",
     },
     {
         "id": "chat",
@@ -115,7 +115,7 @@ MODULE_GUIDES: list[dict] = [
         "how_to_enable": "在「语音引擎」添加引擎地址与参考音并开启 voice.enabled；修改引擎参数会热重载全部账号。",
         "tips": [
             "给不同参考音标上情绪标签（开心/委屈/生气/温柔等），模型返回的实时情绪会自动切换到对应语气参考音。",
-            "看图与视频理解支持单独指定视觉模型（含本地 Ollama 视觉模型）；视频抽帧与音频转写建议补装 ffmpeg。",
+            "看图与视频理解支持单独指定视觉模型（含本地 Ollama 视觉模型）；在帮助中心一键补装的便携版 ffmpeg（imageio-ffmpeg）会自动被视频抽帧与语音转写识别，无需手动配置 PATH。",
         ],
         "keywords": "语音 TTS GPT-SoVITS CosyVoice 参考音 视觉 看图 OCR 视频 ASR Whisper",
     },
@@ -142,6 +142,7 @@ MODULE_GUIDES: list[dict] = [
         "summary": "多账号 OneBot v11 连接管理、SnowLuma/NapCat 插件一键下载与自动拉起、安全文件传输沙箱、B 站自动互动、B 站直播伴侣与 B 站翻唱。",
         "how_to_enable": "添加机器人账号并打开「接入总开关」；B 站 / 直播 / 翻唱默认全部关闭，按需在扩展页启用。",
         "tips": [
+            "已安装或正在运行的 SnowLuma（含 Lite 版）与 NapCatQQ 会自动被检测发现，无论是否改过文件夹名或装在自定义目录。",
             "文件传输限定在 data/files/{inbox,outbox} 沙箱内，自动扫描密钥/敏感文件名并支持审批外发。",
             "下载网上视频资源建议在帮助窗口补装 yt-dlp；B 站直播推流需补装直播音频扩展。",
         ],
@@ -166,8 +167,12 @@ MODULE_GUIDES: list[dict] = [
 
 FAQS: list[dict] = [
     {
-        "q": "新电脑第一次双击启动失败、卡在安装依赖或提示找不到 Python 怎么办？",
-        "a": "新版「启动Novabot.bat」会自动尝试用 winget 安装 Python 3.12，并在 PyPI 超时时自动切换清华镜像。若无 winget，请先到 python.org 安装 Python 3.11+（勾选 Add python to PATH），或点上方「AI 一键自动安装」复制提示词让大模型帮你装。",
+        "q": "新电脑第一次双击启动失败、卡在安装依赖或提示找不到 Python / Python 3.14+ 不兼容怎么办？",
+        "a": "新版「启动Novabot.bat」会自动优先选 Python 3.11–3.13；缺失 Python 或在 3.14/3.15 装依赖失败时会自动尝试用 winget 安装最稳定的 Python 3.12 并重建 .venv，PyPI 超时自动切清华镜像。若运行在 3.14/3.15，桌面端也会自动用 Edge 独立应用窗口打开，且帮助中心「环境自检」提供一键安装 Python 3.12 按钮。",
+    },
+    {
+        "q": "怎么自动检测 DSH 里接的其他 API、反重力最新模型，或自己已有的 SnowLuma / NapCat？",
+        "a": "在「模型与联动」页：DSH 卡片可切「DSH 全部已接模型」并点「刷新模型」自动识别你在 DSH 配置的所有自定义 API；反重力卡片点「刷新模型」会实时调用 agy models；OpenAI 兼容 / Ollama 桥接可点「自动拉取模型」。QQ 协议端方面，Novabot 会自动扫描正在运行的进程、已配置工作目录和常见目录，完整识别 SnowLuma（含 Lite）与 NapCatQQ。",
     },
     {
         "q": "以后下载了新版本怎么平滑更新，不会覆盖或串掉旧数据？",

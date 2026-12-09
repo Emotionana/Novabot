@@ -20,9 +20,9 @@
 - 检查 Python 版本：
   - Windows：`py -3 --version` 或 `python --version`
   - Linux/macOS：`python3 --version`
-- 若缺失 Python 3.11+：
+- 若缺失 Python 3.11+（或仅有 Python 3.14/3.15 且安装依赖失败）：
   - Windows 优先执行：`winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements`
-  - 若无 `winget`，提示用户安装 Python 3.11+ 后继续。
+  - 若无 `winget`，提示用户安装 Python 3.12 后继续。
 
 ### Step 2：创建虚拟环境并运行环境自检补装
 ```bash

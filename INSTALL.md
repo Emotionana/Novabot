@@ -8,11 +8,11 @@
 
 ### Windows（推荐）
 直接双击根目录的 **`启动Novabot.bat`**（或 `start.bat`），脚本会自动完成以下全部工作：
-1. 检测本机 Python 3.11+；如未安装，自动尝试通过 Windows `winget` 安装 Python 3.12。
+1. 优先检测本机 **Python 3.11–3.13**；如未安装（或在 Python 3.14/3.15 上装依赖失败），自动尝试通过 Windows `winget` 安装最稳定的 **Python 3.12** 并重建环境。
 2. 自动创建项目独立虚拟环境 `.venv`。
 3. 自动安装全部核心依赖包与桌面窗口库（官方源超时自动切换清华国内镜像）。
 4. 自动在缺失时从 `config/default.toml` 初始化 `config/local.toml`。
-5. 启动 Novabot 后端并打开桌面窗口（若系统缺少 WebView2，会自动改用默认浏览器打开 `http://127.0.0.1:19100`）。
+5. 启动 Novabot 后端并打开桌面窗口（若系统缺少 WebView2 或运行在 Python 3.14+，会自动改用 Edge/Chrome 独立应用窗口打开，并自动设置任务栏图标与关闭同步退出）。
 
 ### 命令行 / Linux / macOS
 ```bash
@@ -47,18 +47,18 @@ python -m app.main
 
 ## 第三步：连接大模型底座（四选一）
 
-进入左侧 **「模型与联动」** 或编辑 `config/local.toml`：
-1. **OpenAI 兼容 API（最通用：DeepSeek / 硅基流动 / OpenRouter / 自建中转）**：填写 `base_url`、`api_key`、`model`，点击「测试模型连通性」。
-2. **本地 Ollama**：填 `http://127.0.0.1:11434/v1` 与本地模型名，零费用离线运行。
-3. **Antigravity CLI（`agy`）**：在「模型与联动」选择 `antigravity` 类型并选择模型档位。
-4. **DSH Agent 底座**：点击「自动检测 DSH」，或填入 DSH 地址与 Token。
+进入左侧 **「模型与联动」**（支持三路实时自动检测模型列表，无需手工记模型 ID）：
+1. **DSH Agent 底座（含 DSH 内全部自定义 API）**：点击「重新探测」与「刷新模型」，可切「DSH 原生 / DSH 全部已接模型 / 经 DSH 调用 TRAE」，自动发现你在 DSH 中接入的所有自定义 API 与模型。
+2. **反重力独立底座（Antigravity `agy`）**：自动调用 `agy models` 实时同步账号下最新可用模型（也可点「刷新模型」手动更新）。
+3. **OpenAI 兼容 API / 本地 Ollama**：填写 `base_url`（如 `https://api.deepseek.com/v1` 或 `http://127.0.0.1:11434/v1`）与 Key，点「自动拉取模型」直接下拉选择。
+4. **TRAE 桥接底座**：安装 `trae-plugin` 并运行 `start-trae.ps1` 后自动拉取 TRAE 模型列表。
 
 ---
 
 ## 第四步：添加 QQ 账号与接入协议端
 
 进入左侧 **「账号与扩展」**：
-1. 在「协议插件下载」中一键下载 SnowLuma / NapCat（或使用自己已有的 OneBot v11 协议端）。
+1. 在「协议插件下载」中查看自动检测到的本机已有 SnowLuma（含 Lite 版）/ NapCatQQ，或一键下载最新版（也可使用自己已有的 OneBot v11 协议端）。
 2. 启动协议端并扫码登录机器人 QQ，记下 WebSocket 地址（例如 `ws://127.0.0.1:3001`）和 Token。
 3. 在「账号管理」新建账号，填入机器人 QQ、OneBot 地址和 Token，打开「接入总开关」。
 

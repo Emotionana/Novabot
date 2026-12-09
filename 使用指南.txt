@@ -22,11 +22,10 @@ Novabot 是一个运行在自己电脑上的独立 QQ 机器人应用（Python �
 ============================================================
 1. Windows 一键启动（推荐）：
    双击根目录「启动Novabot.bat」（或 start.bat）：
-   - 自动优先查找本机 Python 3.12 / 3.13 / 3.11（避开 pywebview 暂未适配的 Python 3.14/3.15）
-   - 若本机没有 Python，会自动尝试调用 winget 安装 Python 3.12
+   - 自动优先查找本机 Python 3.12 / 3.13 / 3.11（若缺失或在 Python 3.14/3.15 装依赖失败，自动尝试调用 winget 安装最稳定的 Python 3.12 并重建 .venv）
    - 首次启动自动创建当前目录独立的 .venv 虚拟环境并安装全部依赖（PyPI 超时自动切国内清华镜像），以后直接复用
    - 若缺失 config\local.toml，自动从 config\default.toml 初始化
-   - 启动后端并等待 /healthz 就绪后打开 WebView2 桌面窗口；若设备缺少 WebView2 或运行在 Python 3.14+，会自动以 Edge / Chrome 独立应用窗口（--app）打开，并在关闭窗口时自动停止后端，不留孤儿进程
+   - 启动后端并等待 /healthz 就绪后打开 WebView2 桌面窗口（自动设置独立 AppUserModelID 与任务栏图标）；若设备缺少 WebView2 或运行在 Python 3.14+，会自动以 Edge / Chrome 独立应用窗口（--app）打开并同步设置任务栏图标，关闭窗口时自动停止后端，不留孤儿进程
 2. 多目录实例隔离（绝不串库）：
    - /healthz 返回当前实例目录 root；启动前会核对端口归属
    - 同一台电脑同时运行正式版与新版/测试版时，若 19100 已被其他目录占用，新实例会自动顺延到空闲端口（如 19101），窗口标题显示 Novabot (19101)，彼此完全互不干扰
@@ -68,17 +67,18 @@ Novabot 是一个运行在自己电脑上的独立 QQ 机器人应用（Python �
 ============================================================
 四、模型底座与三套内置插件（DSH / 反重力 / TRAE / API）
 ============================================================
-Novabot 支持多种模型底座，并允许按「主人私聊 / 其他人私聊 / 群聊」三场景独立配置路由与故障转移：
+Novabot 支持多种模型底座与三路实时模型列表自动检测，并允许按「主人私聊 / 其他人私聊 / 群聊」三场景独立配置路由与故障转移：
 
 A. DSH 底座与内置插件（dsh-plugin/novabot/）
 - 默认多 Agent 桌面生态底座，支持每账号独立工作区（Novabot·<账号名>）与每私聊/群聊独立会话
+- 自动探测覆盖 DeepSeek Harness 主进程及内部监听子进程；在「模型与联动」页切「DSH 全部已接模型」并点「刷新模型」，可自动列出 DSH 原生及你在 DSH 里接入的全部自定义 API 模型（绝不读取或暴露 API Key）
 - 安装方式：在首次设置向导 / 帮助中心点「一键安装插件」，或运行：
   .venv\Scripts\python.exe scripts\setup_env.py --install-plugin dsh
   脚本会自动注册 dsh-novabot 到 ~/.dsh/profiles/desktop/package.json 与 node_modules，安装后重启一次 DSH 即可生效
 - DSH 离线或异常时可自动回退到配置的普通模型，避免消息全部失败
 
 B. 反重力独立底座与联动插件（antigravity-plugin/novabot/）
-- 支持「纯反重力独立主底座（免 DSH）」或「DSH 主底座 × 反重力衍生联动」两种模式
+- 支持「纯反重力独立主底座（免 DSH）」或「DSH 主底座 × 反重力衍生联动」两种模式；点「刷新模型」自动调用 agy models 实时同步你账号下最新可用模型
 - 插件内置 6 个零依赖 MCP 工具与工作区协作规则（rules/AGENTS.md）：
   novabot_recall（查记忆）/ novabot_remember（写记忆）/ novabot_persona（读人格）/
   novabot_people（查人物与好感）/ novabot_web_search（多引擎免 Key 搜索）/
@@ -111,7 +111,7 @@ E. 通用 MCP 接入（TRAE / CodeBuddy / Cursor 等）
 ============================================================
 五、多开（多个 QQ 号与 OneBot 接入）
 ============================================================
-接入页顶部支持直接下载 QQ 协议端（SnowLuma / NapCatQQ，支持版本/完整版或 Lite 选择与国内镜像测速；文件落在 data/plugins/downloads，不会自动运行）。也可以配置启动命令，让 Novabot 在启动时自动拉起未开启端口的协议端。
+接入页顶部支持自动检测本机已有或正在运行的 QQ 协议端（完整兼容 SnowLuma / SnowLuma Lite / NapCatQQ，支持自定义目录名与 package.json 版本识别），并支持直接下载最新版（国内镜像测速；文件落在 data/plugins/downloads，不会自动运行）。也可以配置启动命令，让 Novabot 在启动时自动拉起未开启端口的协议端。
 
 顶部栏为账号标签页：
 - 「全部」：查看所有账号汇总数据；设置页此时修改的是全局默认值
