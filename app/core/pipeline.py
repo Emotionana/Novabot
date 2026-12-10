@@ -1280,6 +1280,8 @@ class Pipeline:
         except Exception:
             return []
 
+        from ..memory.cortex import is_refusal_reply
+
         out: list[tuple[str, str]] = []
         for e in eps:
             if exclude_id is not None and e.id == exclude_id:
@@ -1287,6 +1289,8 @@ class Pipeline:
             if not e.text:
                 continue
             role = "assistant" if e.sender_qq == "self" else "user"
+            if role == "assistant" and is_refusal_reply(e.text):
+                continue
             name = e.sender_card or e.sender_nick or e.sender_qq
             mid = ""
             if role == "user" and getattr(e, "raw", ""):

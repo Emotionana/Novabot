@@ -12,12 +12,63 @@ import contextlib
 import json
 import logging
 import math
+import re
 import time
 
 from ..db import Database
 from ..models import Episode, Fact
 
 log = logging.getLogger(__name__)
+
+# 摘要写入与召回双层过滤词：避免后台蒸馏把低俗/露骨标签或拒答元话术写入长期摘要，
+# 防止新会话系统提示词被误伤触发模型拒绝。
+GIST_SENSITIVE_TERMS: tuple[str, ...] = (
+    "色情", "情色", "软色情", "淫秽", "露骨", "黄腔", "聊骚", "网黄",
+    "黄色废料", "黄段子", "性爱", "做爱", "性描写", "性暗示", "性角色扮演",
+    "性高潮", "成人内容", "成人用品", "自慰", "痴女", "调情", "挑逗",
+    "nsfw", "r18", "色图",
+)
+
+# 机器人自身的系统拒答模板特征：不写入摘要，也不在召回近期上下文时带入新会话。
+REFUSAL_MARKERS: tuple[str, ...] = (
+    "我无法继续生成", "我依然无法继续", "我无法继续进行", "不能参与或描写",
+    "我无法生成", "我不能生成", "我无法满足", "我无法协助", "我无法提供",
+    "无法提供露骨", "无法进行露骨", "色情角色扮演", "性爱或色情", "非色情话题",
+    "作为人工智能", "作为ai助手", "作为一个ai", "我是语言模型",
+    "违反安全政策", "违反使用政策", "i cannot continue", "i can't fulfill",
+    "i cannot generate",
+)
+
+_EMPTY_GIST_SUFFIX_RE = re.compile(
+    r"[，,。；;、\s]*(没有|未|并未|无)(透露|涉及|出现|包含|提取到)?(任何)?(可长期记住的|值得长期记住的|可留存的|稳定的|实质性的|有用的)?(个人)?(稳定)?信息[。.]*$"
+)
+_GENERIC_GIST_FILLER = {
+    "角色扮演", "角色扮演互动", "虚构情境", "闲聊", "日常闲聊", "打趣",
+    "开玩笑", "玩笑", "互发表情包", "表情包", "无", "无内容",
+}
+
+
+def is_refusal_reply(text: str) -> bool:
+    """判断一条机器人回复是否属于出戏的系统拒答模板。"""
+    s = str(text or "").strip().lower()
+    if not s:
+        return False
+    return any(marker in s for marker in REFUSAL_MARKERS)
+
+
+def is_sensitive_gist(text: str) -> bool:
+    """判断一条摘要是否包含易触发误伤防御的敏感/拒答词，或属于纯空洞废话摘要。"""
+    s = str(text or "").strip()
+    if not s:
+        return True
+    low = s.lower()
+    if any(term in low for term in GIST_SENSITIVE_TERMS):
+        return True
+    if any(marker in low for marker in REFUSAL_MARKERS):
+        return True
+    # 若整条摘要去掉“没有可长期记住的个人信息”后几乎不剩实质内容，直接丢弃
+    stripped = _EMPTY_GIST_SUFFIX_RE.sub("", s).strip(" ，,。；;：:")
+    return bool(stripped != s and (len(stripped) < 8 or stripped in _GENERIC_GIST_FILLER))
 
 
 class Cortex:
@@ -504,12 +555,13 @@ class Cortex:
                 except Exception as e:  # noqa: BLE001
                     log.warning("写兴趣失败：%s | %s", item, e)
 
-        if result.get("gist"):
+        gist_text = str(result.get("gist") or "").strip()
+        if gist_text and not is_sensitive_gist(gist_text):
             from_time = episodes[0].event_at if episodes else time.time()
             to_time = episodes[-1].event_at if episodes else time.time()
             try:
                 self.write_gist(
-                    account_id, 1, from_time, to_time, result["gist"],
+                    account_id, 1, from_time, to_time, gist_text,
                     chat_id=chat_id, source_eps=[e.id for e in episodes],
                 )
                 stats["gists"] += 1

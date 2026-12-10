@@ -248,8 +248,10 @@ class Recall:
                     seen.add(hit["ref_id"])
                     if len(gists) >= 4:
                         break
+            from .cortex import is_sensitive_gist
+
             texts = [str(g.get("text") or "").strip()[:50] for g in gists]
-            texts = [x for x in texts if x]
+            texts = [x for x in texts if x and not is_sensitive_gist(x)]
             if texts:
                 ctx.parts.append(("gist", "· 最近：" + "；".join(texts[:2])))
 
@@ -339,7 +341,13 @@ class Recall:
                 eps = []
         else:
             eps = self.hippo.by_person(qq, days=days, limit=limit + 1, account_id=account_id)
-        texts = [e.text[:40] for e in eps if e.text and e.id != exclude_id][:limit]
+        from .cortex import is_refusal_reply
+
+        texts = [
+            e.text[:40]
+            for e in eps
+            if e.text and e.id != exclude_id and not (e.sender_qq == "self" and is_refusal_reply(e.text))
+        ][:limit]
         if not texts:
             return ""
         return "· 最近：" + "；".join(texts)

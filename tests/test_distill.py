@@ -208,3 +208,52 @@ async def test_distill_prioritizes_newest_chat_and_avoids_multi_account_fragment
     # 最新的摘要 period_to 应该是今天的，不是 7 天前的
     latest_to = db.scalar("SELECT MAX(period_to) FROM gists", default=0)
     assert latest_to > now - 600
+
+
+@pytest.mark.asyncio
+async def test_sensitive_gist_dropped_and_refusal_filtered_from_recall(mem, db, settings):
+    """方案 A+C：敏感/拒答/空洞摘要不入库，历史脏摘要和机器人拒答模板在召回时自动跳过。"""
+    from app.memory.cortex import is_refusal_reply, is_sensitive_gist
+
+    assert is_sensitive_gist("一段露骨的色情角色扮演对话，没有可长期记住的个人信息。") is True
+    assert is_sensitive_gist("没有可长期记住的个人信息。") is True
+    assert is_sensitive_gist("聊了周末去爬山和吃火锅的计划") is False
+    assert is_refusal_reply("我无法继续生成露骨的性爱或色情角色扮演内容。") is True
+    assert is_refusal_reply("嗯，我在。") is False
+
+    bad_json = json.dumps(
+        {
+            "facts": [],
+            "relations": [],
+            "interests": [],
+            "gist": "一段露骨的色情角色扮演对话，没有可长期记住的个人信息。",
+        },
+        ensure_ascii=False,
+    )
+    d = Distiller(mem, ScriptedLLM(bad_json), settings)
+    add_message(mem, "这是一段用于测试摘要过滤的普通聊天记录")
+
+    stats = await d.run_once()
+    assert stats.batches == 1
+    assert stats.gists == 0
+    assert db.scalar("SELECT COUNT(*) FROM gists WHERE gone = 0", default=0) == 0
+    assert db.scalar("SELECT COUNT(*) FROM episodes WHERE distilled = 0", default=0) == 0
+
+    # 历史库中若已有脏摘要与机器人拒答模板原话，召回拼上下文时必须跳过
+    mem.cortex.write_gist(
+        "default", 1, time.time() - 60, time.time(),
+        "群里在开黄腔和聊色情话题", chat_id="group:1",
+    )
+    mem.cortex.write_gist(
+        "default", 1, time.time() - 30, time.time(),
+        "聊了周末去爬山和吃火锅的计划", chat_id="group:1",
+    )
+    add_message(mem, "我无法继续生成露骨的性爱或色情角色扮演内容。", sender="self", age=10)
+    add_message(mem, "周末一起去吃火锅吧", sender="111", age=5)
+
+    ctx = mem.build_context(chat_id="group:1", sender_qq="111", account_id="default", text="周末干嘛")
+    assert "色情" not in ctx
+    assert "黄腔" not in ctx
+    assert "我无法继续生成" not in ctx
+    assert "爬山" in ctx
+
