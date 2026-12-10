@@ -4071,7 +4071,7 @@ function personaCounter(el) {
 function openPersonaModal(card) {
   const isNew = !card
   const c = card || {}
-  const id = h('input', { type: 'text', class: 'wide', value: c.id || '', placeholder: '唯一 id，如 ronova' })
+  const id = h('input', { type: 'text', class: 'wide', value: c.id || '', placeholder: '唯一 id，如 nova' })
   if (!isNew) { id.readOnly = true; id.title = 'id 创建后不可改' }
   const name = h('input', { type: 'text', class: 'wide', value: c.name || '', placeholder: '人格卡名字' })
   const ownerTitle = h('input', { type: 'text', class: 'wide', value: c.owner_title || '', placeholder: '对主人的称呼，例如：老师、老板' })
