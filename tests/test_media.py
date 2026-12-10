@@ -244,3 +244,77 @@ def test_dsh_vision_connection_failure_enters_backoff(db, settings, monkeypatch)
     assert dsh_calls["n"] == 1
     assert fallback_calls["n"] == 2
 
+
+def test_platform_llm_vision_used_directly_without_local_ollama(db, settings, monkeypatch):
+    """当前平台适配器提供 vision()（如 Antigravity）时，直接走平台识图，不触发 DSH 或本地 Ollama。"""
+    settings.set("media.vision_mode", "dsh")
+    settings.set("media.vision_base_url", "http://127.0.0.1:11434/v1")
+    settings.set("media.vision_model", "qwen2.5vl:3b-16k")
+
+    calls = {"platform": 0, "dsh": 0, "ocr": 0}
+
+    class FakePlatformLLM:
+        async def vision(self, data, mime, prompt, *, max_tokens=500):
+            calls["platform"] += 1
+            return "平台直接看懂了这张图"
+
+    svc = MediaService(db, settings, FakePlatformLLM())
+
+    async def fail_dsh(*a, **kw):
+        calls["dsh"] += 1
+        raise AssertionError("不应该调用 DSH 视觉")
+
+    async def fail_ocr(*a, **kw):
+        calls["ocr"] += 1
+        raise AssertionError("不应该拉起本地 Ollama OCR")
+
+    monkeypatch.setattr(svc, "_dsh_vision", fail_dsh)
+    monkeypatch.setattr(svc, "_ocr_text", fail_ocr)
+
+    img = b"\xff\xd8\xff" + b"0" * 20
+    out = asyncio.run(svc.vision_text(img, "image/jpeg", "描述"))
+    assert out == "平台直接看懂了这张图"
+    assert calls == {"platform": 1, "dsh": 0, "ocr": 0}
+    assert svc._vision_config("dsh") is None
+
+
+def test_asr_mode_platform_custom_local_and_off(db, settings, monkeypatch):
+    """语音识别支持 platform（平台直连）/ custom（外部接口）/ local（本机脚本）/ off 四档切换。"""
+    calls = {"platform": 0, "http": 0, "local": 0}
+
+    class FakeAudioLLM:
+        async def transcribe(self, data, mime, *, language="zh"):
+            calls["platform"] += 1
+            return f"平台听到了({language})"
+
+    svc = MediaService(db, settings, FakeAudioLLM())
+
+    async def fake_http(data, mime):
+        calls["http"] += 1
+        return "外部接口听到了"
+
+    async def fake_local(data, mime):
+        calls["local"] += 1
+        return "本机脚本听到了"
+
+    monkeypatch.setattr(svc, "_asr_http", fake_http)
+    monkeypatch.setattr(svc, "_asr_local", fake_local)
+
+    wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+
+    settings.set("media.asr_mode", "platform")
+    assert asyncio.run(svc._asr(wav, "audio/wav")) == "平台听到了(zh)"
+
+    settings.set("media.asr_mode", "custom")
+    assert asyncio.run(svc._asr(wav, "audio/wav")) == "外部接口听到了"
+
+    settings.set("media.asr_mode", "local")
+    assert asyncio.run(svc._asr(wav, "audio/wav")) == "本机脚本听到了"
+
+    settings.set("media.asr_mode", "off")
+    assert asyncio.run(svc._asr(wav, "audio/wav")) == ""
+
+    assert calls == {"platform": 1, "http": 1, "local": 1}
+
+
+

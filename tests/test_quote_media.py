@@ -13,7 +13,7 @@ def test_expand_quote_attaches_quoted_image():
         async def call(self, action, params, **kwargs):
             assert action == "get_msg"
             return {"data": {
-                "sender": {"nickname": "Yui", "user_id": 2153556270},
+                "sender": {"nickname": "Yui", "user_id": 20002},
                 "message": [{"type": "image", "data": {
                     "url": "https://example.test/quoted.png", "sub_type": 1,
                 }}],

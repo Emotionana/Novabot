@@ -246,7 +246,7 @@ function openSimulatorDrawer(presetQq = '', presetChat = '') {
     )
     const groupInput = h('input', {
       type: 'text',
-      value: presetChat.startsWith('group:') ? presetChat.slice(6) : '1048788790',
+      value: presetChat.startsWith('group:') ? presetChat.slice(6) : '123456789',
       placeholder: '群号（群聊时用）',
     })
     const msgInput = h('textarea', {

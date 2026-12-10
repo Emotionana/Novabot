@@ -156,11 +156,11 @@ async function buildMediaSettingsView(v, redraw) {
       h('div', { class: 'card-title', style: 'margin:0' }, '媒体理解总开关'),
       sectionSyncButton(['媒体'], '媒体理解')),
     settingSwitchRow('media.enabled', '启用媒体理解（图片 / 语音条 / 视频）', '关闭后所有非文本消息均不解析', v, { def: true, onAfter: redraw }),
-    settingSwitchRow('media.image_enabled', '识别图片与表情包', '优先由 DSH 直接看图，失败回退本地视觉模型', v, { def: true, onAfter: redraw }),
-    settingSwitchRow('media.voice_enabled', '转写 QQ 语音条', '先用 Whisper 转成文字再交给聊天模型', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.image_enabled', '识别图片与表情包', '直接走当前平台（Antigravity / DSH）看图，不拉起本地视觉模型', v, { def: true, onAfter: redraw }),
+    settingSwitchRow('media.voice_enabled', '转写 QQ 语音条', '支持当前平台直接识别，或切换外部 Whisper / 本机 faster-whisper', v, { def: true, onAfter: redraw }),
     settingSwitchRow('media.video_enabled', '识别短视频', 'ffmpeg 抽帧 + 视觉模型看图 + 音轨转写', v, { def: true, onAfter: redraw }),
     settingSwitchRow('media.analyze_ambient', '未唤醒也解析群内媒体', '关闭时仅在需要回复时才解析，省算力', v, { def: false, onAfter: redraw }),
-    settingSwitchRow('media.vision_auto', '自动探测本地视觉模型', '自动发现本机 Ollama / LM Studio 视觉模型', v, { def: true, onAfter: redraw })))
+    settingSwitchRow('media.vision_auto', '自动探测本地视觉模型', '默认关闭，避免打开页面时探测本机 Ollama / LM Studio', v, { def: false, onAfter: redraw })))
 
   let detectedModels = []
   const saveModel = async (kind, value) => {
@@ -179,7 +179,7 @@ async function buildMediaSettingsView(v, redraw) {
   const modelSelect = (kind, label, mode, base, model) => {
     const sel = h('select', { class: 's-select' })
     const fill = (models) => {
-      const options = [{ mode: 'dsh', label: '当前 DSH 聊天模型（直接看图）' }, { mode: 'chat', label: '跟随聊天模型' }]
+      const options = [{ mode: 'dsh', label: '当前平台直接看图（Antigravity / DSH）' }, { mode: 'chat', label: '跟随聊天模型' }]
       for (const m of (models || [])) options.push({ mode: 'custom', base_url: m.base_url, model: m.model, label: m.label })
       options.push({ mode: 'off', label: kind === 'image' ? '不分析图片' : '不分析视频画面' })
       const curMode = String(mode || 'dsh')
@@ -198,19 +198,19 @@ async function buildMediaSettingsView(v, redraw) {
     fill(detectedModels)
     selectFillers.push(fill)
     sel.addEventListener('change', () => saveModel(kind, sel.value))
-    return settingRow({ key: `media.${kind}_vision_mode`, label, desc: '选 DSH 直接走当前聊天模型，失败才走下方回退接口', control: sel, onAfterReset: redraw })
+    return settingRow({ key: `media.${kind}_vision_mode`, label, desc: '默认直接走当前平台识图，不自动拉起本地模型', control: sel, onAfterReset: redraw })
   }
 
-  const modelBadge = h('span', { class: 'badge' }, v['media.vision_auto'] !== false ? '检索本地模型中…' : 'DSH 可用')
+  const modelBadge = h('span', { class: 'badge' }, v['media.vision_auto'] === true ? '检索本地模型中…' : '平台识图')
   const refreshModelsAsync = async (force = false) => {
     try {
       const r = await api('/api/system/media/models', force ? { noCache: true } : {})
       detectedModels = (r && r.models) || []
       for (const f of selectFillers) f(detectedModels)
-      modelBadge.textContent = detectedModels.length ? `发现 ${detectedModels.length} 个本地模型` : 'DSH 可用'
+      modelBadge.textContent = detectedModels.length ? `发现 ${detectedModels.length} 个本地模型` : '平台识图'
       return r
     } catch (e) {
-      modelBadge.textContent = 'DSH 可用'
+      modelBadge.textContent = '平台识图'
       return { ok: false, error: e.message }
     }
   }
@@ -236,18 +236,24 @@ async function buildMediaSettingsView(v, redraw) {
     settingTextRow('media.vision_model', '视觉回退模型名', '如 qwen2.5vl:3b-16k', v, { placeholder: 'qwen2.5vl:3b-16k', onAfter: redraw }),
     settingTextRow('media.vision_api_key', '视觉回退 API Key', '本地 Ollama 留空', v, { secret: true, onAfter: redraw })))
 
-  // 后台异步探测本地视觉模型，不再阻塞页面 3 秒首屏渲染
-  if (v['media.vision_auto'] !== false) {
+  // 仅在显式开启自动探测时才后台探测本地视觉模型
+  if (v['media.vision_auto'] === true) {
     refreshModelsAsync(false)
   }
 
   frag.append(h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '语音条转文字（Whisper ASR）与视频抽帧'),
-    settingTextRow('media.asr_base_url', 'Whisper 兼容接口地址', '留空则回落使用下方本机 faster-whisper', v, { placeholder: 'http://127.0.0.1:8000/v1', onAfter: redraw }),
+    h('div', { class: 'card-title' }, '语音条转文字（平台 / Whisper ASR）与视频抽帧'),
+    settingSelectRow('media.asr_mode', '语音识别方式', '能直接听语音的平台（如 Antigravity）选“当前平台直接识别”，也可改接独立语音模型', [
+      ['platform', '当前平台直接识别（Antigravity 等）'],
+      ['custom', '外部 Whisper 兼容接口'],
+      ['local', '本机 faster-whisper 脚本'],
+      ['off', '不识别语音'],
+    ], v, { def: 'platform', onAfter: redraw }),
+    settingTextRow('media.asr_base_url', 'Whisper 兼容接口地址', '方式选“外部 Whisper 接口”或平台不支持语音时使用', v, { placeholder: 'http://127.0.0.1:8000/v1', onAfter: redraw }),
     settingTextRow('media.asr_model', '语音识别模型名', '', v, { placeholder: 'whisper-1', onAfter: redraw }),
     settingTextRow('media.asr_language', '识别语言', '中文填 zh', v, { placeholder: 'zh', onAfter: redraw }),
     settingTextRow('media.asr_api_key', '语音识别密钥', '无鉴权留空', v, { secret: true, onAfter: redraw }),
-    settingTextRow('media.asr_local_python', '本机 faster-whisper Python', '可选：离线语音识别解释器路径', v, { placeholder: 'D:\\...\\python.exe', onAfter: redraw }),
+    settingTextRow('media.asr_local_python', '本机 faster-whisper Python', '方式选“本机 faster-whisper”时使用', v, { placeholder: 'D:\\...\\python.exe', onAfter: redraw }),
     settingTextRow('media.asr_local_script', '本机语音识别脚本', '接收音频路径输出文本的脚本', v, { placeholder: 'D:\\...\\asr_whisper.py', onAfter: redraw }),
     settingTextRow('media.ffmpeg_path', 'ffmpeg 路径', '视频抽帧与提取音轨必需', v, { placeholder: 'ffmpeg', onAfter: redraw }),
     settingNumberRow('media.video_frames', '视频抽帧张数', '1～6 张', v, { min: 1, max: 6, def: 3, unit: '张', onAfter: redraw }),

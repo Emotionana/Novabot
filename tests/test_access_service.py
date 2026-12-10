@@ -138,15 +138,15 @@ def test_private_leave_by_group_id_requires_confirmation(db, settings):
     manager = FakeManager(db, settings)
     rt = FakeRT(db, settings, FakeLLM())
     manager.accounts["a1"] = rt
-    Settings(db, account_id="a1").set("security.group_whitelist", ["1121989750"])
+    Settings(db, account_id="a1").set("security.group_whitelist", ["100000002"])
     svc = AccessService(manager)
 
     async def run():
-        assert await svc.handle_message("a1", rt, _msg("退出群 1121989750")) is True
+        assert await svc.handle_message("a1", rt, _msg("退出群 100000002")) is True
         assert manager.sent and manager.sent[0][0] == "private:10001"
         assert await svc.handle_message("a1", rt, _msg("好")) is True
-        assert ("set_group_leave", {"group_id": 1121989750}) in rt.client.calls
-        assert "1121989750" not in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
+        assert ("set_group_leave", {"group_id": 100000002}) in rt.client.calls
+        assert "100000002" not in (Settings(db, account_id="a1").get("security.group_whitelist") or [])
 
     asyncio.run(run())
 
@@ -159,7 +159,7 @@ def test_private_leave_denied_for_non_owner(db, settings):
     svc = AccessService(manager)
 
     async def run():
-        assert await svc.handle_message("a1", rt, _msg("退出群 1121989750", sender="20002")) is False
+        assert await svc.handle_message("a1", rt, _msg("退出群 100000002", sender="20002")) is False
         assert not manager.sent
 
     asyncio.run(run())

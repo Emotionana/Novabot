@@ -28,18 +28,18 @@ def test_markdown_mention_uses_markdown_body_not_text_fallback():
     from app.gateway.bridge import parse_event
 
     ev = {
-        "post_type": "message", "message_type": "group", "self_id": 3913455776,
-        "user_id": 4013778364, "group_id": 573560374, "time": 1794943842,
-        "sender": {"user_id": 4013778364, "nickname": "刻晴", "role": "member"},
+        "post_type": "message", "message_type": "group", "self_id": 20001,
+        "user_id": 20004, "group_id": 100000001, "time": 1794943842,
+        "sender": {"user_id": 20004, "nickname": "刻晴", "role": "member"},
         "message": [
-            {"type": "at", "data": {"qq": "3913455776"}},
-            {"type": "markdown", "data": {"content": "[@鸢一折纸](mqqapi://markdown/mention?at_type=1&at_tinyid=3913455776) 雷光轻晃招手。\n>[点此管理通知](mqqapi://aio/inlinecmd?command=x&true=)"}},
-            {"type": "text", "data": {"text": "@结衣 [@鸢一折纸](mqqapi://markdown/mention?at_type=1&at_tinyid=3913455776) 雷光轻晃招手。"}},
+            {"type": "at", "data": {"qq": "20001"}},
+            {"type": "markdown", "data": {"content": "[@鸢一折纸](mqqapi://markdown/mention?at_type=1&at_tinyid=20001) 雷光轻晃招手。\n>[点此管理通知](mqqapi://aio/inlinecmd?command=x&true=)"}},
+            {"type": "text", "data": {"text": "@结衣 [@鸢一折纸](mqqapi://markdown/mention?at_type=1&at_tinyid=20001) 雷光轻晃招手。"}},
         ],
     }
     msg = parse_event(ev)
     assert msg.text == "@鸢一折纸 雷光轻晃招手。"
-    assert msg.at_list == ["3913455776"]
+    assert msg.at_list == ["20001"]
 
 
 def test_mention_does_not_fall_back_to_bot_name(db, settings):
@@ -51,17 +51,17 @@ def test_mention_does_not_fall_back_to_bot_name(db, settings):
     now = time.time()
     db.execute(
         "INSERT INTO people (qq, account_id, name, first_seen, last_seen) VALUES (?,?,?,?,?)",
-        ["2856394245", "acc-other", "缘", now, now],
+        ["20003", "acc-other", "缘", now, now],
     )
     manager = GatewayManager(settings)
-    settings.set("gateway.bot_qq", "3913455776")
+    settings.set("gateway.bot_qq", "20001")
     db.execute(
         "INSERT INTO accounts (id, name, bot_qq, created_at, updated_at) VALUES (?,?,?,?,?)",
-        ["acc-d2f6a7b3", "鸢一折纸", "3913455776", now, now],
+        ["acc-bot1", "鸢一折纸", "20001", now, now],
     )
     msg = InboundMessage(
-        account_id="acc-d2f6a7b3", chat_id="group:1", chat_type=ChatType.GROUP,
-        sender_qq="41090573", text="要不你来", at_list=["2856394245"],
+        account_id="acc-bot1", chat_id="group:1", chat_type=ChatType.GROUP,
+        sender_qq="10001", text="要不你来", at_list=["20003"],
     )
     manager._decorate_mentions(msg)
     assert msg.text == "@缘 要不你来"

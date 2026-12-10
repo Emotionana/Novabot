@@ -39,7 +39,7 @@ def _msg(*, sender="787201620", nick="C.C.开门我是L.L.", text="😱😱😱"
 
 def test_group_prompt_carries_real_sender_qq(db, settings):
     settings.set("security.owner_qq", "10001")
-    settings.set("gateway.bot_qq", "2153556270")
+    settings.set("gateway.bot_qq", "20002")
     pipe = Pipeline(settings=settings, memory=None, llm=FakeLLM(), owner_qq="10001")
 
     system, messages = asyncio.run(pipe._build_prompt(_msg(), is_owner=False))
@@ -51,13 +51,13 @@ def test_group_prompt_carries_real_sender_qq(db, settings):
 
 def test_private_prompt_carries_real_sender_qq(db, settings):
     settings.set("security.owner_qq", "10001")
-    settings.set("gateway.bot_qq", "2153556270")
+    settings.set("gateway.bot_qq", "20002")
     pipe = Pipeline(settings=settings, memory=None, llm=FakeLLM(), owner_qq="10001")
 
     _system, messages = asyncio.run(
-        pipe._build_prompt(_msg(sender="41090573", nick="Island", text="在吗", private=True), is_owner=True)
+        pipe._build_prompt(_msg(sender="10001", nick="Owner", text="在吗", private=True), is_owner=True)
     )
-    assert messages[-1]["content"] == "Island（QQ:41090573）：在吗"
+    assert messages[-1]["content"] == "Owner（QQ:10001）：在吗"
 
 
 def test_reasoning_tail_after_sticker_is_removed():

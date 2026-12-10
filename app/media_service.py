@@ -97,6 +97,7 @@ class MediaService:
         self.settings.get("media.video_vision_base_url")
         self.settings.get("media.video_vision_model")
         self.settings.get("media.video_vision_api_key")
+        self.settings.get("media.asr_mode")
         self.settings.get("media.asr_base_url")
         self.settings.get("media.asr_api_key")
         self.settings.get("media.asr_model")
@@ -445,9 +446,14 @@ class MediaService:
             return value
         return self._get(f"media.vision_{name}", default)
 
+    @staticmethod
+    def _is_local_ollama(base_url: str) -> bool:
+        low = str(base_url or "").strip().lower()
+        return low.startswith(("http://127.0.0.1:11434", "http://localhost:11434", "http://[::1]:11434"))
+
     async def vision_text(
         self, data: bytes, mime: str, prompt: str, *,
-        max_tokens: int = 500, kind: str = "image", ocr: bool = True,
+        max_tokens: int = 500, kind: str = "image", ocr: bool = False,
     ) -> str:
         """给视觉模型一段自定义 prompt，返回文本。"""
         mode = self._vision_mode(kind)
@@ -455,6 +461,16 @@ class MediaService:
             return "视觉读取已关闭"
         data, mime = await self._prepare_vision_data(data, mime)
         mime = mime or _guess_mime(data)
+        if mode in ("dsh", "chat"):
+            platform_vision = getattr(self.llm, "vision", None)
+            if callable(platform_vision):
+                try:
+                    text = await platform_vision(data, mime, prompt, max_tokens=max_tokens)
+                    if text:
+                        return str(text).strip()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("平台识图失败：%s", e)
+                    return "平台识图失败"
         if mode == "dsh":
             dsh_ep = self._dsh_vision_endpoint()
             if dsh_ep and time.monotonic() < self._dsh_fail_until.get(dsh_ep, 0.0):
@@ -465,7 +481,7 @@ class MediaService:
                     if dsh_ep:
                         self._dsh_fail_until.pop(dsh_ep, None)
                     if text:
-                        return await self._with_ocr(data, mime, text) if ocr else text
+                        return str(text).strip()
                 except Exception as e:  # noqa: BLE001
                     if dsh_ep and (
                         isinstance(e, (httpx.ConnectError, OSError))
@@ -498,6 +514,7 @@ class MediaService:
                     headers["Authorization"] = f"Bearer {key}"
                 r = await c.post(base.rstrip("/") + "/chat/completions", json=payload, headers=headers)
                 if r.status_code != 200:
+                    log.warning("视觉接口 HTTP %s（%s / %s）：%s", r.status_code, base, model, (r.text or "")[:300])
                     return f"视觉接口 HTTP {r.status_code}"
                 msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
                 text = msg.get("content") or ""
@@ -510,11 +527,9 @@ class MediaService:
             return "视觉识别失败"
 
     async def _with_ocr(self, data: bytes, mime: str, text: str) -> str:
-        ocr = await self._ocr_text(data, mime)
-        text = str(text or "").strip()
-        if ocr and ocr.strip(" 。.!") not in ("没有文字", "无文字", "无") and ocr not in text:
-            return (text + "\n【图中文字】\n" + ocr).strip()
-        return text
+        # 不再额外拉起本地 Ollama 视觉模型做二次 OCR，直接返回平台/视觉模型识别文本。
+        _ = (data, mime)
+        return str(text or "").strip()
 
     async def _ocr_text(self, data: bytes, mime: str) -> str:
         """本地 Qwen OCR：只提取文字，调用后立即卸载模型。"""
@@ -596,16 +611,16 @@ class MediaService:
     def _vision_config(self, mode: str, kind: str = "image"):
         if mode in ("custom", "chat", "dsh"):
             custom = str(self._kind_value(kind, "base_url", "") or "").strip()
-            if custom:
+            if custom and (mode == "custom" or not self._is_local_ollama(custom)):
                 model = str(self._kind_value(kind, "model", "") or "").strip()
                 if not model:
                     return None
                 return custom, str(self._kind_value(kind, "api_key", "") or ""), model
         if mode in ("custom", "chat", "dsh"):
-            # 没有单独的视觉接口时，回退到全局视觉模型（例如本地 Qwen）。
+            # 没有单独的视觉接口时，回退到全局视觉模型；平台模式不自动回退本地 Ollama。
             base = str(self._get("media.vision_base_url", "") or "").strip()
             model = str(self._get("media.vision_model", "") or "").strip()
-            if base and model:
+            if base and model and (mode == "custom" or not self._is_local_ollama(base)):
                 return base, str(self._get("media.vision_api_key", "") or ""), model
         if mode == "chat":
             # OpenAI 兼容的聊天适配器可以直接复用 base_url/model
@@ -616,30 +631,85 @@ class MediaService:
         return None
 
     # ---------- 语音 ----------
-    async def _asr(self, data: bytes, mime: str) -> str:
+    async def _prepare_asr_audio(self, data: bytes, mime: str) -> tuple[bytes, str]:
+        """尽量把 QQ 语音条（amr/silk/ogg 等）统一转为 16k 单声道 wav，方便平台直接听取。"""
+        low = (mime or "").split(";")[0].lower()
+        if low in ("audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3") or (
+            data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+        ):
+            return data, ("audio/wav" if data[:4] == b"RIFF" else (low or "audio/mpeg"))
+        ffmpeg = self._ffmpeg_bin()
+        tmp = Path(tempfile.mkdtemp(prefix="pb-asr-norm-"))
+        try:
+            src = tmp / ("voice" + (mimetypes.guess_extension(low or "audio/ogg") or ".ogg"))
+            src.write_bytes(data)
+            wav = tmp / "voice.wav"
+            conv = await asyncio.create_subprocess_exec(
+                ffmpeg, "-y", "-loglevel", "error", "-i", str(src),
+                "-vn", "-ac", "1", "-ar", "16000", str(wav),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW,
+            )
+            if await asyncio.wait_for(conv.wait(), timeout=60) == 0 and wav.is_file():
+                return wav.read_bytes(), "audio/wav"
+        except Exception as e:  # noqa: BLE001
+            log.debug("音频转 wav 失败，回退原始音频：%s", e)
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp, ignore_errors=True)
+        return data, low or _guess_mime(data, "audio/ogg")
+
+    async def _asr_http(self, data: bytes, mime: str) -> str:
         base = str(self._get("media.asr_base_url", "") or "").strip()
-        if base:
-            model = str(self._get("media.asr_model", "whisper-1") or "whisper-1")
-            language = str(self._get("media.asr_language", "zh") or "zh")
-            headers = {}
-            key = str(self._get("media.asr_api_key", "") or "")
-            if key:
-                headers["Authorization"] = f"Bearer {key}"
-            ext = mimetypes.guess_extension(mime or "audio/ogg") or ".ogg"
-            try:
-                async with httpx.AsyncClient(timeout=120) as c:
-                    r = await c.post(
-                        base.rstrip("/") + "/audio/transcriptions",
-                        headers=headers,
-                        data={"model": model, "language": language},
-                        files={"file": (f"voice{ext}", data, mime or "audio/ogg")},
-                    )
-                    if r.status_code == 200:
-                        return str(r.json().get("text") or "").strip()[:1000]
-                    log.warning("语音识别 HTTP %s", r.status_code)
-            except Exception as e:  # noqa: BLE001
-                log.warning("语音识别接口失败：%s", e)
-        return await self._asr_local(data, mime)
+        if not base:
+            return ""
+        model = str(self._get("media.asr_model", "whisper-1") or "whisper-1")
+        language = str(self._get("media.asr_language", "zh") or "zh")
+        headers = {}
+        key = str(self._get("media.asr_api_key", "") or "")
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        ext = mimetypes.guess_extension(mime or "audio/ogg") or ".ogg"
+        try:
+            async with httpx.AsyncClient(timeout=120) as c:
+                r = await c.post(
+                    base.rstrip("/") + "/audio/transcriptions",
+                    headers=headers,
+                    data={"model": model, "language": language},
+                    files={"file": (f"voice{ext}", data, mime or "audio/ogg")},
+                )
+                if r.status_code == 200:
+                    return str(r.json().get("text") or "").strip()[:1000]
+                log.warning("语音识别 HTTP %s：%s", r.status_code, (r.text or "")[:200])
+        except Exception as e:  # noqa: BLE001
+            log.warning("语音识别接口失败：%s", e)
+        return ""
+
+    async def _asr(self, data: bytes, mime: str) -> str:
+        mode = str(self._get("media.asr_mode", "platform") or "platform").strip().lower()
+        if mode == "off":
+            return ""
+        language = str(self._get("media.asr_language", "zh") or "zh")
+        if mode == "platform":
+            platform_asr = getattr(self.llm, "transcribe", None)
+            if callable(platform_asr):
+                try:
+                    audio_data, audio_mime = await self._prepare_asr_audio(data, mime)
+                    return str(await platform_asr(audio_data, audio_mime, language=language) or "").strip()[:1000]
+                except Exception as e:  # noqa: BLE001
+                    log.warning("平台语音识别失败：%s", e)
+                    return ""
+            # 当前平台不直接支持听语音时，按外部接口 -> 本机脚本的顺序兜底
+            text = await self._asr_http(data, mime)
+            if text:
+                return text
+            return await self._asr_local(data, mime)
+        if mode == "custom":
+            return await self._asr_http(data, mime)
+        if mode == "local":
+            return await self._asr_local(data, mime)
+        return ""
 
     async def _asr_local(self, data: bytes, mime: str) -> str:
         """本地 faster-whisper：先转 16k wav，再调用用户配置的 Python 脚本。"""

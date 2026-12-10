@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,12 @@ log = logging.getLogger(__name__)
 STREAM_IDLE_TTL_SEC = 600.0
 STREAM_MAX_WORKERS = 8
 STREAM_READ_LIMIT = 4 * 1024 * 1024
+VISION_MAX_TURNS = 12
+VISION_IDLE_TTL_SEC = 300.0
+VISION_DEFAULT_MODEL = "gemini-4-hydrogen-low"
+
+_VISION_LOCKS: dict[int, asyncio.Lock] = {}
+_VISION_WORKERS: dict[int, tuple[_StreamWorker, int]] = {}
 
 
 @dataclass
@@ -1123,6 +1130,270 @@ class AntigravityAdapter(BaseAdapter):
                             self._compact(str(saved["id"]), session_key=key, model=compact_model)
                         )
             return reply
+
+    def _vision_model(self) -> str:
+        """选择平台识图模型：优先轻量快速的多模态档位，避免高思考开销拖慢识图。"""
+        base_family = _clean(self._get("llm.antigravity_model", ""))
+        for fam in sorted(FAMILIES, key=len, reverse=True):
+            if base_family == fam or base_family.startswith(fam + "-"):
+                if fam.startswith(("gemini-", "claude-")):
+                    # gemini-4-hydrogen 最快最稳；其余模型族用 low 档
+                    eff = "low" if "low" in FAMILIES.get(fam, ()) else FAMILIES[fam][0]
+                    return f"{fam}-{eff}"
+                break
+        return VISION_DEFAULT_MODEL
+
+    async def vision(
+        self,
+        data: bytes,
+        mime: str,
+        prompt: str,
+        *,
+        max_tokens: int = 500,
+    ) -> str:
+        """通过 Antigravity CLI（平台识图）直接看图，不调用任何本地视觉模型。"""
+        _ = max_tokens
+        command = self._resolve_command()
+        if not Path(command).is_file():
+            raise RuntimeError(f"找不到 agy：{command}")
+        ext = {
+            "image/jpeg": ".jpg",
+            "image/png": ".png",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+        }.get((mime or "").split(";")[0].lower(), ".jpg")
+        tmp_dir = (Path("data") / "media" / "vision_tmp").resolve()
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        img_path = tmp_dir / f"v_{uuid.uuid4().hex[:12]}{ext}"
+        img_path.write_bytes(data)
+
+        model = self._vision_model()
+        app_data_dir = "novabot-agy"
+        proxy = _clean(self._get("llm.antigravity_proxy"))
+        timeout = min(90.0, float(self._get("llm.antigravity_timeout_sec", 90) or 90))
+        vision_prompt = (
+            f"请调用 read_file 读取图片 {img_path}，然后严格按以下要求回答：\n"
+            f"{prompt}\n"
+            "只输出最终识别结果纯文本，不要输出 Markdown，不要解释你调用了什么工具。"
+        )
+        loop_id = id(asyncio.get_running_loop())
+        lock = _VISION_LOCKS.setdefault(loop_id, asyncio.Lock())
+        try:
+            async with lock:
+                last_err = ""
+                for attempt in range(2):
+                    reply, err = await self._run_vision_turn(
+                        loop_id=loop_id,
+                        command=command,
+                        model=model,
+                        app_data_dir=app_data_dir,
+                        proxy=proxy,
+                        tmp_dir=tmp_dir,
+                        prompt=vision_prompt,
+                        timeout=timeout,
+                        force_new=(attempt > 0),
+                    )
+                    if reply:
+                        return reply
+                    last_err = err or "Antigravity 识图返回为空"
+                raise RuntimeError(last_err)
+        finally:
+            with contextlib.suppress(Exception):
+                img_path.unlink(missing_ok=True)
+
+    async def transcribe(
+        self,
+        data: bytes,
+        mime: str,
+        *,
+        language: str = "zh",
+    ) -> str:
+        """通过 Antigravity CLI（平台语音识别）直接转写音频，不调用本地 Whisper。"""
+        command = self._resolve_command()
+        if not Path(command).is_file():
+            raise RuntimeError(f"找不到 agy：{command}")
+        ext = {
+            "audio/wav": ".wav",
+            "audio/x-wav": ".wav",
+            "audio/mpeg": ".mp3",
+            "audio/mp3": ".mp3",
+            "audio/ogg": ".ogg",
+            "audio/mp4": ".m4a",
+            "audio/aac": ".aac",
+            "audio/flac": ".flac",
+        }.get((mime or "").split(";")[0].lower(), ".wav")
+        tmp_dir = (Path("data") / "media" / "vision_tmp").resolve()
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        audio_path = tmp_dir / f"a_{uuid.uuid4().hex[:12]}{ext}"
+        audio_path.write_bytes(data)
+
+        model = self._vision_model()
+        app_data_dir = "novabot-agy"
+        proxy = _clean(self._get("llm.antigravity_proxy"))
+        timeout = min(90.0, float(self._get("llm.antigravity_timeout_sec", 90) or 90))
+        lang = _clean(language) or "zh"
+        asr_prompt = (
+            f"请调用 read_file 读取音频文件 {audio_path}，逐字准确转写音频里说的话"
+            f"（主要语言：{lang}，保留自然标点）。"
+            "只输出转写后的纯文本，不要输出 Markdown，不要解释工具调用；如果听不清或没有语音，只输出“无语音”。"
+        )
+        loop_id = id(asyncio.get_running_loop())
+        lock = _VISION_LOCKS.setdefault(loop_id, asyncio.Lock())
+        try:
+            async with lock:
+                last_err = ""
+                for attempt in range(2):
+                    reply, err = await self._run_vision_turn(
+                        loop_id=loop_id,
+                        command=command,
+                        model=model,
+                        app_data_dir=app_data_dir,
+                        proxy=proxy,
+                        tmp_dir=tmp_dir,
+                        prompt=asr_prompt,
+                        timeout=timeout,
+                        force_new=(attempt > 0),
+                    )
+                    if reply:
+                        cleaned = reply.strip()
+                        if cleaned.strip(" 。.!（）()") in ("无语音", "没有语音", "空"):
+                            return ""
+                        return cleaned[:1000]
+                    last_err = err or "Antigravity 语音识别返回为空"
+                raise RuntimeError(last_err)
+        finally:
+            with contextlib.suppress(Exception):
+                audio_path.unlink(missing_ok=True)
+
+    async def _run_vision_turn(
+        self,
+        *,
+        loop_id: int,
+        command: str,
+        model: str,
+        app_data_dir: str,
+        proxy: str,
+        tmp_dir: Path,
+        prompt: str,
+        timeout: float,
+        force_new: bool = False,
+    ) -> tuple[str, str]:
+        now = time.monotonic()
+        cached = _VISION_WORKERS.get(loop_id)
+        worker: _StreamWorker | None = None
+        turns = 0
+        if cached is not None:
+            w, turns = cached
+            if (
+                not force_new
+                and w.alive
+                and not w.dirty
+                and turns < VISION_MAX_TURNS
+                and (now - w.last_used) <= VISION_IDLE_TTL_SEC
+                and w.model == model
+                and w.app_data_dir == app_data_dir
+                and w.proxy == proxy
+                and w.cwd == str(tmp_dir)
+            ):
+                worker = w
+            else:
+                _VISION_WORKERS.pop(loop_id, None)
+                await w.close()
+
+        if worker is None:
+            args = [
+                command,
+                "--app_data_dir", app_data_dir,
+                "--model", model,
+                "--dangerously-skip-permissions",
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
+                "--disable-slash-commands",
+                "--print=",
+            ]
+            env, kwargs = self._subprocess_env_kwargs()
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                limit=STREAM_READ_LIMIT,
+                env=env,
+                cwd=str(tmp_dir),
+                **kwargs,
+            )
+            worker = _StreamWorker(
+                proc=proc,
+                model=model,
+                app_data_dir=app_data_dir,
+                proxy=proxy,
+                cwd=str(tmp_dir),
+            )
+            worker.stderr_task = asyncio.create_task(self._drain_stderr(worker))
+            turns = 0
+            _VISION_WORKERS[loop_id] = (worker, turns)
+
+        assert worker.proc.stdin is not None and worker.proc.stdout is not None
+        payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+        worker.dirty = True
+        try:
+            worker.proc.stdin.write(payload.encode("utf-8"))
+            await worker.proc.stdin.drain()
+        except Exception as e:  # noqa: BLE001
+            _VISION_WORKERS.pop(loop_id, None)
+            await worker.close()
+            return "", f"Antigravity 识图写入失败：{e}"
+
+        deadline = time.monotonic() + timeout
+        result_data: dict | None = None
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                raw_line = await asyncio.wait_for(worker.proc.stdout.readline(), timeout=remaining)
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if obj.get("event") == "result":
+                    result_data = obj.get("result") if isinstance(obj.get("result"), dict) else obj
+                    worker.dirty = False
+                    break
+        except asyncio.CancelledError:
+            _VISION_WORKERS.pop(loop_id, None)
+            asyncio.create_task(worker.close())
+            raise
+        except TimeoutError:
+            _VISION_WORKERS.pop(loop_id, None)
+            await worker.close()
+            return "", f"Antigravity 识图超时（{int(timeout)} 秒）"
+        except Exception as e:  # noqa: BLE001
+            _VISION_WORKERS.pop(loop_id, None)
+            await worker.close()
+            return "", f"Antigravity 识图读取异常：{e}"
+
+        if result_data is None:
+            err_msg = " | ".join(worker.stderr_tail)
+            _VISION_WORKERS.pop(loop_id, None)
+            await worker.close()
+            return "", (err_msg or "Antigravity 识图进程退出")[:300]
+
+        status = str(result_data.get("status") or "")
+        if status and status != "SUCCESS":
+            err_msg = str(result_data.get("error") or status)[:300]
+            _VISION_WORKERS.pop(loop_id, None)
+            await worker.close()
+            return "", err_msg
+
+        worker.last_used = time.monotonic()
+        _VISION_WORKERS[loop_id] = (worker, turns + 1)
+        return str(result_data.get("response") or "").strip(), ""
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         raise NotImplementedError

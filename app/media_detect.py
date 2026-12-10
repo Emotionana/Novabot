@@ -79,12 +79,23 @@ async def detect_local_vision() -> tuple[str, str] | None:
 
 
 async def apply_detected_vision(db) -> dict:
+    rows = db.query("SELECT id FROM accounts WHERE enabled = 1 ORDER BY sort_order, id") if db.table_exists("accounts") else []
+    need_detect = False
+    for row in rows:
+        st = Settings(db, account_id=str(row["id"]))
+        try:
+            if bool(st.get("media.vision_auto")):
+                need_detect = True
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if not need_detect:
+        return {"ok": False, "skipped": True, "error": "已关闭本地视觉自动检测"}
     found = await detect_local_vision()
     if not found:
         return {"ok": False, "error": "没有探测到本地视觉模型"}
     base, model = found
     updated = []
-    rows = db.query("SELECT id FROM accounts WHERE enabled = 1 ORDER BY sort_order, id") if db.table_exists("accounts") else []
     for row in rows:
         acc = str(row["id"])
         st = Settings(db, account_id=acc)

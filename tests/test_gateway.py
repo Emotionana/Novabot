@@ -22,7 +22,7 @@ def main() -> int:
         "message_type": "group",
         "self_id": 10002,
         "user_id": 10001,
-        "group_id": 573560374,
+        "group_id": 100000001,
         "time": 1730000000,
         "sender": {"user_id": 10001, "nickname": "TestUser", "card": "主人", "role": "owner"},
         "message": [
@@ -33,7 +33,7 @@ def main() -> int:
     m = parse_event(ev)
     print(f"  chat_id={m.chat_id} 类型={m.chat_type} 发送者={m.sender_qq}({m.sender_card})")
     print(f"  文本={m.text!r} @={m.at_list} 级别={m.sender_level}")
-    assert m.chat_id == "group:573560374"
+    assert m.chat_id == "group:100000001"
     assert m.chat_type == ChatType.GROUP
     assert m.sender_card == "主人"
     assert m.text == "若娜瓦你在吗", f"正文不该带 @ 号：{m.text!r}"

@@ -212,7 +212,7 @@ def test_owner_private_model_override_reaches_dsh_payload(db, settings):
         )
         await adapter.chat(
             messages=[{"role": "user", "content": "hi"}],
-            session_id="private:41090573", account_id="acc",
+            session_id="private:10001", account_id="acc",
             dsh_model="deepseek-v4-pro", dsh_reasoning_effort="high",
         )
         await adapter.close()
