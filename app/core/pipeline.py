@@ -333,6 +333,10 @@ class Pipeline:
                 mem_on = bool(self.settings.get("memory.enabled"))
             except Exception:  # noqa: BLE001
                 mem_on = True
+            if getattr(msg, "reply_message_id", "") and not msg.reply_to:
+                resolved = self._resolve_reply_episode_id(msg)
+                if resolved is not None:
+                    msg.reply_to = resolved
             ep_id = self.memory.remember(msg) if (self.memory and mem_on) else None
             result.episode_id = ep_id
             if progress is not None and ep_id is not None:
@@ -352,29 +356,32 @@ class Pipeline:
                 if ignore_bots:
                     log.info("忽略其他 bot 的群消息：%s / %s", msg.chat_id, msg.sender_qq)
                     return result
+            bot_names = self._bot_names(msg.account_id)
             judge_async = getattr(self.attention, "judge_async", None)
             if judge_async is not None:
                 decision = await judge_async(
                     msg, state, is_owner=is_owner,
                     last_bot_reply_id=self._last_bot_reply.get(msg.chat_id),
-                    bot_names=self._bot_names(msg.account_id),
+                    bot_names=bot_names,
                     defer_commit=True,
                 )
             else:
                 decision = self.attention.judge(
                     msg, state, is_owner=is_owner,
                     last_bot_reply_id=self._last_bot_reply.get(msg.chat_id),
-                    bot_names=self._bot_names(msg.account_id),
+                    bot_names=bot_names,
                     defer_commit=True,
                 )
             result.decision = decision
 
             # 未唤醒不解析媒体：等注意筛决定要处理时再补解析。
-            if not analyze_ambient and decision.action in (Action.REPLY, Action.DEFER):
+            if not analyze_ambient and not ingest_only and decision.action in (Action.REPLY, Action.DEFER):
                 recent_media = []
-                if not msg.media and self.media is not None:
-                    # 同一个发送者刚发图、紧接着叫 bot 时，把刚缓存的图补到当前上下文。
-                    recent_media = await self.media.recent_for(msg)
+                if not msg.media and self.media is not None and self._should_attach_recent_media(msg, bot_names):
+                    # 同一个发送者刚发图、紧接着叫 bot（或在说这张图）时，把刚缓存的图补到当前上下文。
+                    recent_sec = 120 if msg.chat_type is ChatType.GROUP else 600
+                    recent_lim = 2 if msg.chat_type is ChatType.GROUP else 3
+                    recent_media = await self.media.recent_for(msg, seconds=recent_sec, limit=recent_lim)
                     if recent_media:
                         msg.media = list(msg.media or []) + recent_media
                 if msg.media:
@@ -1147,10 +1154,11 @@ class Pipeline:
                     "这些是同一轮连续消息，请把它们合在一起理解并回应，不要只回最后一句。"
                 )
         quote = ""
-        if getattr(msg, "reply_message_id", ""):
-            quote = self._quote_of_message_id(msg)
-        elif msg.reply_to:
-            quote = self._quote_of(msg.reply_to)
+        if not str(msg.text or "").lstrip().startswith("[引用"):
+            if getattr(msg, "reply_message_id", ""):
+                quote = self._quote_of_message_id(msg)
+            elif msg.reply_to:
+                quote = self._quote_of(msg.reply_to)
         if quote:
             content = f"{quote}\n{content}"
         messages.append({"role": "user", "content": content})
@@ -1311,6 +1319,50 @@ class Pipeline:
             return ""
         name = orig.sender_card or orig.sender_nick or orig.sender_qq
         return f"[引用 {name}：{(orig.text or '')[:60]}]"
+
+    def _resolve_reply_episode_id(self, msg: InboundMessage) -> int | None:
+        """把 QQ 引用消息 ID 映射回本地 episode id，供记忆落库和引用唤醒使用。"""
+        if self.memory is None or not getattr(msg, "reply_message_id", ""):
+            return None
+        try:
+            row = self.memory.db.query_one(
+                "SELECT id FROM episodes WHERE account_id = ? AND chat_id = ? "
+                "AND CAST(json_extract(raw, '$.message_id') AS TEXT) = ? ORDER BY id DESC LIMIT 1",
+                [msg.account_id, msg.chat_id, str(msg.reply_message_id)],
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        return int(row["id"]) if row is not None else None
+
+    @staticmethod
+    def _should_attach_recent_media(msg: InboundMessage, bot_names: list[str] | None = None) -> bool:
+        """只有同批带图、明确指向图片/表情、或纯短呼唤时才附带近期缓存图。"""
+        batch = str(getattr(msg, "batch_text", "") or "")
+        if "[图片]" in batch or "[表情]" in batch:
+            return True
+        if getattr(msg, "reply_message_id", ""):
+            return False
+        raw = str(getattr(msg, "wake_text", None) or msg.text or "").strip()
+        # 去掉前缀的 @名字 和 [引用 ...]
+        cleaned = re.sub(r"^\[引用[^\]]*\]\s*", "", raw)
+        cleaned = re.sub(r"^(?:@\S+\s+)+", "", cleaned).strip()
+        if not cleaned:
+            return True
+        if re.search(
+            r"(图|照片|截图|表情|梗|画|看|上面|刚才|刚刚|这张|这个|那张|那个|这啥|"
+            r"啥意思|什么意思|识别|翻译|写着|写的啥|字|存|收下|收进|加上|加进|加入|添加|保存|"
+            r"拿去用|用这个|头像|换成|解析|读一下|像谁|评价|好看|可爱|笑死|好笑|离谱|抽象|啥玩意)",
+            cleaned,
+        ):
+            return True
+        # 刚发完图紧接着只叫一声 bot 名字（如“折纸”“折纸？”）也应该看图
+        remainder = cleaned
+        for name in sorted((bot_names or []), key=len, reverse=True):
+            n = str(name or "").strip()
+            if n:
+                remainder = re.sub(re.escape(n), "", remainder, flags=re.I)
+        remainder = re.sub(r"[\s，,。\.！？!\?~～…、:：;；\"'“”‘’()（）]+", "", remainder)
+        return len(remainder) <= 4
 
     def _quote_of_message_id(self, msg: InboundMessage) -> str:
         """引用段只给 QQ message_id；按 raw 里的 message_id 找回本地 episode。"""
@@ -1712,7 +1764,12 @@ class Pipeline:
         if self.voice is None:
             return
 
-        force = self.voice.is_explicit_ask(msg.text or "") if hasattr(self.voice, "is_explicit_ask") else False
+        raw_user_text = re.split(
+            r"\n【(?:图片|表情包|语音转写|语音|视频|图中文字|媒体|收到文件)[】:]",
+            str(msg.text or ""),
+            maxsplit=1,
+        )[0]
+        force = self.voice.is_explicit_ask(raw_user_text) if hasattr(self.voice, "is_explicit_ask") else False
         if hasattr(self.voice, "should_convert") and not self.voice.should_convert(force=force):
             return
 

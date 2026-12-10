@@ -15,6 +15,7 @@ import logging
 import mimetypes
 import subprocess
 import tempfile
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -68,6 +69,7 @@ class MediaService:
         self.db = db
         self.settings = settings
         self.llm = llm
+        self._dsh_fail_until: dict[str, float] = {}
         root = Path(getattr(db, "path", ".")).parent / "media"
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
@@ -454,12 +456,24 @@ class MediaService:
         data, mime = await self._prepare_vision_data(data, mime)
         mime = mime or _guess_mime(data)
         if mode == "dsh":
-            try:
-                text = await self._dsh_vision(data, mime, prompt, max_tokens=max_tokens)
-                if text:
-                    return await self._with_ocr(data, mime, text) if ocr else text
-            except Exception as e:  # noqa: BLE001
-                log.warning("DSH 视觉失败，回退单独视觉接口：%s", e)
+            dsh_ep = self._dsh_vision_endpoint()
+            if dsh_ep and time.monotonic() < self._dsh_fail_until.get(dsh_ep, 0.0):
+                log.debug("DSH 视觉处于退避窗口，直接走备用视觉接口：%s", dsh_ep)
+            else:
+                try:
+                    text = await self._dsh_vision(data, mime, prompt, max_tokens=max_tokens)
+                    if dsh_ep:
+                        self._dsh_fail_until.pop(dsh_ep, None)
+                    if text:
+                        return await self._with_ocr(data, mime, text) if ocr else text
+                except Exception as e:  # noqa: BLE001
+                    if dsh_ep and (
+                        isinstance(e, (httpx.ConnectError, OSError))
+                        or "All connection attempts failed" in str(e)
+                        or "connect" in str(e).lower()
+                    ):
+                        self._dsh_fail_until[dsh_ep] = time.monotonic() + 60.0
+                    log.warning("DSH 视觉失败，回退单独视觉接口：%s", e)
         cfg = self._vision_config(mode, kind)
         if cfg is None:
             return "未配置视觉模型"
@@ -538,16 +552,22 @@ class MediaService:
             log.debug("本地 OCR 失败：%s", e)
             return ""
 
-    async def _dsh_vision(self, data: bytes, mime: str, prompt: str, *, max_tokens: int = 500) -> str:
-        """把图片直接交给当前 DSH Agent 的模型。"""
+    def _dsh_vision_endpoint(self) -> str:
         endpoint = str(getattr(self.llm, "endpoint", "") or self._get("llm.agent_endpoint", "") or "").strip()
         if not endpoint:
-            raise RuntimeError("没有 DSH endpoint")
+            return ""
         base = endpoint.rstrip("/")
         if base.endswith("/chat"):
             base = base[:-5]
         if not base.endswith("/vision"):
             base = base.rstrip("/") + "/vision"
+        return base
+
+    async def _dsh_vision(self, data: bytes, mime: str, prompt: str, *, max_tokens: int = 500) -> str:
+        """把图片直接交给当前 DSH Agent 的模型。"""
+        base = self._dsh_vision_endpoint()
+        if not base:
+            raise RuntimeError("没有 DSH endpoint")
         token = str(getattr(self.llm, "token", "") or self._get("llm.agent_token", "") or "").strip()
         headers = {"Content-Type": "application/json"}
         if token:
@@ -567,7 +587,7 @@ class MediaService:
                 payload["model"]["provider"] = vision_provider
             if vision_model:
                 payload["model"]["model"] = vision_model
-        async with httpx.AsyncClient(timeout=120) as c:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=3.0)) as c:
             r = await c.post(base, json=payload, headers=headers)
         if r.status_code != 200:
             raise RuntimeError(f"DSH 视觉 HTTP {r.status_code}")

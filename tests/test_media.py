@@ -195,3 +195,52 @@ def test_animated_gif_uses_multi_frame_contact_sheet():
     out = Image.open(BytesIO(data))
     # 动图不能只取第一帧：拼图应比单帧更宽/更高
     assert out.width > 120 or out.height > 100
+
+
+def test_dsh_vision_connection_failure_enters_backoff(db, settings, monkeypatch):
+    """DSH 视觉端口连不上时，后续图片在退避窗内直接走备用视觉接口，不再反复卡连接。"""
+    settings.set("media.vision_mode", "dsh")
+    settings.set("media.vision_base_url", "http://fallback.test/v1")
+    settings.set("media.vision_model", "fallback-vl")
+    svc = MediaService(db, settings)
+    svc.llm = type("FakeAgent", (), {"endpoint": "http://127.0.0.1:64468/novabot/api/chat", "token": ""})()
+
+    dsh_calls = {"n": 0}
+    fallback_calls = {"n": 0}
+
+    async def fail_dsh(*a, **kw):
+        dsh_calls["n"] += 1
+        raise OSError("All connection attempts failed")
+
+    class Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"choices": [{"message": {"content": "备用识别结果"}}]}
+
+    class Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            fallback_calls["n"] += 1
+            return Resp()
+
+    monkeypatch.setattr(svc, "_dsh_vision", fail_dsh)
+    monkeypatch.setattr("app.media_service.httpx.AsyncClient", Client)
+
+    img = b"\xff\xd8\xff" + b"0" * 20
+    out1 = asyncio.run(svc.vision_text(img, "image/jpeg", "描述", ocr=False))
+    out2 = asyncio.run(svc.vision_text(img, "image/jpeg", "描述", ocr=False))
+    assert out1 == "备用识别结果"
+    assert out2 == "备用识别结果"
+    assert dsh_calls["n"] == 1
+    assert fallback_calls["n"] == 2
+

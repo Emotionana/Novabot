@@ -162,3 +162,35 @@ def test_natural_sticker_save_intent(settings):
     assert asyncio.run(router._sticker_manage_action("把这张表情添加到表情库，叫摇一摇", has_media=True)) == "ADD"
     chat = ActionRouter(settings.db, settings, llm=_IntentLLM("CHAT"))
     assert asyncio.run(chat._sticker_manage_action("这个表情是什么", has_media=False)) == "CHAT"
+
+
+def test_media_caption_and_normal_image_do_not_call_sticker_intent(db, settings):
+    """视觉识别描述里的“表情”二字和普通发图聊天，都不应触发额外表情库意图 LLM 调用。"""
+    calls = {"n": 0}
+
+    class CountingLLM:
+        async def chat(self, **kw):
+            calls["n"] += 1
+            from app.adapters.llm.base import Reply
+            return Reply(text="CHAT")
+
+    settings.set("security.owner_qq", "10001")
+    router = ActionRouter(db, settings, llm=CountingLLM())
+
+    polluted = _msg(
+        "小若，中国这波寒潮到哪了\n【图片】人物的表情和动作各异，表情显得有些惊讶或困惑。",
+        private=False, chat_id="group:999001", group="999001",
+    )
+    assert asyncio.run(router.handle(polluted, is_owner=True)) is None
+    assert calls["n"] == 0
+
+    normal_img = _msg("[图片] 你看这只猫好可爱")
+    normal_img.media = [MediaItem(kind="image", url="https://example.com/cat.png")]
+    assert asyncio.run(router.handle(normal_img, is_owner=True)) is None
+    assert calls["n"] == 0
+
+    explicit_save = _msg("[图片] 拿去用")
+    explicit_save.media = [MediaItem(kind="image", url="https://example.com/s.png")]
+    assert asyncio.run(router.handle(explicit_save, is_owner=True)) is None
+    assert calls["n"] == 1
+

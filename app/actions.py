@@ -29,6 +29,20 @@ NAME_WORDS = ("名字", "昵称", "名称", "bot名", "机器人名", "你叫")
 WHITELIST_WORDS = ("白名单", "允许名单")
 ADMIN_WORDS = ("禁言", "踢出", "踢了", "设为管理", "设管理", "取消管理")
 SONG_WORDS = ("翻唱", "唱一首", "唱个", "来一首", "来一首歌", "唱")
+_MEDIA_NOTE_RE = re.compile(r"\n【(?:图片|表情包|语音转写|语音|视频|图中文字|媒体|收到文件)[】:]")
+_STICKER_MANAGE_HINTS = (
+    "加上", "加进去", "加入", "添加", "收进", "收下", "收着", "收藏",
+    "留着", "存着", "存进", "保存", "拿去用", "用这个", "永久", "删掉", "删除", "删了",
+)
+
+
+def _strip_media_notes(text: str) -> str:
+    """只保留用户原话，去掉系统追加的视觉/媒体识别文本，避免关键词误触发。"""
+    raw = str(text or "")
+    m = _MEDIA_NOTE_RE.search(raw)
+    if m:
+        raw = raw[:m.start()]
+    return raw.strip()
 
 
 @dataclass
@@ -152,25 +166,27 @@ class ActionRouter:
         return "ACTION" in answer and not getattr(reply, "error", "")
 
     async def handle(self, msg: InboundMessage, *, is_owner: bool) -> ActionReply | None:
-        text = (msg.text or "").strip()
+        text = _strip_media_notes(msg.text or "")
         if not text:
             return None
         if re.match(r"^#sl(?:\s|$)", text, re.I):
             return await self._snowluma_status(msg, is_owner)
-        # 表情库管理交给模型判断，不靠关键词抢普通聊天。
+        # 表情库管理交给模型判断，但不因普通带图聊天或视觉描述里的“表情”二字白跑意图调用。
         has_sticker_media = any(m.kind in ("image", "sticker") for m in (msg.media or []))
         has_image_link = bool(re.search(r"https?://\S+", text))
-        followup = any(w in text for w in ("加上", "加进去", "收下", "收着", "留着", "存着", "保存", "拿去用", "用这个"))
+        sticker_word = ("表情" in text or "表情包" in text)
+        followup = any(w in text for w in _STICKER_MANAGE_HINTS)
         recent_context: list[str] = []
         recent_media = None
-        if "表情" in text or "表情包" in text or has_sticker_media or followup:
+        if sticker_word or followup:
             recent_context, recent_media = self._recent_sticker_context(msg)
-            has_sticker_media = has_sticker_media or recent_media is not None
-            action = await self._sticker_manage_action(
-                text, has_media=has_sticker_media or has_image_link, context=recent_context,
-            )
-            if action != "CHAT":
-                return await self._sticker_manage(msg, is_owner, text, action=action, fallback_media=recent_media)
+            has_any_media = has_sticker_media or has_image_link or recent_media is not None
+            if sticker_word or has_any_media:
+                action = await self._sticker_manage_action(
+                    text, has_media=has_any_media, context=recent_context,
+                )
+                if action != "CHAT":
+                    return await self._sticker_manage(msg, is_owner, text, action=action, fallback_media=recent_media)
         if re.search(r"(发|来|用|整).{0,6}(表情包|表情)", text) and not re.search(r"(会不会|能不能|可以吗|怎么|是什么|吗[？?]?$)", text):
             return await self._sticker(msg, is_owner, text)
         if any(w in text for w in IMAGE_WORDS) and re.search(r"(换|改|设置|换成|改成)", text):

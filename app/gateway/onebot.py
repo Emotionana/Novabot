@@ -490,11 +490,18 @@ class OneBotClient:
 
     async def _flush_group(self, key: str) -> None:
         """等这个人的消息安静下来；每个人独立计时，处理时按群锁排队。"""
+        current = asyncio.current_task()
         try:
             delay = self.group_batch_seconds_fn() if callable(self.group_batch_seconds_fn) else self.group_batch_seconds
             await asyncio.sleep(max(0.0, float(delay or 0)))
         except asyncio.CancelledError:
+            if self._group_batch_tasks.get(key) is current:
+                self._group_batch_tasks.pop(key, None)
             return
+        # 离开防抖窗口后立刻解除“可取消防抖任务”登记：
+        # 否则同一用户在等群锁或模型思考期间再发新消息时，会误 cancel 正在排队/处理的旧任务。
+        if self._group_batch_tasks.get(key) is current:
+            self._group_batch_tasks.pop(key, None)
         batch = self._group_batches.pop(key, None)
         if not batch:
             return
