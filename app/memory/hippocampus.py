@@ -107,7 +107,11 @@ class Hippocampus:
             "SELECT title, title_history FROM chats WHERE chat_id = ? AND account_id = ?",
             [msg.chat_id, acc],
         )
-        title = msg.group_name if chat_type == "group" else msg.sender_nick
+        if chat_type == "group":
+            raw_title = str(msg.group_name or "").strip()
+        else:
+            raw_title = "" if str(msg.sender_qq or "").strip() == "self" else str(msg.sender_nick or "").strip()
+        title = "" if raw_title.lower() == "self" else raw_title
 
         if row is None:
             self.db.execute(
@@ -123,8 +127,10 @@ class Hippocampus:
             )
             return
 
-        # 群名变了记一笔
-        old_title = row["title"]
+        # 群名/称呼变了记一笔（忽略历史残留的 "self" 占位）
+        old_title = str(row["title"] or "").strip()
+        if old_title.lower() == "self":
+            old_title = ""
         if title and old_title and title != old_title:
             hist = json.loads(row["title_history"] or "[]")
             for h in hist:

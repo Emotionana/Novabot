@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -18,6 +21,89 @@ from ..settings import Settings
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/data", tags=["data"])
+
+_GROUP_NAME_CACHE: dict[str, tuple[str, float]] = {}
+_GROUP_NAME_TTL = 600.0
+
+
+def _account_personas(db, account_ids: list[str]) -> dict[str, dict[str, str]]:
+    """按 account_id 批量查当前生效人格卡的名称与本地头像地址，供对话记忆动态展示。"""
+    out: dict[str, dict[str, str]] = {}
+    accs = sorted({str(a or "").strip() for a in account_ids if str(a or "").strip()})
+    if not accs:
+        return out
+    for acc in accs:
+        pid = ""
+        try:
+            pid = str(Settings(db, account_id=acc).get("persona.current") or "").strip()
+        except Exception:  # noqa: BLE001
+            pid = ""
+        row = None
+        if pid:
+            row = db.query_one(
+                "SELECT id, name, avatar, updated_at FROM persona_cards WHERE id = ? LIMIT 1",
+                [pid],
+            )
+        if row is None:
+            row = db.query_one(
+                "SELECT id, name, avatar, updated_at FROM persona_cards WHERE account_id = ? ORDER BY updated_at DESC LIMIT 1",
+                [acc],
+            )
+        if row is not None:
+            avatar = str(row["avatar"] or "").strip()
+            ver = int(float(row["updated_at"] or 0))
+            avatar_url = f"/api/persona/cards/{quote(str(row['id']), safe='')}/avatar?v={ver}" if avatar else ""
+            out[acc] = {"name": str(row["name"] or "").strip(), "avatar": avatar_url}
+    return out
+
+
+async def _hydrate_group_names(db, gateway, group_accounts: dict[str, list[str]]) -> dict[str, str]:
+    """通过在线 OneBot 按群号补全/刷新群名，并写回 chats.title（以 group_id 为锚点）。"""
+    resolved: dict[str, str] = {}
+    now = time.monotonic()
+    to_fetch: list[tuple[str, list[str]]] = []
+    for gid, accs in group_accounts.items():
+        cached = _GROUP_NAME_CACHE.get(gid)
+        if cached and (now - cached[1]) < _GROUP_NAME_TTL:
+            if cached[0]:
+                resolved[gid] = cached[0]
+            continue
+        to_fetch.append((gid, accs))
+
+    if not to_fetch or gateway is None:
+        return resolved
+
+    gw_accounts = getattr(gateway, "accounts", None) or {}
+    for gid, accs in to_fetch[:12]:
+        client = None
+        for acc in accs:
+            rt = gw_accounts.get(acc)
+            if rt is not None and getattr(rt, "client", None) is not None and getattr(rt.client, "connected", False):
+                client = rt.client
+                break
+        if client is None:
+            for rt in gw_accounts.values():
+                if getattr(rt, "client", None) is not None and getattr(rt.client, "connected", False):
+                    client = rt.client
+                    break
+        if client is None:
+            break
+        name = ""
+        try:
+            info = await asyncio.wait_for(client.get_group_info(gid), timeout=2.5)
+            if isinstance(info, dict):
+                name = str(info.get("group_name") or "").strip()
+        except Exception:  # noqa: BLE001
+            name = ""
+        _GROUP_NAME_CACHE[gid] = (name, now)
+        if name:
+            resolved[gid] = name
+            with contextlib.suppress(Exception):
+                db.execute(
+                    "UPDATE chats SET title = ? WHERE chat_type = 'group' AND (group_id = ? OR chat_id = ?)",
+                    [name, gid, f"group:{gid}"],
+                )
+    return resolved
 
 
 class PersonEditIn(BaseModel):
@@ -293,19 +379,66 @@ def episodes(request: Request, chat_id: str = "", limit: int = 50, offset: int =
     )
     has_more = len(rows) > lim
     rows = rows[:lim]
+    # 批量补全最新称呼与当前人格卡名称/头像（以 QQ 号 / 群号 / account_id 为锚点）
+    acc_ids = [str(r["account_id"] or "") for r in rows]
+    personas = _account_personas(db, acc_ids)
+    sender_qqs = sorted({
+        str(r["sender_qq"] or "").strip()
+        for r in rows if str(r["sender_qq"] or "").strip() not in ("", "self")
+    })
+    people_by_acc: dict[tuple[str, str], str] = {}
+    people_any: dict[str, str] = {}
+    group_cards: dict[tuple[str, str, str], str] = {}
+    if sender_qqs:
+        ph = ",".join("?" for _ in sender_qqs)
+        for pr in db.query(
+            f"SELECT account_id, qq, alias, name FROM people WHERE qq IN ({ph}) AND gone = 0",
+            sender_qqs,
+        ):
+            pqq = str(pr["qq"] or "").strip()
+            pname = str(pr["alias"] or pr["name"] or "").strip()
+            if pqq and pname:
+                people_by_acc[(str(pr["account_id"] or ""), pqq)] = pname
+                people_any.setdefault(pqq, pname)
+        group_ids = sorted({
+            str(r["chat_id"])[6:].split("#", 1)[0].strip()
+            for r in rows if str(r["chat_id"] or "").startswith("group:")
+        })
+        if group_ids:
+            gph = ",".join("?" for _ in group_ids)
+            for gr in db.query(
+                f"SELECT account_id, group_id, qq, card FROM person_group_names "
+                f"WHERE group_id IN ({gph}) AND qq IN ({ph}) AND card IS NOT NULL AND card <> ''",
+                [*group_ids, *sender_qqs],
+            ):
+                group_cards[(str(gr["account_id"] or ""), str(gr["group_id"] or ""), str(gr["qq"] or ""))] = str(gr["card"]).strip()
+
     out = []
     for r in rows:
+        acc_id = str(r["account_id"] or "")
         bot_qq = str(r["bot_qq"] or r["bot_uin"] or "").strip()
         sqq = str(r["sender_qq"] or "").strip()
+        cid = str(r["chat_id"] or "")
+        ctype = r["chat_type"] or ("group" if cid.startswith("group:") else "private")
         is_self = sqq == "self" or (bool(bot_qq) and sqq == bot_qq)
+        pinfo = personas.get(acc_id) or {}
+        if is_self:
+            sender_name = pinfo.get("name") or sqq or "Bot"
+        else:
+            gid = cid[6:].split("#", 1)[0].strip() if cid.startswith("group:") else ""
+            latest_card = group_cards.get((acc_id, gid, sqq), "") if gid else ""
+            latest_person = people_by_acc.get((acc_id, sqq)) or people_any.get(sqq, "")
+            sender_name = latest_card or latest_person or r["sender_card"] or r["sender_nick"] or sqq or "未知"
         out.append({
             "id": r["id"],
-            "account_id": r["account_id"] or "",
+            "account_id": acc_id,
             "account_qq": bot_qq,
-            "chat_id": r["chat_id"],
-            "chat_type": r["chat_type"] or ("group" if str(r["chat_id"] or "").startswith("group:") else "private"),
+            "account_name": pinfo.get("name") or "",
+            "account_avatar": pinfo.get("avatar") or "",
+            "chat_id": cid,
+            "chat_type": ctype,
             "sender_qq": sqq,
-            "sender": r["sender_card"] or r["sender_nick"] or sqq or "未知",
+            "sender": sender_name,
             "is_self": is_self,
             "text": r["text"] or "",
             "at": r["event_at"],
@@ -582,8 +715,8 @@ def search(request: Request, q: str, limit: int = 20, account_id: str = ""):
 
 
 @router.get("/chats")
-def chats(request: Request, limit: int = 80, account_id: str = "",
-          include_internal: bool = False, q: str = ""):
+async def chats(request: Request, limit: int = 80, account_id: str = "",
+                include_internal: bool = False, q: str = "", refresh: bool = False):
     db = _db(request)
     where = []
     params: list = []
@@ -591,45 +724,80 @@ def chats(request: Request, limit: int = 80, account_id: str = "",
         where.append("c.account_id = ?")
         params.append(account_id)
     if not include_internal:
-        where.append("c.chat_id NOT LIKE 'dsh:%' AND c.chat_id NOT LIKE 'internal:%' AND c.chat_id NOT LIKE 'translate:%'")
+        where.append("c.chat_id NOT LIKE 'dsh:%' AND c.chat_id NOT LIKE 'internal:%' AND c.chat_id NOT LIKE 'translate:%' AND c.chat_id NOT LIKE 'probe:%'")
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     lim = max(1, min(int(limit or 80), 200))
     rows = db.query(
         f"SELECT c.chat_id, c.account_id, c.chat_type, c.group_id, c.title, c.msg_count, c.last_seen, "
-        f"a.name AS account_name, a.bot_qq, a.bot_uin "
+        f"a.name AS account_name, a.nickname AS account_nick, a.bot_qq, a.bot_uin "
         f"FROM chats c LEFT JOIN accounts a ON a.id = c.account_id"
         f"{clause} ORDER BY c.last_seen DESC LIMIT ?",
         [*params, lim],
     )
-    # 批量补全私聊对象的称呼与最近一条消息预览，避免 N+1 卡顿
+    personas = _account_personas(db, [str(r["account_id"] or "") for r in rows])
+    # 批量补全私聊对象的最新称呼（以 account_id + peer_qq 为锚点）
     priv_qqs = sorted({
-        str(r["chat_id"])[8:].split("#", 1)[0]
+        str(r["chat_id"])[8:].split("#", 1)[0].strip()
         for r in rows if str(r["chat_id"] or "").startswith("private:")
     })
-    people_names: dict[str, str] = {}
+    people_by_acc: dict[tuple[str, str], str] = {}
+    people_any: dict[str, str] = {}
     if priv_qqs:
         placeholders = ",".join("?" for _ in priv_qqs)
-        for pr in db.query(f"SELECT qq, name FROM people WHERE qq IN ({placeholders}) AND name IS NOT NULL AND name <> ''", priv_qqs):
-            people_names[str(pr["qq"])] = str(pr["name"])
+        for pr in db.query(
+            f"SELECT account_id, qq, alias, name FROM people WHERE qq IN ({placeholders}) AND gone = 0",
+            priv_qqs,
+        ):
+            pqq = str(pr["qq"] or "").strip()
+            pname = str(pr["alias"] or pr["name"] or "").strip()
+            if pqq and pname:
+                people_by_acc[(str(pr["account_id"] or ""), pqq)] = pname
+                people_any.setdefault(pqq, pname)
+
+    # 群聊：按群号通过在线 OneBot 补全/刷新群名
+    if refresh:
+        _GROUP_NAME_CACHE.clear()
+    group_accounts: dict[str, list[str]] = {}
+    for r in rows:
+        cid = str(r["chat_id"] or "")
+        if cid.startswith("group:"):
+            gid = str(r["group_id"] or cid[6:].split("#", 1)[0]).strip()
+            raw_t = str(r["title"] or "").strip()
+            if gid and (refresh or not raw_t or raw_t.lower() == "self"):
+                group_accounts.setdefault(gid, []).append(str(r["account_id"] or ""))
+    live_group_names = await _hydrate_group_names(
+        db, getattr(request.app.state, "gateway", None), group_accounts
+    ) if group_accounts else {}
 
     out = []
     ql = (q or "").strip().lower()
     for r in rows:
         cid = str(r["chat_id"] or "")
+        acc_id = str(r["account_id"] or "")
         ctype = str(r["chat_type"] or ("group" if cid.startswith("group:") else "private"))
         raw_title = str(r["title"] or "").strip()
+        if raw_title.lower() == "self":
+            raw_title = ""
         peer_qq = ""
         gid = ""
         if cid.startswith("private:"):
             peer_qq = cid[8:].split("#", 1)[0].strip()
-            display_name = people_names.get(peer_qq) or (raw_title if raw_title and raw_title != "self" else peer_qq)
+            display_name = (
+                people_by_acc.get((acc_id, peer_qq))
+                or people_any.get(peer_qq)
+                or raw_title
+                or peer_qq
+            )
         else:
-            gid = str(r["group_id"] or cid.replace("group:", "")).strip()
-            display_name = raw_title if raw_title and raw_title != "self" else f"群 {gid}"
+            gid = str(r["group_id"] or cid.replace("group:", "")).split("#", 1)[0].strip()
+            display_name = live_group_names.get(gid) or raw_title or f"群 {gid}"
+        pinfo = personas.get(acc_id) or {}
+        acc_display = pinfo.get("name") or str(r["account_name"] or r["account_nick"] or acc_id or "")
         item = {
             "chat_id": cid,
-            "account_id": str(r["account_id"] or ""),
-            "account_name": str(r["account_name"] or r["account_id"] or ""),
+            "account_id": acc_id,
+            "account_name": acc_display,
+            "account_avatar": pinfo.get("avatar") or "",
             "account_qq": str(r["bot_qq"] or r["bot_uin"] or "").strip(),
             "peer_qq": peer_qq,
             "group_id": gid,

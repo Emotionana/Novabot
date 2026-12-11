@@ -1539,16 +1539,25 @@ async function renderMemory() {
       autocomplete: 'off',
     })
 
-    const buildAvatar = ({ qq = '', groupId = '', fallback = '?', cls = 'chatlog-msg-av', title = '' }) => {
+    let avatarBust = Math.floor(Date.now() / 1000)
+    const buildAvatar = ({ qq = '', groupId = '', avatarUrl = '', fallback = '?', cls = 'chatlog-msg-av', title = '' }) => {
       const box = h('div', { class: cls, title: title || '' }, h('span', { class: 'chatlog-av-txt' }, fallback))
       const qStr = String(qq || '').trim()
       const gStr = String(groupId || '').trim()
-      const url = /^\d+$/.test(qStr)
-        ? `https://q1.qlogo.cn/g?b=qq&nk=${qStr}&s=100`
-        : (/^\d+$/.test(gStr) ? `https://p.qlogo.cn/gh/${gStr}/${gStr}/100/` : '')
+      const customUrl = String(avatarUrl || '').trim()
+      const qqUrl = /^\d+$/.test(qStr)
+        ? `https://q1.qlogo.cn/g?b=qq&nk=${qStr}&s=100&t=${avatarBust}`
+        : (/^\d+$/.test(gStr) ? `https://p.qlogo.cn/gh/${gStr}/${gStr}/100/?t=${avatarBust}` : '')
+      const url = customUrl || qqUrl
       if (url) {
         const img = h('img', { 'data-src': url, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' })
-        img.addEventListener('error', () => { img.style.display = 'none' })
+        img.addEventListener('error', () => {
+          if (customUrl && qqUrl && img.src !== qqUrl) {
+            img.src = qqUrl
+            return
+          }
+          img.style.display = 'none'
+        })
         box.append(img)
         const obs = _ensureAvatarObserver()
         if (obs) obs.observe(img)
@@ -1642,10 +1651,12 @@ async function renderMemory() {
         }
         lastAt = at
         const isSelf = Boolean(m.is_self || m.sender_qq === 'self')
-        const senderLabel = isSelf ? (activeChat.account_name || 'Bot') : (m.sender || m.sender_qq || '未知')
-        const avTxt = isSelf ? String(activeChat.account_name || '我').slice(0, 1).toUpperCase() : String(senderLabel || '?').slice(0, 1).toUpperCase()
+        const selfName = m.account_name || activeChat.account_name || 'Bot'
+        const senderLabel = isSelf ? selfName : (m.sender || m.sender_qq || '未知')
+        const avTxt = isSelf ? String(selfName || '我').slice(0, 1).toUpperCase() : String(senderLabel || '?').slice(0, 1).toUpperCase()
         const avQQ = isSelf ? (m.account_qq || activeChat.account_qq || '') : (m.sender_qq || '')
-        const msgAv = buildAvatar({ qq: avQQ, fallback: avTxt, cls: 'chatlog-msg-av', title: senderLabel })
+        const avUrl = isSelf ? (m.account_avatar || activeChat.account_avatar || '') : ''
+        const msgAv = buildAvatar({ qq: avQQ, avatarUrl: avUrl, fallback: avTxt, cls: 'chatlog-msg-av', title: senderLabel })
         const bubble = h('div', { class: 'chatlog-bubble' }, m.text || '（空消息）')
 
         const actionBtns = unlocked ? h('span', { class: 'chatlog-msg-actions' },
@@ -1723,6 +1734,33 @@ async function renderMemory() {
       clearTimeout(inTimer)
       inTimer = setTimeout(() => { inChatQuery = inSearch.value.trim(); loadMessages(false) }, 240)
     })
+
+    const refreshMetaBtn = h('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+      title: '重新拉取最新群名、称呼与头像',
+      onclick: async () => {
+        refreshMetaBtn.disabled = true
+        try {
+          avatarBust = Math.floor(Date.now() / 1000)
+          const rFresh = await api('/api/data/chats?limit=100&refresh=1' + accQuery('&'), { noCache: true })
+          const nextChats = rFresh.chats || []
+          if (nextChats.length) {
+            allChats.splice(0, allChats.length, ...nextChats)
+            const matched = allChats.find(c => c.chat_id === activeChat.chat_id && c.account_id === activeChat.account_id)
+            if (matched) activeChat = matched
+          }
+          paintSideList()
+          await loadMessages(false)
+          toast('已刷新名称与头像', 'ok')
+        } catch (e) {
+          toast('刷新失败：' + e.message, 'err')
+        } finally {
+          refreshMetaBtn.disabled = false
+        }
+      },
+    }, '刷新')
+    filterRow.append(refreshMetaBtn)
 
     content.innerHTML = ''
     content.append(h('div', { class: 'chatlog-shell' },
