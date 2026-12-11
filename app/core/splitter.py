@@ -1,7 +1,10 @@
 """把模型回复拆成像手机聊天那样的一条条消息。
 
-不是固定回几句：按句子、分句、换行和显式 ||| 拆；短句合并，长句才在
-逗号/分号处断开发送。URL、代码块、@ 和数字不拆。
+原则：
+- 显式 ||| 优先拆条；代码/链接/标签整段保护不拆；
+- 模型主动换行的每一行视为一条自然消息，不再拆完又硬粘回一行；
+- 只有单行过长时才按句末标点/弱标点拆分；
+- 超出 max_parts 或合并极短碎片时，用换行符 \\n 连接，确保始终保留清晰断句。
 """
 
 from __future__ import annotations
@@ -10,7 +13,6 @@ import re
 
 STRONG = "。！？!?…~～"
 WEAK = "，、；：,;:"
-CLOSERS = "”’」』）)]】》"
 
 
 def _clean(text: str) -> str:
@@ -34,9 +36,7 @@ def _protect(text: str) -> bool:
 def _split_long_piece(piece: str, target: int) -> list[str]:
     """只有一句话真的过长时才拆；普通句子整句保留。"""
     hard = max(80, int(target) * 2)
-    if len(piece) <= hard:
-        return [piece]
-    if _protect(piece):
+    if len(piece) <= hard or _protect(piece):
         return [piece]
     chunks: list[str] = []
     buf = ""
@@ -51,6 +51,32 @@ def _split_long_piece(piece: str, target: int) -> list[str]:
     return [c for c in chunks if c]
 
 
+def _split_line(line: str, max_chars: int) -> list[str]:
+    """单行未超长直接整行保留；超长时先按句末标点拆，再按长度装箱。"""
+    if len(line) <= max_chars or _protect(line):
+        return [line]
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?…~～])\s*", line) if s.strip()]
+    units: list[str] = []
+    for sentence in sentences:
+        units.extend(_split_long_piece(sentence, max_chars))
+    if not units:
+        return [line]
+
+    out: list[str] = []
+    buf = ""
+    for unit in units:
+        if not buf:
+            buf = unit
+        elif len(buf) + len(unit) <= max_chars:
+            buf += unit
+        else:
+            out.append(buf)
+            buf = unit
+    if buf:
+        out.append(buf)
+    return out
+
+
 def split_natural(
     text: str,
     max_chars: int = 38,
@@ -60,79 +86,43 @@ def split_natural(
     merge_short: bool = True,
     clean_md: bool = True,
 ) -> list[str]:
-    """按完整句子和段落装箱；不在一句话中间按逗号硬切。"""
+    """按模型自然换行与句子长度拆条，合并时始终保留 \\n 断句。"""
+    _ = min_chars
     text = _clean(text) if clean_md else (text or "").strip()
     if not text:
         return []
     max_chars = max(8, int(max_chars or 38))
     max_parts = max(1, int(max_parts or 4))
 
-    # 作者/人格卡显式写的 ||| 优先
+    # 显式 ||| 优先
     if "|||" in text:
         pieces = [p.strip() for p in re.split(r"\s*\|\|\|\s*", text) if p.strip()]
         return pieces[:max_parts]
 
-    # 代码/链接整段发，避免拆坏
+    # 代码/链接/标记整段发，避免拆坏
     if _protect(text):
         return [text][:max_parts]
 
-    # 段落是语义边界：空行强制分段，单换行也当句子边界。
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-    if not paragraphs:
-        paragraphs = [text]
-
-    def sentences_of(paragraph: str) -> list[str]:
-        rows = re.split(r"(?<=[。！？!?…~～])\s*|\n+", paragraph)
-        return [r.strip() for r in rows if r.strip()]
-
-    def pack(units: list[str]) -> list[str]:
-        out: list[str] = []
-        buf = ""
-        for unit in units:
-            if not buf:
-                buf = unit
-            elif len(buf) + len(unit) <= max_chars:
-                # 模型换行后，英文/数字词可能被拼成 Helloworld。
-                # 只在边界确实是文字字符时补一个空格；中文和标点不受影响。
-                left = buf[-1]
-                right = unit[0]
-                punctuation = "，。！？、；：,.!?;:"
-                if (left not in punctuation and right not in punctuation
-                        and left != " " and right != " "
-                        and ((left.isascii() and left.isalnum()) or (right.isascii() and right.isalnum()))):
-                    buf += " "
-                buf += unit
-            else:
-                out.append(buf)
-                buf = unit
-        if buf:
-            out.append(buf)
-        return out
-
+    # 尊重模型换行：每一行是一条自然消息，仅对超长单行再细分
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     merged: list[str] = []
-    for paragraph in paragraphs:
-        units: list[str] = []
-        for sentence in sentences_of(paragraph):
-            units.extend(_split_long_piece(sentence, max_chars))
-        if not units:
-            continue
-        # 段落之间不合并；段内按句子装箱。
-        merged.extend(pack(units))
+    for ln in lines:
+        merged.extend(_split_line(ln, max_chars))
 
-    # 段内短句合并，避免“嗯。”“哦。”各占一条。
+    # 极短碎片合并（如单独一行“嗯”），用 \n 保留断句而不是粘连
     if merge_short:
         compact: list[str] = []
         for part in merged:
-            if compact and len(part) <= 3 and len(compact[-1]) + len(part) <= max_chars:
-                compact[-1] += part
+            if compact and len(part) <= 3 and len(compact[-1]) + 1 + len(part) <= max_chars:
+                compact[-1] = f"{compact[-1]}\n{part}"
             else:
                 compact.append(part)
         merged = compact
 
-    # 超过最大条数时，合并最短的相邻两条（不丢内容）。
+    # 超过最大条数时，合并最短的相邻两条，同样用 \n 保留断句
     while len(merged) > max_parts:
         idx = min(range(len(merged) - 1), key=lambda i: len(merged[i]) + len(merged[i + 1]))
-        merged[idx] = (merged[idx] + merged[idx + 1]).strip()
+        merged[idx] = f"{merged[idx]}\n{merged[idx + 1]}".strip()
         merged.pop(idx + 1)
 
     out: list[str] = []
