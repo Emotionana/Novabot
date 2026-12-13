@@ -72,7 +72,7 @@ class _StreamWorker:
         if self.stderr_task is not None and not self.stderr_task.done():
             self.stderr_task.cancel()
             with contextlib.suppress(Exception):
-                await self.stderr_task
+                await asyncio.wait_for(self.stderr_task, timeout=1.0)
 
 FAMILIES: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
@@ -750,7 +750,7 @@ class AntigravityAdapter(BaseAdapter):
         worker.dirty = True
         try:
             worker.proc.stdin.write(payload.encode("utf-8"))
-            await worker.proc.stdin.drain()
+            await asyncio.wait_for(worker.proc.stdin.drain(), timeout=15.0)
         except asyncio.CancelledError:
             self._workers.pop(session_key, None)
             asyncio.create_task(worker.close())
@@ -1049,7 +1049,16 @@ class AntigravityAdapter(BaseAdapter):
             sessions = self._load_sessions()
             entry = self._entry(sessions.get(key))
             existing_id = _clean(entry.get("id"))
-            if existing_id and await asyncio.to_thread(self._is_conversation_archived_or_missing, existing_id):
+            archived_or_missing = False
+            if existing_id:
+                try:
+                    archived_or_missing = await asyncio.wait_for(
+                        asyncio.to_thread(self._is_conversation_archived_or_missing, existing_id),
+                        timeout=5.0,
+                    )
+                except Exception:  # noqa: BLE001
+                    archived_or_missing = False
+            if archived_or_missing:
                 log.info("Antigravity 会话已归档或删除（%s -> %s），自动开启新会话", key, existing_id)
                 old_w = self._workers.pop(key, None)
                 if old_w is not None:
@@ -1338,7 +1347,7 @@ class AntigravityAdapter(BaseAdapter):
         worker.dirty = True
         try:
             worker.proc.stdin.write(payload.encode("utf-8"))
-            await worker.proc.stdin.drain()
+            await asyncio.wait_for(worker.proc.stdin.drain(), timeout=15.0)
         except Exception as e:  # noqa: BLE001
             _VISION_WORKERS.pop(loop_id, None)
             await worker.close()

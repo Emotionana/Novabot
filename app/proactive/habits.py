@@ -93,7 +93,7 @@ def load_habit(
     rows = db.query(
         "SELECT event_at FROM episodes "
         "WHERE account_id = ? AND sender_qq = ? AND sender_qq <> 'self' "
-        "AND gone = 0 AND event_at >= ? ORDER BY event_at DESC LIMIT 5000",
+        "AND +gone = 0 AND event_at >= ? ORDER BY event_at DESC LIMIT 5000",
         [account_id, qq, since],
     )
     if len(rows) < min_messages:

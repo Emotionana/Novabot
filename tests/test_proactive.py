@@ -409,7 +409,7 @@ def test_response_rate_smoothing(db):
 def test_group_only_person_is_not_candidate(db, settings, mem):
     """只在群里说过话的人，不主动私聊。"""
     seed_person(db)
-    db.execute("UPDATE episodes SET chat_id = 'group:100000001'")
+    db.execute("UPDATE episodes SET chat_id = 'group:573560374'")
     svc, manager = make_service(db, settings, mem)
 
     assert svc._collect(ACC, settings, NOW) == []
@@ -489,3 +489,34 @@ async def test_slot_can_be_disabled(db, settings, mem):
 
     assert decisions[0]["status"] == "skipped"
     assert manager.sent == []
+
+
+@pytest.mark.asyncio
+async def test_tick_handles_generate_timeout_and_status_health(db, settings, mem, monkeypatch):
+    import asyncio
+
+    seed_person(db, last_hours_ago=24)
+    svc, manager = make_service(db, settings, mem)
+
+    async def slow_generate(*args, **kwargs):
+        await asyncio.sleep(5)
+        return "太慢了"
+
+    monkeypatch.setattr(svc, "_generate", slow_generate)
+    orig_wait_for = asyncio.wait_for
+
+    async def fast_wait_for(coro, timeout):
+        return await orig_wait_for(coro, timeout=0.05)
+
+    monkeypatch.setattr("app.proactive.service.asyncio.wait_for", fast_wait_for)
+
+    decisions = await svc.tick(now=NOW)
+    assert decisions[0]["status"] == "failed"
+    assert "生成超时" in decisions[0]["reason"]
+    assert manager.sent == []
+
+    st = svc.status(account_id=ACC)
+    assert "running" in st
+    assert "last_tick_at" in st
+    assert "tick_count" in st
+    assert "last_tick_error" in st

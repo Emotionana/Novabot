@@ -63,6 +63,10 @@ class ProactiveService:
         self.manager = manager
         self.clock = clock
         self._running = False
+        self._loop_started_at: float | None = None
+        self._last_tick_at: float | None = None
+        self._last_tick_error: str = ""
+        self._tick_count: int = 0
         self.tz = self._resolve_tz()
         self.life = LifeService(db, settings)
         self._recent: dict[tuple[str, str], list[str]] = {}
@@ -119,22 +123,43 @@ class ProactiveService:
 
     async def run_forever(self) -> None:
         self._running = True
+        self._loop_started_at = float(self.clock())
         log.info("主动私聊循环已启动")
-        while self._running:
-            interval = int(self._setting(self.settings, "proactive.tick_sec", 300) or 300)
-            # 加点抖动，别每次都在整点醒
-            await asyncio.sleep(interval + random.uniform(0, 20))
-            try:
-                if not self.enabled():
-                    continue
-                decisions = await self.tick()
-                for d in decisions:
-                    if d.get("status") in ("sent", "failed"):
-                        log.info("主动私聊：%s", d)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001
-                log.exception("主动私聊 tick 出错")
+        try:
+            while self._running:
+                try:
+                    interval = int(self._setting(self.settings, "proactive.tick_sec", 300) or 300)
+                except Exception:  # noqa: BLE001
+                    interval = 300
+                # 加点抖动，别每次都在整点醒
+                await asyncio.sleep(max(10, interval) + random.uniform(0, 20))
+                if not self._running:
+                    break
+                tick_timeout = max(
+                    300.0,
+                    float(self._setting(self.settings, "proactive.tick_timeout_sec", 420) or 420),
+                )
+                try:
+                    if not self.enabled():
+                        self._last_tick_at = float(self.clock())
+                        continue
+                    self._last_tick_at = float(self.clock())
+                    self._tick_count += 1
+                    decisions = await asyncio.wait_for(self.tick(), timeout=tick_timeout)
+                    self._last_tick_error = ""
+                    for d in decisions:
+                        if d.get("status") in ("sent", "failed"):
+                            log.info("主动私聊：%s", d)
+                except asyncio.CancelledError:
+                    raise
+                except TimeoutError:
+                    self._last_tick_error = f"tick 超时（{int(tick_timeout)}s）"
+                    log.warning("主动私聊 tick 超时（%.0fs），跳过本轮继续循环", tick_timeout)
+                except Exception as e:  # noqa: BLE001
+                    self._last_tick_error = str(e)[:200]
+                    log.exception("主动私聊 tick 出错")
+        finally:
+            self._running = False
 
     def stop(self) -> None:
         self._running = False
@@ -203,8 +228,30 @@ class ProactiveService:
                 )
                 continue
 
+            gen_timeout = max(
+                30.0,
+                min(
+                    180.0,
+                    float(self._setting(settings, "llm.antigravity_timeout_sec", 120) or 120),
+                ),
+            )
             try:
-                text = await self._generate(acc, cand, now, settings)
+                text = await asyncio.wait_for(
+                    self._generate(acc, cand, now, settings),
+                    timeout=gen_timeout,
+                )
+            except TimeoutError:
+                decisions.append(
+                    {
+                        "account_id": acc,
+                        "qq": cand.qq,
+                        "name": cand.name,
+                        "score": cand.score,
+                        "status": "failed",
+                        "reason": f"生成超时（{int(gen_timeout)}s）",
+                    }
+                )
+                continue
             except Exception as e:  # noqa: BLE001
                 decisions.append(
                     {
@@ -242,7 +289,13 @@ class ProactiveService:
                 continue
 
             try:
-                ok = await self.manager.send_private(acc, cand.qq, text)
+                ok = await asyncio.wait_for(
+                    self.manager.send_private(acc, cand.qq, text),
+                    timeout=30.0,
+                )
+            except TimeoutError:
+                ok = False
+                text_error = "发送超时（30s）"
             except Exception as e:  # noqa: BLE001
                 ok = False
                 text_error = str(e)
@@ -331,9 +384,13 @@ class ProactiveService:
         rows = self.db.query(
             "SELECT p.qq FROM people p WHERE p.account_id = ? AND p.gone = 0 "
             "AND p.qq <> 'self' AND p.msg_count >= ? "
-            "AND EXISTS (SELECT 1 FROM episodes e WHERE e.account_id = p.account_id "
-            "AND e.sender_qq = p.qq AND e.chat_id = 'private:' || p.qq AND e.gone = 0)",
-            [account_id, max(1, min_messages)],
+            "AND p.qq IN ("
+            "  SELECT DISTINCT e.sender_qq FROM episodes e "
+            "  WHERE e.chat_id >= 'private:' AND e.chat_id < 'private;' "
+            "  AND e.account_id = ? AND e.chat_id = 'private:' || e.sender_qq "
+            "  AND +e.gone = 0"
+            ")",
+            [account_id, max(1, min_messages), account_id],
         )
 
         out: list[Candidate] = []
@@ -835,6 +892,10 @@ class ProactiveService:
         out = {
             "ok": True,
             "enabled": self.enabled(account_id),
+            "running": self._running,
+            "last_tick_at": self._last_tick_at,
+            "last_tick_error": self._last_tick_error,
+            "tick_count": self._tick_count,
             "quiet_now": is_quiet(
                 now,
                 int(self._setting(status_settings, "proactive.quiet_start", 0)),
