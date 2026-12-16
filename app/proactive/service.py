@@ -151,7 +151,12 @@ class ProactiveService:
                         if d.get("status") in ("sent", "failed"):
                             log.info("主动私聊：%s", d)
                 except asyncio.CancelledError:
-                    raise
+                    task = asyncio.current_task()
+                    if not self._running or (task is not None and task.cancelling() > 0):
+                        log.info("主动私聊循环收到取消信号，准备退出")
+                        raise
+                    self._last_tick_error = "内部调用意外抛出 CancelledError"
+                    log.warning("主动私聊 tick 捕获到非本任务取消的 CancelledError，跳过本轮继续循环")
                 except TimeoutError:
                     self._last_tick_error = f"tick 超时（{int(tick_timeout)}s）"
                     log.warning("主动私聊 tick 超时（%.0fs），跳过本轮继续循环", tick_timeout)
@@ -159,6 +164,8 @@ class ProactiveService:
                     self._last_tick_error = str(e)[:200]
                     log.exception("主动私聊 tick 出错")
         finally:
+            if self._running:
+                log.warning("主动私聊循环意外退出（tick_count=%d, last_error=%s）", self._tick_count, self._last_tick_error)
             self._running = False
 
     def stop(self) -> None:
@@ -240,6 +247,21 @@ class ProactiveService:
                     self._generate(acc, cand, now, settings),
                     timeout=gen_timeout,
                 )
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling() > 0:
+                    raise
+                decisions.append(
+                    {
+                        "account_id": acc,
+                        "qq": cand.qq,
+                        "name": cand.name,
+                        "score": cand.score,
+                        "status": "failed",
+                        "reason": "生成被内部取消",
+                    }
+                )
+                continue
             except TimeoutError:
                 decisions.append(
                     {
@@ -293,6 +315,12 @@ class ProactiveService:
                     self.manager.send_private(acc, cand.qq, text),
                     timeout=30.0,
                 )
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling() > 0:
+                    raise
+                ok = False
+                text_error = "发送被内部取消"
             except TimeoutError:
                 ok = False
                 text_error = "发送超时（30s）"

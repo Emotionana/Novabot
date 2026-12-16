@@ -520,3 +520,62 @@ async def test_tick_handles_generate_timeout_and_status_health(db, settings, mem
     assert "last_tick_at" in st
     assert "tick_count" in st
     assert "last_tick_error" in st
+
+
+@pytest.mark.asyncio
+async def test_stream_worker_close_does_not_leak_cancelled_error():
+    import asyncio
+    from app.adapters.llm.antigravity import _StreamWorker
+
+    class FakeProc:
+        stdin = None
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    async def fake_drain():
+        await asyncio.sleep(10)
+
+    stderr_task = asyncio.create_task(fake_drain())
+    await asyncio.sleep(0)
+    worker = _StreamWorker(
+        proc=FakeProc(),
+        model="m",
+        app_data_dir="d",
+        proxy="",
+        stderr_task=stderr_task,
+    )
+    # Must NOT raise asyncio.CancelledError into the caller
+    await worker.close()
+    assert stderr_task.done()
+
+
+@pytest.mark.asyncio
+async def test_run_forever_survives_spurious_cancelled_error(db, settings, mem, monkeypatch):
+    import asyncio
+
+    svc, _ = make_service(db, settings, mem)
+    calls = 0
+    orig_sleep = asyncio.sleep
+
+    async def fake_sleep(_sec):
+        await orig_sleep(0)
+
+    async def flaky_tick():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise asyncio.CancelledError()
+        svc.stop()
+        return []
+
+    monkeypatch.setattr("app.proactive.service.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr(svc, "tick", flaky_tick)
+
+    await svc.run_forever()
+    assert calls == 2
+    assert svc.status(account_id=ACC)["tick_count"] == 2

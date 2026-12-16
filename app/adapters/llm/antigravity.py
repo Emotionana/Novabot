@@ -71,7 +71,7 @@ class _StreamWorker:
                     await asyncio.wait_for(self.proc.wait(), timeout=2.0)
         if self.stderr_task is not None and not self.stderr_task.done():
             self.stderr_task.cancel()
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.wait_for(self.stderr_task, timeout=1.0)
 
 FAMILIES: dict[str, tuple[str, ...]] = {
@@ -603,14 +603,14 @@ class AntigravityAdapter(BaseAdapter):
         now = time.monotonic()
         stale = [
             k for k, w in self._workers.items()
-            if k != keep_key and (not w.alive or (now - w.last_used) > STREAM_IDLE_TTL_SEC)
+            if k != keep_key and not w.dirty and (not w.alive or (now - w.last_used) > STREAM_IDLE_TTL_SEC)
         ]
         for k in stale:
             w = self._workers.pop(k, None)
             if w is not None:
                 await w.close()
         while len(self._workers) >= STREAM_MAX_WORKERS:
-            candidates = [(w.last_used, k) for k, w in self._workers.items() if k != keep_key]
+            candidates = [(w.last_used, k) for k, w in self._workers.items() if k != keep_key and not w.dirty]
             if not candidates:
                 break
             _, oldest_key = min(candidates)
@@ -629,7 +629,7 @@ class AntigravityAdapter(BaseAdapter):
                 text = line.decode("utf-8", errors="replace").strip()
                 if text:
                     worker.stderr_tail.append(text)
-        except Exception:  # noqa: BLE001
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
             pass
 
     async def _get_or_spawn_worker(
