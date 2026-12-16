@@ -981,6 +981,8 @@ class AntigravityAdapter(BaseAdapter):
                 session_key=session_key,
                 force_new=True,
                 permissions=permissions,
+                chat_id=chat_id,
+                account_id=account_id,
             )
         if reply is None or (not reply.ok and not force_new):
             # 常驻进程偶发断开、或隔夜空闲后首次拉起遇代理/鉴权短暂抖动时，自动延迟 1 秒重试一次。
@@ -1078,10 +1080,9 @@ class AntigravityAdapter(BaseAdapter):
             flattened = self._flatten(messages)
             full_prompt = (system + "\n\n" + flattened).strip()[-20000:]
             # agy/IDE 的会话标题取首条用户输入；把 DSH 命名放到最前面，
-            # 避免标题变成一大段人格卡开头。
+            # 避免标题变成一大段人格卡开头（包括旧会话失效走 fallback 重建的场景）。
             title = self._session_title(str(session_id or ""))
-            if not has_conversation:
-                full_prompt = f"【{title}】\n{full_prompt}"
+            full_prompt = f"【{title}】\n{full_prompt}"
             if has_conversation and persistent:
                 # 已有 agy conversation 时，不重复塞历史聊天记录（agy 自己维护），
                 # 但参考 DSH 每轮同步注入最新 system（实时人格锚点、好感/情绪、本轮新召回记忆与规则），
