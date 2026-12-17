@@ -12,6 +12,8 @@ import json
 import logging
 import sys
 
+from . import __version__
+
 log = logging.getLogger("novabot.mcp")
 
 TOOLS = [
@@ -75,7 +77,7 @@ class McpServer:
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "novabot", "version": "0.2.0"},
+                    "serverInfo": {"name": "novabot", "version": __version__},
                 },
             }
         if method == "notifications/initialized":
