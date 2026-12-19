@@ -293,19 +293,21 @@ def _apply_win32_icon_to_windows(
         pass
 
 
-def _open_app_window_and_wait(url: str, data_dir: Path) -> bool:
+def _open_app_window_and_wait(url: str, data_dir: Path, backend_proc: subprocess.Popen | None = None) -> bool:
     """用 Edge/Chrome --app 模式打开独立桌面窗口并等待窗口关闭。"""
     exe = _find_edge_or_chrome()
     if not exe:
         return False
     profile = data_dir / "app-window"
     profile.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
     proc = subprocess.Popen(
         [
             exe,
             f"--app={url}",
             f"--user-data-dir={profile}",
             "--window-size=1280,860",
+            "--new-window",
             "--no-first-run",
             "--no-default-browser-check",
         ],
@@ -322,13 +324,18 @@ def _open_app_window_and_wait(url: str, data_dir: Path) -> bool:
         ).start()
     with contextlib.suppress(KeyboardInterrupt):
         proc.wait()
+    # Edge/Chrome 若把窗口转交给已有浏览器进程，launcher 子进程会在 1~2 秒内立即返回；
+    # 此时不能立刻杀掉后端，改为保持后端运行直至用户从面板点关闭或进程退出。
+    if time.monotonic() - started < 3.0 and backend_proc is not None and backend_proc.poll() is None:
+        with contextlib.suppress(KeyboardInterrupt):
+            backend_proc.wait()
     return True
 
 
 def _open_fallback_ui(url: str, backend_proc: subprocess.Popen | None, *, smoke: bool) -> int:
     if smoke:
         return 1
-    if _open_app_window_and_wait(url, ROOT / "data"):
+    if _open_app_window_and_wait(url, ROOT / "data", backend_proc):
         return 0
     webbrowser.open(url)
     if backend_proc is not None:

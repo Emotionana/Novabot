@@ -8,7 +8,15 @@ set "PY=%VENV%\Scripts\python.exe"
 set "PYW=%VENV%\Scripts\pythonw.exe"
 set "READY=%VENV%\.novabot-ready"
 set "MIRROR=https://pypi.tuna.tsinghua.edu.cn/simple"
-rem Desktop WebView2 shell uses Python 3.12 if present; backend uses project .venv.
+rem Prefer dedicated desktop venv (Python 3.12 + working pywebview/clr) if present.
+if exist "%~dp0.venv-desktop\Scripts\pythonw.exe" (
+    "%~dp0.venv-desktop\Scripts\python.exe" -c "import webview, clr" >nul 2>nul
+    if not errorlevel 1 set "PYW=%~dp0.venv-desktop\Scripts\pythonw.exe"
+)
+if /i "%PYW%"=="%VENV%\Scripts\pythonw.exe" if exist "%LOCALAPPDATA%\Novabot\desktop-venv\Scripts\pythonw.exe" (
+    "%LOCALAPPDATA%\Novabot\desktop-venv\Scripts\python.exe" -c "import webview, clr" >nul 2>nul
+    if not errorlevel 1 set "PYW=%LOCALAPPDATA%\Novabot\desktop-venv\Scripts\pythonw.exe"
+)
 
 if exist "%PY%" if exist "%READY%" goto ensure_cfg
 

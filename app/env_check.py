@@ -1156,9 +1156,17 @@ def install_base_plugin(
                 )
             dst = gemini_root / "config" / "plugins" / "novabot"
             (dst / "rules").mkdir(parents=True, exist_ok=True)
+
+            def _write_if_changed(target_file: Path, content: bytes) -> None:
+                if target_file.is_file():
+                    with contextlib.suppress(Exception):
+                        if target_file.read_bytes() == content:
+                            return
+                target_file.write_bytes(content)
+
             for fname in ("plugin.json", "README.md", "mcp_server.py"):
                 if (src / fname).is_file():
-                    shutil.copy2(src / fname, dst / fname)
+                    _write_if_changed(dst / fname, (src / fname).read_bytes())
 
             venv_py = base / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             py_cmd = str(venv_py if venv_py.is_file() else Path(sys.executable))
@@ -1184,15 +1192,15 @@ def install_base_plugin(
                     }
                 }
             }
-            (dst / "mcp_config.json").write_text(
-                json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+            _write_if_changed(
+                dst / "mcp_config.json",
+                (json.dumps(mcp_cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
             )
 
             rules_src = src / "rules" / "AGENTS.md"
             if rules_src.is_file():
                 rules_txt = rules_src.read_text(encoding="utf-8").replace("<NOVABOT_ROOT>", str(base))
-                (dst / "rules" / "AGENTS.md").write_text(rules_txt, encoding="utf-8")
+                _write_if_changed(dst / "rules" / "AGENTS.md", rules_txt.encode("utf-8"))
 
             # 安装后完整性自检
             for req_f in ("plugin.json", "mcp_config.json", "mcp_server.py"):
