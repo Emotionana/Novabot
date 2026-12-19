@@ -45,6 +45,12 @@ VISION_PROMPT = (
     "不要漏字，不要编造看不见的细节，不要输出 Markdown。"
 )
 
+VIDEO_PROMPT = (
+    "请完整观看视频的画面与声音：先概括视频的主要内容、人物/场景和动作变化，"
+    "再提炼画面里的关键文字/字幕以及语音/旁白说的核心内容。"
+    "忠实描述，不要编造看不见的细节，不要输出 Markdown。"
+)
+
 
 def _guess_mime(data: bytes, fallback: str = "application/octet-stream") -> str:
     if data.startswith(b"\xff\xd8\xff"):
@@ -227,13 +233,24 @@ class MediaService:
             except Exception as e:  # noqa: BLE001
                 log.debug("标记媒体已分析失败：%s", e)
 
-    async def enrich(self, msg: InboundMessage) -> str:
+    async def enrich(
+        self,
+        msg: InboundMessage,
+        *,
+        include_video: bool = True,
+        only_video: bool = False,
+    ) -> str:
         """下载并理解媒体，返回追加到当前消息的文本。失败不阻断聊天。"""
         if not self.enabled or not getattr(msg, "media", None):
             return ""
-        await self.cache(msg)
+        if not only_video:
+            await self.cache(msg)
         notes: list[str] = []
         for item in msg.media:
+            if only_video and item.kind != "video":
+                continue
+            if not include_video and item.kind == "video":
+                continue
             if not self.kind_enabled(item.kind):
                 continue
             try:
@@ -700,11 +717,8 @@ class MediaService:
                 except Exception as e:  # noqa: BLE001
                     log.warning("平台语音识别失败：%s", e)
                     return ""
-            # 当前平台不直接支持听语音时，按外部接口 -> 本机脚本的顺序兜底
-            text = await self._asr_http(data, mime)
-            if text:
-                return text
-            return await self._asr_local(data, mime)
+            # 当前平台不直接支持听语音时，仅尝试外部接口，不再自动拉起本机 faster-whisper。
+            return await self._asr_http(data, mime)
         if mode == "custom":
             return await self._asr_http(data, mime)
         if mode == "local":
@@ -754,6 +768,20 @@ class MediaService:
 
     # ---------- 视频 ----------
     async def _video(self, data: bytes, mime: str) -> str:
+        mode = self._vision_mode("video")
+        if mode == "off":
+            return "视频：视觉读取已关闭"
+        if mode in ("dsh", "chat"):
+            platform_watch = getattr(self.llm, "watch_video", None)
+            if callable(platform_watch):
+                try:
+                    text = await platform_watch(data, mime or "video/mp4", VIDEO_PROMPT)
+                    if text and str(text).strip():
+                        return "视频：" + str(text).strip()
+                    return "视频：平台看视频返回为空"
+                except Exception as e:  # noqa: BLE001
+                    log.warning("平台原生看视频失败（不回退本地模型）：%s", e)
+                    return "视频：平台看视频失败"
         ffmpeg = self._ffmpeg_bin()
         frames = max(1, min(6, int(self._get("media.video_frames", 3) or 3)))
         tmp = Path(tempfile.mkdtemp(prefix="pb-video-"))

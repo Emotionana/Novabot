@@ -8,6 +8,7 @@ Exposes Novabot memory, persona, people/affection, and web resource tools to Ant
   - novabot_people
   - novabot_web_search
   - novabot_send_resource
+  - novabot_watch_video
 """
 
 from __future__ import annotations
@@ -113,10 +114,32 @@ TOOLS = [
             "required": ["url", "chat_id"],
         },
     },
+    {
+        "name": "novabot_watch_video",
+        "description": "拉取 B 站、YouTube、抖音等网页视频或公开直链视频，并调用 Antigravity 模型原生观看画面与声音，返回视频内容总结或针对具体问题的回答。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "公开 http/https 视频页链接（如 b23.tv、bilibili.com、youtube.com）或视频直链"},
+                "question": {"type": "string", "description": "用户对这个视频的问题或总结要求（留空则全面总结画面与声音内容）", "default": ""},
+                "chat_id": {"type": "string", "description": "当前 QQ 会话 ID，例如 private:123456 或 group:987654", "default": ""},
+                "account_id": {"type": "string", "description": "Bot 账号 ID（可选）", "default": ""},
+                "sender_qq": {"type": "string", "description": "发起请求的用户 QQ 号（用于权限与体积上限判断）", "default": ""},
+            },
+            "required": ["url"],
+        },
+    },
 ]
 
 
-def _http_json(method: str, path: str, body: dict[str, Any] | None = None, query: dict[str, Any] | None = None) -> dict[str, Any]:
+def _http_json(
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    query: dict[str, Any] | None = None,
+    *,
+    timeout: float = 8,
+) -> dict[str, Any]:
     url = ENDPOINT + path
     if query:
         qs = urllib.parse.urlencode({k: v for k, v in query.items() if v is not None and v != ""})
@@ -128,7 +151,7 @@ def _http_json(method: str, path: str, body: dict[str, Any] | None = None, query
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {"ok": True}
     except urllib.error.HTTPError as e:
@@ -190,6 +213,19 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "caption": str(args.get("caption") or ""),
             "file_name": str(args.get("file_name") or ""),
         })
+    if name == "novabot_watch_video":
+        return _http_json(
+            "POST",
+            "/api/resources/watch",
+            {
+                "url": str(args.get("url") or ""),
+                "question": str(args.get("question") or ""),
+                "chat_id": str(args.get("chat_id") or ""),
+                "account_id": str(args.get("account_id") or ""),
+                "sender_qq": str(args.get("sender_qq") or ""),
+            },
+            timeout=240,
+        )
     return {"ok": False, "error": f"Unknown tool: {name}"}
 
 

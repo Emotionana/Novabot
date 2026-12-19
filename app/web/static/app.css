@@ -3091,3 +3091,48 @@ body.sortable-active { user-select: none; -webkit-user-select: none; cursor: gra
   70% { box-shadow: 0 0 0 8px transparent; }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
+
+/* 平台原生多模态概览（语音与媒体页） */
+.media-overview-card .card-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.media-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.media-cap-tile {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-hover);
+  transition: border-color .15s ease, background .15s ease;
+}
+.media-cap-tile.is-on {
+  border-color: color-mix(in srgb, var(--accent, #4f8cff) 38%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent, #4f8cff) 6%, var(--bg-surface));
+}
+.media-cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.media-cap-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.media-cap-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+.badge-muted {
+  opacity: 0.6;
+}

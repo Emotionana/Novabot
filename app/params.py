@@ -65,12 +65,12 @@ defparam(
 defparam(
     "gateway.backend_command", "连接插件命令", "str", "",
     level="advanced", group="接入", scope="global",
-    desc="例如 \"C:\\path\\to\\SnowLuma\\node.exe\" index.mjs；留空不自启",
+    desc="例如 \"D:\\dsh-plugins\\SnowLuma-v2.4.0-win-x64\\node.exe\" index.mjs；留空不自启",
 )
 defparam(
     "gateway.backend_workdir", "连接插件工作目录", "str", "",
     level="advanced", group="接入", scope="global",
-    desc="SnowLuma 的安装目录，例如 C:\\path\\to\\SnowLuma",
+    desc="SnowLuma 的安装目录，例如 D:\\dsh-plugins\\SnowLuma-v2.4.0-win-x64",
 )
 defparam(
     "gateway.backend_check_port", "插件端口检查", "int", 3001,
@@ -903,32 +903,32 @@ defparam(
 defparam(
     "media.enabled", "读取图片/语音/视频", "bool", True,
     level="basic", group="媒体",
-    desc="收到图片、表情包、语音、视频时，先下载再交给视觉/语音模型",
+    desc="收到图片、表情包、语音、视频时，默认交由当前平台（Antigravity / DSH）理解",
 )
 defparam(
-    "media.vision_auto", "自动检索视觉模型", "bool", False,
+    "media.vision_auto", "本地视觉模型探测", "bool", False,
     level="basic", group="媒体",
-    desc="关闭时不再自动检索或拉起本机 Ollama/LM Studio 视觉模型",
+    desc="开启后探测本机 Ollama / LM Studio 可用的视觉模型",
 )
 defparam(
     "media.analyze_ambient", "未唤醒也解析媒体", "bool", False,
     level="basic", group="媒体",
-    desc="关闭时只对准备回复的消息解析图片/语音/视频；打开后任何允许的群消息都先解析",
+    desc="关闭时仅在准备回复时解析图片/语音；视频始终只在被唤醒确认回复后才读取",
 )
 defparam(
     "media.image_enabled", "读图片/表情包", "bool", True,
     level="basic", group="媒体",
-    desc="图片和表情包交给视觉模型；关闭后只当普通消息",
+    desc="图片和表情包交给当前平台看图；关闭后只当普通消息",
 )
 defparam(
     "media.voice_enabled", "读语音条", "bool", True,
     level="basic", group="媒体",
-    desc="语音条先转成文字；默认直接走当前平台识别，也可切换外部接口或本机 faster-whisper",
+    desc="语音条默认使用当前平台识别，也可切换外部 Whisper 接口或本机脚本",
 )
 defparam(
     "media.video_enabled", "识别视频", "bool", True,
     level="basic", group="媒体",
-    desc="视频抽帧 + 音轨转写；使用已配置的 ffmpeg、视觉和语音识别",
+    desc="仅在被唤醒确认回复后，优先由当前平台（Antigravity）直接看视频画面与声音",
 )
 defparam(
     "media.dsh_vision_provider", "DSH 视觉提供方", "str", "deepseek-account",
@@ -968,10 +968,10 @@ defparam(
     desc="图片单独视觉接口密钥；留空表示不需要",
 )
 defparam(
-    "media.video_vision_mode", "视频画面分析模型", "enum", "dsh",
+    "media.video_vision_mode", "视频观看方式", "enum", "dsh",
     level="advanced", group="媒体", hidden=True,
-    options=[("dsh", "当前平台直接看图"), ("chat", "跟聊天模型一样"), ("custom", "单独视觉接口"), ("off", "不读视频画面")],
-    desc="视频抽帧使用；留空或没有单独设置时跟随 media.vision_mode",
+    options=[("dsh", "当前平台直接看视频"), ("chat", "跟聊天模型一样"), ("custom", "单独视觉接口"), ("off", "不看视频")],
+    desc="默认由当前平台（Antigravity）直接观看视频画面与声音",
 )
 defparam(
     "media.video_vision_base_url", "视频接口地址", "str", "",
@@ -1012,7 +1012,7 @@ defparam(
         ("local", "本机 faster-whisper"),
         ("off", "不识别语音"),
     ],
-    desc="支持直接听语音的平台（如 Antigravity）可直连平台识别；也可按需改选外部 Whisper 接口或本机模型",
+    desc="默认使用当前平台（Antigravity）识别语音，也可按需改选外部 Whisper 接口或本机脚本",
 )
 defparam(
     "media.asr_base_url", "语音识别接口", "str", "",

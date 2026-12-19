@@ -305,7 +305,8 @@ class Pipeline:
             except Exception:  # noqa: BLE001
                 analyze_ambient = False
             if analyze_ambient:
-                await self._enrich_media(msg)
+                # 旁观消息绝不自动看视频，视频只在被唤醒确认回复时才读取。
+                await self._enrich_media(msg, include_video=False)
             elif self.media is not None and getattr(msg, "media", None):
                 # 未唤醒也先把图片字节缓存下来，视觉分析推迟到真要回复时。
                 try:
@@ -385,7 +386,8 @@ class Pipeline:
                     if recent_media:
                         msg.media = list(msg.media or []) + recent_media
                 if msg.media:
-                    extra = await self._enrich_media(msg)
+                    # 视频不在注意筛/DEFER阶段预先读取，推迟到确认唤醒要回复后再看。
+                    extra = await self._enrich_media(msg, include_video=False)
                     if extra and result.episode_id and self.memory is not None:
                         try:
                             self.memory.update_episode_text(result.episode_id, msg.text)
@@ -430,6 +432,15 @@ class Pipeline:
                 log.info("防抖：%s 后面还有新消息，这条不回", msg.chat_id)
                 return result
             self.attention.commit_pending_rate()
+
+            # 仅在确认被唤醒并要回复后，才调用模型直接看视频（避免群里随手发视频就消耗观看调用）。
+            if msg.media and any(getattr(m, "kind", "") == "video" for m in msg.media):
+                video_extra = await self._enrich_media(msg, only_video=True)
+                if video_extra and result.episode_id and self.memory is not None:
+                    try:
+                        self.memory.update_episode_text(result.episode_id, msg.text)
+                    except Exception as e:  # noqa: BLE001
+                        log.debug("更新视频记忆失败：%s", e)
 
             # 4. 组装 prompt（历史里排除刚写进去的这条，否则会重复）
             # 明确自然语言命令：本地能执行就不绕过模型瞎答
@@ -1652,11 +1663,21 @@ class Pipeline:
             self.behavior.commit("react", chat_id, msg.sender_qq)
         return actions
 
-    async def _enrich_media(self, msg) -> str:
+    async def _enrich_media(
+        self,
+        msg,
+        *,
+        include_video: bool = True,
+        only_video: bool = False,
+    ) -> str:
         if self.media is None or not getattr(msg, "media", None):
             return ""
         try:
-            extra = await self.media.enrich(msg)
+            extra = await self.media.enrich(
+                msg,
+                include_video=include_video,
+                only_video=only_video,
+            )
             if extra:
                 msg.text = (msg.text + "\n" + extra).strip()
             return extra or ""

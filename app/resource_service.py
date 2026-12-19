@@ -412,7 +412,30 @@ class ResourceService:
         lines.append(job.url)
         await self.gateway.send_to_chat(job.account_id, job.chat_id, "\n".join(lines))
 
-    async def _download_via_ytdlp(self, url: str, max_mb: float) -> tuple[Path | None, str]:
+    def _ffmpeg_bin(self) -> str:
+        cfg = str(self._setting("media.ffmpeg_path", "") or "").strip()
+        if cfg and cfg.lower() != "ffmpeg" and Path(cfg).is_file():
+            return cfg
+        found = shutil.which("ffmpeg")
+        if found:
+            return found
+        try:
+            import imageio_ffmpeg  # type: ignore[import-not-found]
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return str(exe)
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    async def _download_via_ytdlp(
+        self,
+        url: str,
+        max_mb: float,
+        *,
+        prefer_compact: bool = False,
+    ) -> tuple[Path | None, str]:
         ytdlp = shutil.which("yt-dlp")
         if not ytdlp:
             venv_yt = Path(sys.executable).parent / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
@@ -421,17 +444,44 @@ class ResourceService:
         if not ytdlp:
             return None, "本机未安装 yt-dlp"
         out_tmpl = str(self.cache_dir / f"vid_{uuid.uuid4().hex[:8]}.%(ext)s")
+        ffmpeg = self._ffmpeg_bin()
+        if ffmpeg:
+            if prefer_compact:
+                fmt = (
+                    "bestvideo[ext=mp4][height<=480]+bestaudio[ext=m4a]/"
+                    "best[ext=mp4][height<=480]/"
+                    "bestvideo[height<=720]+bestaudio/"
+                    "best[height<=720]/best"
+                )
+            else:
+                fmt = (
+                    "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/"
+                    "best[ext=mp4]/bestvideo+bestaudio/best"
+                )
+        else:
+            if prefer_compact:
+                fmt = "best[ext=mp4][height<=480]/best[ext=mp4]/best/bestvideo[ext=mp4][height<=480]"
+            else:
+                fmt = "best[ext=mp4]/best/bestvideo[ext=mp4]"
+
         args = [
             ytdlp,
             "--no-playlist",
             "--max-filesize", f"{int(max_mb)}M",
-            "-f", "best[ext=mp4]/best",
+            "-f", fmt,
             "-o", out_tmpl,
-            url,
         ]
+        if ffmpeg:
+            args += ["--ffmpeg-location", ffmpeg, "--merge-output-format", "mp4"]
+        host = (urlparse(url).hostname or "").lower()
+        if host.endswith(("bilibili.com", "b23.tv")):
+            bili_cookie = str(self._setting("module.bili_cookie", "") or "").strip()
+            if bili_cookie:
+                args += ["--add-header", f"Cookie: {bili_cookie}"]
         proxy = self._proxy()
         if proxy:
             args += ["--proxy", proxy]
+        args.append(url)
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -444,14 +494,69 @@ class ResourceService:
             )
             _, err = await asyncio.wait_for(proc.communicate(), timeout=180)
             if proc.returncode != 0:
-                return None, err.decode("utf-8", errors="replace").strip()[:200]
+                return None, err.decode("utf-8", errors="replace").strip()[:240]
             prefix = Path(out_tmpl).name.split(".%", 1)[0]
-            matches = sorted(self.cache_dir.glob(f"{prefix}.*"), key=lambda p: p.stat().st_size, reverse=True)
+            matches = sorted(
+                (p for p in self.cache_dir.glob(f"{prefix}.*") if p.is_file() and not p.name.endswith(".part")),
+                key=lambda p: p.stat().st_size,
+                reverse=True,
+            )
             if not matches:
                 return None, "yt-dlp 未输出文件"
-            return matches[0], ""
+            picked = matches[0]
+            # 清理可能残留的独立流碎片
+            for extra in matches[1:]:
+                with contextlib.suppress(Exception):
+                    extra.unlink(missing_ok=True)
+            return picked, ""
         except Exception as e:  # noqa: BLE001
             return None, str(e)[:200]
+
+    async def download_for_watch(self, url: str, *, max_mb: float = 60.0) -> dict[str, Any]:
+        """同步拉取公开视频到本地缓存，供模型原生观看（不直接发回 QQ）。"""
+        if not bool(self._setting("resources.enabled", True)):
+            return {"ok": False, "error": "网络资源拉取未启用"}
+        ok, err = validate_public_url(url)
+        if not ok:
+            return {"ok": False, "error": err}
+        self.cleanup_cache()
+        cap_mb = max(5.0, float(max_mb or 60.0))
+        local_path: Path | None = None
+        ct = ""
+        dl_err = ""
+        if _is_video_site(url):
+            local_path, dl_err = await self._download_via_ytdlp(url, max_mb=cap_mb, prefer_compact=True)
+            if local_path is not None:
+                ct = mimetypes.guess_type(local_path.name)[0] or "video/mp4"
+        else:
+            tmp_job = ResourceJob(
+                id=uuid.uuid4().hex[:10],
+                account_id="",
+                chat_id="",
+                url=str(url).strip(),
+                kind="video",
+            )
+            local_path, ct, dl_err = await self._download_http(tmp_job, int(cap_mb * 1024 * 1024))
+        if local_path is None or not local_path.is_file():
+            if dl_err.startswith("TOO_LARGE:"):
+                mb = dl_err.split(":", 1)[1]
+                return {"ok": False, "error": f"视频体积过大（{mb} MB，上限 {cap_mb:.0f} MB）"}
+            return {"ok": False, "error": dl_err or "视频下载失败"}
+        size_bytes = local_path.stat().st_size
+        size_mb = round(size_bytes / (1024 * 1024), 2)
+        if size_bytes > int(cap_mb * 1.25 * 1024 * 1024):
+            with contextlib.suppress(Exception):
+                local_path.unlink(missing_ok=True)
+            return {"ok": False, "error": f"视频体积过大（{size_mb} MB，上限 {cap_mb:.0f} MB）"}
+        mime = ct or mimetypes.guess_type(local_path.name)[0] or "video/mp4"
+        return {
+            "ok": True,
+            "path": str(local_path),
+            "mime": mime,
+            "size_bytes": size_bytes,
+            "size_mb": size_mb,
+            "file_name": local_path.name,
+        }
 
     async def _download_http(self, job: ResourceJob, max_bytes: int) -> tuple[Path | None, str, str]:
         """流式下载直链，返回 (local_path, content_type, error_reason)。"""

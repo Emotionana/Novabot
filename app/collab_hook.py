@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 SHELL_TOOLS = {"run_command", "run_workflow", "bash", "sh", "cmd", "powershell", "pwsh", "terminal", "exec"}
-WEB_TOOLS = {"search_web", "web_search", "fetch_url", "read_url_content", "novabot_web_search"}
+WEB_TOOLS = {"search_web", "web_search", "fetch_url", "read_url_content", "novabot_web_search", "novabot_watch_video"}
 READ_TOOLS = {
     "read_file", "view_file", "view_file_outline", "view_code_item",
     "list_dir", "find_by_name", "grep_search", "read_resource", "list_resources",

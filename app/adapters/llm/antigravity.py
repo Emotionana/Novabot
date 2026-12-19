@@ -1275,6 +1275,92 @@ class AntigravityAdapter(BaseAdapter):
             with contextlib.suppress(Exception):
                 audio_path.unlink(missing_ok=True)
 
+    async def watch_video(
+        self,
+        data: bytes | None = None,
+        mime: str = "video/mp4",
+        prompt: str = "",
+        *,
+        path: Path | str | None = None,
+        audio_path: Path | str | None = None,
+        max_tokens: int = 800,
+    ) -> str:
+        """通过 Antigravity CLI（read_file 原生多模态）直接观看视频画面与声音。"""
+        _ = max_tokens
+        command = self._resolve_command()
+        if not Path(command).is_file():
+            raise RuntimeError(f"找不到 agy：{command}")
+
+        tmp_dir = (Path("data") / "media" / "vision_tmp").resolve()
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_path: Path | None = None
+
+        if path is not None:
+            video_path = Path(path).resolve()
+            if not video_path.is_file():
+                raise RuntimeError(f"找不到视频文件：{video_path}")
+        elif data is not None:
+            ext = {
+                "video/mp4": ".mp4",
+                "video/webm": ".webm",
+                "video/quicktime": ".mov",
+                "video/x-matroska": ".mkv",
+                "video/x-flv": ".flv",
+                "video/mpeg": ".mpeg",
+                "video/avi": ".avi",
+                "video/x-msvideo": ".avi",
+                "video/3gpp": ".3gp",
+            }.get((mime or "").split(";")[0].lower(), ".mp4")
+            video_path = tmp_dir / f"vid_{uuid.uuid4().hex[:12]}{ext}"
+            video_path.write_bytes(data)
+            cleanup_path = video_path
+        else:
+            raise ValueError("watch_video 需要提供 data 或 path")
+
+        extra_audio = ""
+        if audio_path is not None:
+            ap = Path(audio_path).resolve()
+            if ap.is_file():
+                extra_audio = f"（如果该视频没有音轨，请同时调用 read_file 读取配套音频文件 {ap}）"
+
+        user_prompt = _clean(prompt) or (
+            "请结合视频的画面、文字/字幕与语音内容，客观清晰地总结这个视频讲了什么，包括核心主题、关键步骤或结论。"
+        )
+        model = self._vision_model()
+        app_data_dir = "novabot-agy"
+        proxy = _clean(self._get("llm.antigravity_proxy"))
+        timeout = min(210.0, max(120.0, float(self._get("llm.antigravity_timeout_sec", 120) or 120)))
+        watch_prompt = (
+            f"请调用 read_file 读取视频文件 {video_path}{extra_audio}，结合画面与声音，严格按以下要求回答：\n"
+            f"{user_prompt}\n"
+            "只输出最终结果纯文本，不要输出 Markdown，不要解释你调用了什么工具。"
+        )
+        loop_id = id(asyncio.get_running_loop())
+        lock = _VISION_LOCKS.setdefault(loop_id, asyncio.Lock())
+        try:
+            async with lock:
+                last_err = ""
+                for attempt in range(2):
+                    reply, err = await self._run_vision_turn(
+                        loop_id=loop_id,
+                        command=command,
+                        model=model,
+                        app_data_dir=app_data_dir,
+                        proxy=proxy,
+                        tmp_dir=tmp_dir,
+                        prompt=watch_prompt,
+                        timeout=timeout,
+                        force_new=(attempt > 0),
+                    )
+                    if reply:
+                        return reply
+                    last_err = err or "Antigravity 看视频返回为空"
+                raise RuntimeError(last_err)
+        finally:
+            if cleanup_path is not None:
+                with contextlib.suppress(Exception):
+                    cleanup_path.unlink(missing_ok=True)
+
     async def _run_vision_turn(
         self,
         *,
