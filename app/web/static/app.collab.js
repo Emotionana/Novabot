@@ -518,6 +518,11 @@ const formatTraeCatalog = (models) => {
 
 /* ---------- 4. 模型与联动 Tab 1：双底座与默认模型配置 ---------- */
 function buildBaseEnginesTab(values, dsh, onRefresh) {
+  const curAgentType = String(values['llm.agent_type'] || 'dsh').toLowerCase()
+  const isPureAgy = curAgentType === 'antigravity'
+  const collabOn = !isPureAgy && Boolean(values['collab.enabled'])
+  const curEngineMode = isPureAgy ? 'antigravity' : (collabOn ? 'collab' : 'dsh')
+
   const curModel = String(values['llm.dsh_model'] || 'deepseek-flash')
   const curProvider = String(values['llm.dsh_provider'] || '')
   let dshTraeProvider = (curProvider === 'trae' || curProvider === 'newapi') ? curProvider : 'newapi'
@@ -698,10 +703,6 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
   )
 
   // 右卡：反重力 Antigravity 底座（支持独立主底座或协同衍生）
-  const curAgentType = String(values['llm.agent_type'] || 'dsh').toLowerCase()
-  const isPureAgy = curAgentType === 'antigravity'
-  const collabOn = !isPureAgy && Boolean(values['collab.enabled'])
-  const curEngineMode = isPureAgy ? 'antigravity' : (collabOn ? 'collab' : 'dsh')
   const curAgyModel = String(values['llm.antigravity_model'] || 'gemini-4-neon')
   const agyEffortSel = h('select', { class: 's-select' })
   const agyModelSel = h('select', { class: 's-select' })

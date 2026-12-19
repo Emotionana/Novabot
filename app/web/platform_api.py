@@ -101,7 +101,7 @@ async def detect(request: Request):
     from ..settings import Settings
 
     cached = getattr(request.app.state, "platform_probe", None)
-    if cached and time.time() - float(cached.get("at") or 0) < 10:
+    if cached and time.time() - float(cached.get("at") or 0) < 60:
         return cached
     result = await probe(request.app.state.db, Settings(request.app.state.db))
     request.app.state.platform_probe = result

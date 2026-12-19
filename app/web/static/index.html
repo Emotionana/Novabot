@@ -11,7 +11,7 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="icon" type="image/png" href="/static/novabot-icon.png?v=20261207-02">
 <link rel="apple-touch-icon" href="/static/novabot-icon.png?v=20261207-02">
-<link rel="stylesheet" href="/static/app.css?v=20261220-021">
+<link rel="stylesheet" href="/static/app.css?v=20261220-021c">
 </head>
 <body>
 
@@ -25,8 +25,14 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
   </div>
   <nav class="nav" id="nav"></nav>
   <div class="sidebar-foot">
-    <span class="dot" id="status-dot"></span>
-    <span id="status-text">连接中…</span>
+    <div class="sidebar-status">
+      <span class="dot" id="status-dot"></span>
+      <span id="status-text">连接中…</span>
+    </div>
+    <button type="button" class="sidebar-theme-btn" id="sidebar-theme-btn" onclick="openThemePopover(this)" title="快速切换外观主题">
+      <span class="sidebar-theme-dot"></span>
+      <span>主题</span>
+    </button>
   </div>
 </aside>
 
@@ -65,13 +71,13 @@ try { var t = localStorage.getItem("novabot-theme"); if (t) document.documentEle
 
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.core.js?v=20261220-021"></script>
-<script src="/static/app.pages.js?v=20261220-021"></script>
-<script src="/static/app.collab.js?v=20261220-021"></script>
-<script src="/static/app.bili.js?v=20261220-021"></script>
-<script src="/static/app.live.js?v=20261220-021"></script>
-<script src="/static/app.chat.js?v=20261220-021"></script>
-<script src="/static/app.help.js?v=20261220-021"></script>
-<script src="/static/app.main.js?v=20261220-021"></script>
+<script src="/static/app.core.js?v=20261220-021c"></script>
+<script src="/static/app.pages.js?v=20261220-021c"></script>
+<script src="/static/app.collab.js?v=20261220-021c"></script>
+<script src="/static/app.bili.js?v=20261220-021c"></script>
+<script src="/static/app.live.js?v=20261220-021c"></script>
+<script src="/static/app.chat.js?v=20261220-021c"></script>
+<script src="/static/app.help.js?v=20261220-021c"></script>
+<script src="/static/app.main.js?v=20261220-021c"></script>
 </body>
 </html>

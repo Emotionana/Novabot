@@ -170,7 +170,7 @@ async function renderOverview() {
     ))
 
   const proSlot = h('div', { class: 'card', style: 'margin:0' },
-    h('div', { class: 'card-title' }, '生活'),
+    h('div', { class: 'card-title' }, '主动搭话与生活状态'),
     h('div', { class: 'muted', style: 'font-size:12px' }, '加载状态中…'))
   wrap.append(h('div', { class: 'overview-two-col' }, cfgCard, proSlot))
 
@@ -229,7 +229,7 @@ function tagOf(on, yes, no) {
 
 function proactiveCard(pro) {
   const card = h('div', { class: 'card' },
-    h('div', { class: 'card-title' }, '生活'))
+    h('div', { class: 'card-title' }, '主动搭话与生活状态'))
   if (!pro || !pro.ok) {
     card.append(h('div', { class: 'proactive-hint' }, '接口没响应'))
     return card
@@ -3362,27 +3362,55 @@ async function renderSettings() {
   settingsCache = { schema, values }
 
   if (settingsTopTab === 'system') {
-    const THEMES = [
-      { id: 'light',    name: '纸白', color: 'linear-gradient(135deg,#f6f4ef 0 46%,#4f6bed 54% 100%)' },
-      { id: 'mist',     name: '晨雾', color: 'linear-gradient(135deg,#f2f5f8 0 46%,#0f9d8f 54% 100%)' },
-      { id: 'rose',     name: '藕荷', color: 'linear-gradient(135deg,#fbf4f6 0 46%,#b35c86 54% 100%)' },
-      { id: 'dark',     name: '石墨', color: 'linear-gradient(135deg,#17161a 0 46%,#7c9cff 54% 100%)' },
-      { id: 'midnight', name: '深蓝', color: 'linear-gradient(135deg,#10182b 0 46%,#5b9cff 54% 100%)' },
-      { id: 'forest',   name: '墨绿', color: 'linear-gradient(135deg,#131b16 0 46%,#5cc08a 54% 100%)' },
-    ]
     const cur = document.documentElement.dataset.theme || 'light'
-    const themeRow = h('div', { class: 'theme-row' },
-      ...THEMES.map(t => h('button', {
-        class: 'theme-chip' + (t.id === cur ? ' on' : ''),
+    const themeGallery = h('div', { class: 'theme-gallery' },
+      ...NOVABOT_THEMES.map(t => h('button', {
+        type: 'button',
+        class: 'theme-card' + (t.id === cur ? ' on' : ''),
         'data-theme-id': t.id,
         onclick: () => setTheme(t.id),
       },
-        h('span', { class: 'theme-swatch', style: `background:${t.color}` }),
-        h('span', {}, t.name))))
+        h('div', { class: 'theme-preview', style: `background:${t.bg}` },
+          h('div', { class: 'theme-preview-side', style: `background:${t.side};border-right:1px solid ${t.border}` },
+            h('span', { class: 'theme-preview-dot', style: `background:${t.accent}` }),
+            h('span', { class: 'theme-preview-line', style: `background:${t.accent};opacity:.75;width:72%` }),
+            h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.22;width:58%` }),
+            h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.18;width:64%` }),
+          ),
+          h('div', { class: 'theme-preview-main' },
+            h('div', { class: 'theme-preview-top', style: `border-bottom:1px solid ${t.border}` },
+              h('span', { class: 'theme-preview-pill', style: `background:${t.grad}` }),
+              h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.18;width:36%` }),
+            ),
+            h('div', { class: 'theme-preview-cards' },
+              h('div', { class: 'theme-preview-card', style: `background:${t.surface};border:1px solid ${t.border}` },
+                h('span', { class: 'theme-preview-bar', style: `background:${t.grad}` }),
+                h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.32;width:70%` }),
+                h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.15;width:48%` }),
+              ),
+              h('div', { class: 'theme-preview-card', style: `background:${t.surface};border:1px solid ${t.border}` },
+                h('span', { class: 'theme-preview-line', style: `background:${t.accent};opacity:.55;width:50%` }),
+                h('span', { class: 'theme-preview-line', style: `background:${t.ink};opacity:.22;width:78%` }),
+              ),
+            ),
+          ),
+        ),
+        h('div', { class: 'theme-card-meta' },
+          h('div', { class: 'theme-card-head' },
+            h('span', { class: 'theme-card-dot', style: `background:${t.grad}` }),
+            h('span', { class: 'theme-card-name' }, t.name),
+            h('span', { class: 'theme-card-mode' }, t.mode),
+          ),
+          h('div', { class: 'theme-card-desc' }, t.desc),
+        ),
+      )))
 
     wrap.append(h('div', { class: 'card' },
-      h('div', { class: 'card-title' }, '界面外观主题', h('span', { class: 's-scope s-scope-global' }, '🌐 本机界面')),
-      themeRow))
+      h('div', { class: 'card-title' }, '界面外观主题',
+        h('span', { class: 's-scope s-scope-global' }, '🌐 本机界面'),
+        h('span', { class: 'badge' }, '4 浅色 · 4 深色 · 左下角随时切换')),
+      h('div', { class: 'hint', style: 'margin-bottom:12px' }, '每套主题均配备专属氛围光晕、着色侧栏与高对比卡片层次；点击任意预览卡立即生效。'),
+      themeGallery))
 
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'card-title' }, '全局运行开关与访问安全',
@@ -3713,11 +3741,52 @@ function filterSettings(q) {
   }
 }
 
+const NOVABOT_THEMES = [
+  { id: 'light',    name: '晴空靛蓝', mode: '浅色', desc: '清透冷瓷白 · 靛蓝极光', bg: '#eef3fc', side: '#e2ebfb', surface: '#ffffff', border: '#cddbf5', ink: '#17213a', accent: '#3b63f6', grad: 'linear-gradient(135deg,#3b63f6,#6366f1)' },
+  { id: 'mist',     name: '青瓷薄荷', mode: '浅色', desc: '玉青湖岚 · 翡翠清新',   bg: '#eaf6f4', side: '#d8efeb', surface: '#ffffff', border: '#bfe3dd', ink: '#122c2a', accent: '#0d9488', grad: 'linear-gradient(135deg,#0d9488,#06b6d4)' },
+  { id: 'rose',     name: '绯樱霞光', mode: '浅色', desc: '柔樱淡粉 · 玫瑰光韵',   bg: '#fdf0f5', side: '#f9dfea', surface: '#ffffff', border: '#efc6d7', ink: '#391829', accent: '#db2777', grad: 'linear-gradient(135deg,#db2777,#f43f5e)' },
+  { id: 'amber',    name: '琥珀暖阳', mode: '浅色', desc: '暖杏流金 · 焦糖晴光',   bg: '#fcf5ea', side: '#f6e7cf', surface: '#ffffff', border: '#ebd2ab', ink: '#37230d', accent: '#d97706', grad: 'linear-gradient(135deg,#d97706,#f59e0b)' },
+  { id: 'dark',     name: '星曜紫夜', mode: '深色', desc: '曜石深空 · 星云电紫',   bg: '#10121f', side: '#16192b', surface: '#1c2036', border: '#2e3456', ink: '#eef1ff', accent: '#818cf8', grad: 'linear-gradient(135deg,#6366f1,#a855f7)' },
+  { id: 'midnight', name: '深海极光', mode: '深色', desc: '午夜钴蓝 · 冰青极光',   bg: '#0a1426', side: '#0f1e38', surface: '#152746', border: '#254270', ink: '#e6f1ff', accent: '#38bdf8', grad: 'linear-gradient(135deg,#0ea5e9,#3b82f6)' },
+  { id: 'forest',   name: '森屿翡翠', mode: '深色', desc: '幽谷松墨 · 碧玉微光',   bg: '#0c1914', side: '#12251d', surface: '#173025', border: '#274d3c', ink: '#e5f7ee', accent: '#34d399', grad: 'linear-gradient(135deg,#10b981,#34d399)' },
+  { id: 'crimson',  name: '绯夜霓虹', mode: '深色', desc: '暗夜酒红 · 绯霞霓虹',   bg: '#1a0f16', side: '#251520', surface: '#2f1b28', border: '#502c43', ink: '#ffeaf2', accent: '#fb7185', grad: 'linear-gradient(135deg,#e11d48,#fb7185)' },
+]
+
 function setTheme(id) {
   document.documentElement.dataset.theme = id
   try { localStorage.setItem('novabot-theme', id) } catch {}
-  $$('.theme-chip').forEach(c => c.classList.toggle('on', c.dataset.themeId === id))
-  toast('主题已切换', 'ok')
+  $$('.theme-chip, .theme-card, .theme-pop-item').forEach(c => c.classList.toggle('on', c.dataset.themeId === id))
+  const found = NOVABOT_THEMES.find(t => t.id === id)
+  toast(`主题已切换：${found ? found.name : id}`, 'ok')
+}
+
+function openThemePopover(anchor) {
+  const existing = $('#theme-popover')
+  if (existing) { existing.remove(); return }
+  const cur = document.documentElement.dataset.theme || 'light'
+  const pop = h('div', { class: 'theme-popover', id: 'theme-popover' },
+    h('div', { class: 'theme-pop-head' },
+      h('span', {}, '快速切换主题'),
+      h('span', { class: 'muted', style: 'font-size:11px' }, '8 套配色')),
+    h('div', { class: 'theme-pop-grid' },
+      ...NOVABOT_THEMES.map(t => h('button', {
+        type: 'button',
+        class: 'theme-pop-item' + (t.id === cur ? ' on' : ''),
+        'data-theme-id': t.id,
+        onclick: () => { setTheme(t.id) },
+      },
+        h('span', { class: 'theme-pop-swatch', style: `background:linear-gradient(135deg,${t.side} 0 44%,${t.accent} 48% 100%)` }),
+        h('span', { class: 'theme-pop-meta' },
+          h('span', { class: 'theme-pop-name' }, t.name),
+          h('span', { class: 'theme-pop-mode' }, t.mode))))))
+  document.body.append(pop)
+  const onOut = (e) => {
+    if (!pop.contains(e.target) && (!anchor || !anchor.contains(e.target))) {
+      pop.remove()
+      document.removeEventListener('mousedown', onOut)
+    }
+  }
+  setTimeout(() => document.addEventListener('mousedown', onOut), 0)
 }
 
 async function save(key, value) {
