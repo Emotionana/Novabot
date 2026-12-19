@@ -3742,14 +3742,14 @@ function filterSettings(q) {
 }
 
 const NOVABOT_THEMES = [
-  { id: 'light',    name: '晴空靛蓝', mode: '浅色', desc: '清透冷瓷白 · 靛蓝极光', bg: '#eef3fc', side: '#e2ebfb', surface: '#ffffff', border: '#cddbf5', ink: '#17213a', accent: '#3b63f6', grad: 'linear-gradient(135deg,#3b63f6,#6366f1)' },
-  { id: 'mist',     name: '青瓷薄荷', mode: '浅色', desc: '玉青湖岚 · 翡翠清新',   bg: '#eaf6f4', side: '#d8efeb', surface: '#ffffff', border: '#bfe3dd', ink: '#122c2a', accent: '#0d9488', grad: 'linear-gradient(135deg,#0d9488,#06b6d4)' },
-  { id: 'rose',     name: '绯樱霞光', mode: '浅色', desc: '柔樱淡粉 · 玫瑰光韵',   bg: '#fdf0f5', side: '#f9dfea', surface: '#ffffff', border: '#efc6d7', ink: '#391829', accent: '#db2777', grad: 'linear-gradient(135deg,#db2777,#f43f5e)' },
-  { id: 'amber',    name: '琥珀暖阳', mode: '浅色', desc: '暖杏流金 · 焦糖晴光',   bg: '#fcf5ea', side: '#f6e7cf', surface: '#ffffff', border: '#ebd2ab', ink: '#37230d', accent: '#d97706', grad: 'linear-gradient(135deg,#d97706,#f59e0b)' },
-  { id: 'dark',     name: '星曜紫夜', mode: '深色', desc: '曜石深空 · 星云电紫',   bg: '#10121f', side: '#16192b', surface: '#1c2036', border: '#2e3456', ink: '#eef1ff', accent: '#818cf8', grad: 'linear-gradient(135deg,#6366f1,#a855f7)' },
-  { id: 'midnight', name: '深海极光', mode: '深色', desc: '午夜钴蓝 · 冰青极光',   bg: '#0a1426', side: '#0f1e38', surface: '#152746', border: '#254270', ink: '#e6f1ff', accent: '#38bdf8', grad: 'linear-gradient(135deg,#0ea5e9,#3b82f6)' },
-  { id: 'forest',   name: '森屿翡翠', mode: '深色', desc: '幽谷松墨 · 碧玉微光',   bg: '#0c1914', side: '#12251d', surface: '#173025', border: '#274d3c', ink: '#e5f7ee', accent: '#34d399', grad: 'linear-gradient(135deg,#10b981,#34d399)' },
-  { id: 'crimson',  name: '绯夜霓虹', mode: '深色', desc: '暗夜酒红 · 绯霞霓虹',   bg: '#1a0f16', side: '#251520', surface: '#2f1b28', border: '#502c43', ink: '#ffeaf2', accent: '#fb7185', grad: 'linear-gradient(135deg,#e11d48,#fb7185)' },
+  { id: 'light',    name: '晴空靛蓝', mode: '浅色', desc: '深海岩蓝侧栏 · 亮白锐利工作台', bg: '#ecf1f8', side: '#162036', surface: '#ffffff', border: '#c4d0e2', ink: '#0f172a', accent: '#2563eb', grad: 'linear-gradient(135deg,#2563eb,#4f46e5)' },
+  { id: 'mist',     name: '青瓷薄荷', mode: '浅色', desc: '深松青黛侧栏 · 清爽瓷白画布',   bg: '#ebf3f2', side: '#112f30', surface: '#ffffff', border: '#bad2ce', ink: '#0f172a', accent: '#0d9488', grad: 'linear-gradient(135deg,#0d9488,#0284c7)' },
+  { id: 'rose',     name: '绯樱霞光', mode: '浅色', desc: '莓果梅红侧栏 · 净白柔樱卡片',   bg: '#f6eff2', side: '#381629', surface: '#ffffff', border: '#dec3cf', ink: '#18181b', accent: '#e11d48', grad: 'linear-gradient(135deg,#e11d48,#db2777)' },
+  { id: 'amber',    name: '琥珀暖阳', mode: '浅色', desc: '深胡桃木侧栏 · 暖石精装白卡',   bg: '#f4efe7', side: '#2b1d12', surface: '#ffffff', border: '#d9cbb8', ink: '#1c1917', accent: '#d97706', grad: 'linear-gradient(135deg,#d97706,#ea580c)' },
+  { id: 'dark',     name: '星曜紫夜', mode: '深色', desc: '深炭石板分层 · 亮白高对比电紫', bg: '#10141f', side: '#090c14', surface: '#1b2234', border: '#33415c', ink: '#f8fafc', accent: '#6366f1', grad: 'linear-gradient(135deg,#6366f1,#8b5cf6)' },
+  { id: 'midnight', name: '深海极光', mode: '深色', desc: '深渊海蓝分层 · 冰青极光高亮',   bg: '#0c1424', side: '#060c18', surface: '#16233b', border: '#2d456b', ink: '#f8fafc', accent: '#0ea5e9', grad: 'linear-gradient(135deg,#0284c7,#38bdf8)' },
+  { id: 'forest',   name: '森屿翡翠', mode: '深色', desc: '中性墨石分层 · 翡翠高亮双色',   bg: '#111716', side: '#080e0c', surface: '#1c2623', border: '#314741', ink: '#f8fafc', accent: '#10b981', grad: 'linear-gradient(135deg,#059669,#14b8a6)' },
+  { id: 'crimson',  name: '绯夜霓虹', mode: '深色', desc: '中性暗炭分层 · 烈焰绯红点缀',   bg: '#151216', side: '#0c090d', surface: '#231d24', border: '#463847', ink: '#ffffff', accent: '#f43f5e', grad: 'linear-gradient(135deg,#e11d48,#fb7185)' },
 ]
 
 function setTheme(id) {
