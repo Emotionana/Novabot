@@ -18,9 +18,9 @@ READ_TOOLS = {
     "read_file", "view_file", "view_file_outline", "view_code_item",
     "list_dir", "find_by_name", "grep_search", "read_resource", "list_resources",
 }
-WRITE_TOOLS = {"write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "delete_file"}
+WRITE_TOOLS = {"write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "delete_file"}
 SUBAGENT_TOOLS = {"invoke_subagent", "define_subagent", "swarm"}
-MCP_CHAT_TOOLS = {"novabot_recall", "novabot_remember", "novabot_send_resource"}
+MCP_CHAT_TOOLS = {"novabot_recall", "novabot_remember", "novabot_send_resource", "novabot_watch_video"}
 BLOCKED_PARTS = {".git", ".env", "id_rsa", "id_ed25519", ".novabot-staging"}
 
 
@@ -34,7 +34,10 @@ def _allow() -> dict:
 
 def _extract_paths(args: dict) -> list[str]:
     out: list[str] = []
-    for k in ("Path", "TargetFile", "DirectoryPath", "SearchPath", "path", "file", "target"):
+    for k in (
+        "Path", "TargetFile", "DirectoryPath", "SearchPath",
+        "AbsolutePath", "File", "TargetDirectory", "path", "file", "target",
+    ):
         v = args.get(k)
         if isinstance(v, str) and v.strip():
             out.append(v.strip())
@@ -111,6 +114,9 @@ def evaluate_hook(payload: dict, policy: dict) -> dict:
             return _deny(f"账号隔离：禁止跨账号访问 {target_acc} 的数据。")
         if name in MCP_CHAT_TOOLS and privacy_on and not owner_private and cur_chat:
             target_chat = str(args.get("chat_id") or args.get("session_id") or "").strip()
+            if name == "novabot_watch_video" and not target_chat:
+                # 仅观看公开链接、不涉及跨会话数据时允许未填 chat_id；若填了则必须与当前会话一致
+                return _allow()
             if not target_chat or target_chat != cur_chat:
                 return _deny(f"隐私隔离：当前会话 {cur_chat} 禁止跨会话访问或写入 {target_chat or '其他会话'}。")
         return _allow()

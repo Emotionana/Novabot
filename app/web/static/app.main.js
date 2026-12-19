@@ -4,11 +4,11 @@
 const PAGES = [
   { id: 'overview',    group: '监控与日常', name: '运行概览',     icon: 'overview',  desc: '全局总控、链路拓扑、统计与主动速览', render: renderOverview },
   { id: 'workbench',   group: '监控与日常', name: '工作台',       icon: 'workbench', desc: '笔记、定时提醒、文档知识库与模块巡检', render: renderWorkbench },
-  { id: 'platform',    group: '智能与安全', name: '模型与联动',   icon: 'platform',  desc: 'DSH 底座、反重力功能替代与三场景对称策略表', render: renderPlatform },
+  { id: 'platform',    group: '智能与安全', name: '模型与联动',   icon: 'platform',  desc: '反重力 / DSH / TRAE / API 主底座、联动替代与三场景策略表', render: renderPlatform },
   { id: 'chat',        group: '智能与安全', name: '对话与行为',   icon: 'chat',      desc: '回复触发、拆条、真实性、互动行为与表情包', render: renderChat },
   { id: 'permissions', group: '智能与安全', name: '权限与审批',   icon: 'shield',    desc: '主人与白名单、唯一权限档位、自动审批与隐私边界', render: renderPermissionsCenter },
   { id: 'persona',     group: '角色与记忆', name: '人格与生活',   icon: 'persona',   desc: '人格卡、唤醒词、关系演化与一周作息主动私聊', render: renderPersona },
-  { id: 'voice',       group: '角色与记忆', name: '语音与媒体',   icon: 'voice',     desc: 'TTS 引擎与参考音库、视觉看图与 Whisper 语音转写', render: renderVoice },
+  { id: 'voice',       group: '角色与记忆', name: '语音与媒体',   icon: 'voice',     desc: 'TTS 语音合成、平台原生看图/听语音/看视频与资源分发', render: renderVoice },
   { id: 'memory',      group: '角色与记忆', name: '记忆与人物',   icon: 'memory',    desc: '海马体原话、长期事实、人物画像与向量引擎', render: renderMemory },
   { id: 'gateway',     group: '通道与系统', name: '账号与扩展',   icon: 'gateway',   desc: 'QQ 账号连接、协议插件下载与翻唱/B站/文件扩展', render: renderGateway },
   { id: 'settings',    group: '通道与系统', name: '系统与参数总表', icon: 'settings', desc: '外观主题、全局安全、备份恢复与全量参数总表', render: renderSettings },
@@ -67,13 +67,15 @@ function go(id, subTab = '') {
       h('div', { class: 'skeleton', style: 'width:140px' }),
       h('div', { class: 'skeleton', style: 'width:220px;height:11px' }))))
   const page = PAGES.find(p => p.id === id) || PAGES[0]
-  // 并行刷新覆盖摘要，不再阻塞页面主渲染
-  refreshOverridesSummary(currentAccount).catch(() => {})
-  Promise.resolve(page.render()).catch(e => {
+  // 先刷新当前账号覆盖摘要再渲染，避免作用域徽章短暂闪现旧账号数据
+  refreshOverridesSummary(currentAccount).catch(() => {}).finally(() => {
     if (seq !== _navSeq) return
-    main.innerHTML = ''
-    main.append(h('div', { class: 'main-inner' },
-      emptyState('加载失败', e.message, 'info')))
+    Promise.resolve(page.render()).catch(e => {
+      if (seq !== _navSeq) return
+      main.innerHTML = ''
+      main.append(h('div', { class: 'main-inner' },
+        emptyState('加载失败', e.message, 'info')))
+    })
   })
 }
 
@@ -197,7 +199,7 @@ async function moveAccount(fromId, toId) {
 }
 
 async function renameAccount(a) {
-  const name = prompt('给这个 bot 改个名字（会用于 DSH 工作区 Novabot·名字）', a.name || '')
+  const name = prompt('给这个 Bot 改个名字（会用于界面标签与独立工作区命名）', a.name || '')
   if (name === null) return
   const clean = name.trim()
   if (!clean) return toast('名字不能为空', 'err')

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import time
@@ -306,9 +307,20 @@ class GatewayManager:
 
     async def remove_account(self, acc_id: str) -> None:
         rt = self.accounts.pop(acc_id, None)
-        if rt and rt.client:
+        if rt is None:
+            return
+        if rt.client:
             await rt.client.stop()
-            log.info("账号 %s 已移除", acc_id)
+        if rt.pipeline is not None:
+            for attr in ("llm", "voice"):
+                obj = getattr(rt.pipeline, attr, None)
+                closer = getattr(obj, "close", None)
+                if callable(closer):
+                    with contextlib.suppress(Exception):
+                        res = closer()
+                        if asyncio.iscoroutine(res):
+                            await res
+        log.info("账号 %s 已移除", acc_id)
 
     def get(self, acc_id: str) -> AccountRuntime | None:
         return self.accounts.get(acc_id)
@@ -583,7 +595,9 @@ class GatewayManager:
                         )
                         if row and row["name"]:
                             name = str(row["name"])
-                    if not name and qq == str(self.settings.get("gateway.bot_qq") or ""):
+                    rt_self = self.accounts.get(msg.account_id)
+                    self_qq = str(getattr(rt_self, "bot_qq", "") or self.settings.get("gateway.bot_qq") or "")
+                    if not name and self_qq and qq == self_qq:
                         row = db.query_one("SELECT name FROM accounts WHERE id = ?", [msg.account_id])
                         if row and row["name"]:
                             name = str(row["name"])
@@ -696,8 +710,9 @@ class GatewayManager:
                         rt.errors += 1
                         rt.last_error = str(e)[:200]
                         log.warning("语音发送失败（%s），补发文字：%s", rt.id, e)
-                        if text:
-                            sent = await rt.client.send(to_outbound(chat_id, text))
+                        fallback_txt = text or bare.voice_fallback_text
+                        if fallback_txt:
+                            sent = await rt.client.send(to_outbound(chat_id, fallback_txt))
                             if index == 0:
                                 self._record_sent_id(rt, result, sent)
                             rt.sent += 1
@@ -821,6 +836,10 @@ class GatewayManager:
             except Exception:  # noqa: BLE001
                 pass
         p.llm = new
+        for sub_name in ("attention", "media", "stickers", "actions"):
+            sub = getattr(p, sub_name, None)
+            if sub is not None and hasattr(sub, "llm"):
+                sub.llm = new
         if new is not None:
             log.info("账号 %s 的模型已热更新：%s @ %s", rt.id, type(new).__name__, getattr(new, "endpoint", ""))
 

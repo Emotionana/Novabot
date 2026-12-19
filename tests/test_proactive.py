@@ -525,6 +525,7 @@ async def test_tick_handles_generate_timeout_and_status_health(db, settings, mem
 @pytest.mark.asyncio
 async def test_stream_worker_close_does_not_leak_cancelled_error():
     import asyncio
+
     from app.adapters.llm.antigravity import _StreamWorker
 
     class FakeProc:

@@ -43,9 +43,16 @@ class DryChatIn(BaseModel):
 async def collab_status(request: Request, account_id: str = ""):
     """返回 DSH 主底座状态 + 反重力 CLI 可用性 + 当前账号衍生联动与审批摘要。"""
     db = request.app.state.db
-    st = Settings(db, account_id=account_id)
+    acc_eff = str(account_id or "").strip()
+    if not acc_eff:
+        row = db.query_one("SELECT id FROM accounts WHERE enabled = 1 ORDER BY sort_order, id LIMIT 1")
+        if row and row["id"]:
+            acc_eff = str(row["id"])
+    st = Settings(db, account_id=acc_eff)
     owner = str(st.get("security.owner_qq") or "")
-    default_cmd = str(Path.home() / ".gemini" / "bin" / "agy.exe")
+    import os as _os
+
+    default_cmd = str(Path.home() / ".gemini" / "bin" / ("agy.exe" if _os.name == "nt" else "agy"))
     cmd = str(st.get("llm.antigravity_command") or default_cmd).strip()
     agy_found = Path(cmd).is_file() or bool(shutil.which(cmd))
 
@@ -70,8 +77,14 @@ async def collab_status(request: Request, account_id: str = ""):
     pending_collab = center.list_requests(account_id=account_id, status="pending", limit=50)
     pending_files = FileService(db, st, account_id).pending()
 
+    agent_on = bool(st.get("llm.agent_enabled"))
+    agent_type = str(st.get("llm.agent_type") or "dsh").strip().lower()
+    is_pure_agy = bool(agent_on and agent_type == "antigravity")
     return {
         "ok": True,
+        "agent_enabled": agent_on,
+        "agent_type": agent_type if agent_on else "api",
+        "is_pure_antigravity": is_pure_agy,
         "dsh": dsh,
         "antigravity": {
             "installed": agy_found,
@@ -228,7 +241,7 @@ async def dry_chat(req: DryChatIn, request: Request):
             permissions=sim["caps"],
             sender_qq=sender,
             profile_id=sim["profile"],
-            session_id=f"dryrun:{chat_id}",
+            session_id=chat_id,
             account_id=acc,
             stateless=True,
             max_tokens=int(st.get("llm.max_tokens") or 300),

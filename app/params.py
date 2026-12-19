@@ -391,9 +391,9 @@ defparam(
     desc="agy 的 app_data_dir；用 antigravity 才能和 IDE 共用会话",
 )
 defparam(
-    "llm.antigravity_proxy", "反重力代理", "str", "http://127.0.0.1:10808",
+    "llm.antigravity_proxy", "反重力代理", "str", "",
     group="模型", level="advanced",
-    desc="agy 访问 Gemini 使用的代理；留空则继承环境变量",
+    desc="agy 访问 Gemini 使用的代理；留空则继承系统/环境变量（有代理时可填如 http://127.0.0.1:10808）",
 )
 defparam(
     "llm.antigravity_timeout_sec", "反重力超时", "int", 180,
@@ -480,7 +480,7 @@ _SCENE_AGY_MODEL_OPTIONS = [
     ("", "跟随反重力默认模型"),
     ("gemini-4-neon", "Gemini 4 Neon"),
     ("gemini-4-carbon", "Gemini 4 Carbon"),
-    ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+    ("gemini-helium", "Gemini Helium（轻量推荐）"),
     ("gemini-4-argon", "Gemini 4 Argon"),
     ("gemini-3.8-flash", "Gemini 3.8 Flash"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
@@ -537,10 +537,10 @@ defparam(
     desc="其他人私聊启用反重力时的思考强度；空值跟随反重力默认挡位",
 )
 defparam(
-    "collab.group_agy_model", "群聊反重力模型", "str", "gemini-4-hydrogen",
+    "collab.group_agy_model", "群聊反重力模型", "str", "gemini-helium",
     group="联动", level="basic", order=36,
     options=_SCENE_AGY_MODEL_OPTIONS,
-    desc="群聊启用反重力时单独指定的模型；默认 Gemini 4 Hydrogen，空值跟随反重力默认模型",
+    desc="群聊启用反重力时单独指定的模型；默认 Gemini Helium，空值跟随反重力默认模型",
 )
 defparam(
     "collab.group_agy_effort", "群聊反重力挡位", "enum", "low",
@@ -2009,6 +2009,12 @@ defparam(
     "proactive.only_owner", "只找主人", "bool", False,
     group="生活",
     desc="开了就完全不碰其他人",
+)
+defparam(
+    "proactive.tick_timeout_sec", "单轮扫描超时", "int", 420,
+    group="生活", level="advanced", unit="秒",
+    desc="单轮主动生活扫描与生成的最长耗时，超时后自动放弃本轮防止阻塞",
+    min=60, max=3600,
 )
 
 # ===========================================================================

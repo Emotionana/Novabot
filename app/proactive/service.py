@@ -235,6 +235,20 @@ class ProactiveService:
                 )
                 continue
 
+            global_master = bool(self._setting(self.settings, "runtime.master_enabled", True))
+            if not dry_run and not global_master:
+                decisions.append(
+                    {
+                        "account_id": acc,
+                        "qq": cand.qq,
+                        "name": cand.name,
+                        "score": cand.score,
+                        "status": "skipped",
+                        "reason": "全局总开关关着",
+                    }
+                )
+                continue
+
             gen_timeout = max(
                 30.0,
                 min(

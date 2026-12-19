@@ -162,8 +162,8 @@ class BridgeTestReq(BaseModel):
 
 
 @router.post("/bridge/test")
-async def bridge_test(req: BridgeTestReq):
-    """只探测桥接服务的 /health，不触发模型生成。"""
+async def bridge_test(req: BridgeTestReq, request: Request):
+    """只探测桥接服务的 /health 或 /models，不触发模型生成。"""
     endpoint = str(req.endpoint or "").strip().rstrip("/")
     if not endpoint:
         return {"ok": False, "error": "还没有填写桥接地址"}
@@ -173,21 +173,33 @@ async def bridge_test(req: BridgeTestReq):
         base = endpoint[: -len("/novabot/api/chat")]
     elif endpoint.endswith("/v1"):
         base = endpoint
-        endpoint = endpoint + "/chat/completions"
     else:
         base = endpoint
+    token = str(req.token or "").strip()
+    if token == "••••••":
+        # 前端展示的是脱敏占位时，回退读取已保存的真实密钥
+        s = _settings(request, "")
+        if req.platform == "trae":
+            token = str(s.get("llm.trae_bridge_token") or "").strip()
+        elif req.platform == "openai":
+            token = str(s.get("llm.openai_bridge_api_key") or "").strip()
+        else:
+            token = str(s.get("llm.agent_token") or "").strip()
     started = time.perf_counter()
     try:
         import httpx
 
         headers = {}
-        if req.token:
-            headers["Authorization"] = f"Bearer {req.token}"
-            headers["X-Platform-Token"] = req.token
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+            headers["X-Platform-Token"] = token
         async with httpx.AsyncClient(timeout=5.0) as client:
-            target = base + "/health"
             if req.platform == "openai":
-                target = base + "/models"
+                target = base + ("/models" if base.endswith("/v1") else "/v1/models")
+            elif req.platform == "dsh" or endpoint.endswith("/novabot/api/chat"):
+                target = base + "/novabot/api/health"
+            else:
+                target = base + "/health"
             r = await client.get(target, headers=headers)
         latency = round((time.perf_counter() - started) * 1000)
         text = r.text[:300].replace("\n", " ")
@@ -245,7 +257,8 @@ async def openai_models(req: OpenAIModelsReq, request: Request):
 
     s = _settings(request, req.account_id)
     base_url = (req.base_url or "").strip() or str(s.get("llm.openai_bridge_base_url") or "").strip()
-    api_key = (req.api_key or "").strip() or str(s.get("llm.openai_bridge_api_key") or "").strip()
+    raw_key = (req.api_key or "").strip()
+    api_key = ("" if raw_key == "••••••" else raw_key) or str(s.get("llm.openai_bridge_api_key") or "").strip()
     return await discover_openai_models(base_url, api_key)
 
 

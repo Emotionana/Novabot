@@ -48,10 +48,89 @@ async function renderOverview() {
 
   const dshHealthy = Boolean(col?.dsh?.healthy)
   const collabOn = Boolean(col?.collab_enabled)
+  const isPureAgy = Boolean(col?.is_pure_antigravity || info?.is_pure_antigravity || col?.owner_plan?.agent_type === 'antigravity')
+  const agyInstalled = Boolean(col?.antigravity?.installed)
+  const agyModel = col?.antigravity?.model || 'gemini-4-neon'
+  const agyEffort = String(col?.antigravity?.effort || 'low').toUpperCase()
   const apprMode = col?.approval?.mode || 'owner_auto'
   const apprLabel = apprMode === 'novabot_auto' ? 'Novabot 自动审批' : (apprMode === 'owner_auto' ? '主人自动放行' : (apprMode === 'manual_all' ? '全部手动审批' : '严格拦截'))
 
-  // 四节点实时架构链路态势条
+  // 首次上手与插件更新快捷横幅（异步检测，全部就绪且无更新时自动不显示）
+  const onboardingSlot = h('div', {})
+  wrap.append(onboardingSlot)
+  api('/api/help/guide' + accQuery()).then((gd) => {
+    if (mySeq !== _navSeq || !onboardingSlot.isConnected || !gd || !gd.ok) return
+    const list = gd.checklist || []
+    const doneCnt = list.filter(x => x.done).length
+    const pItems = (gd.plugins && gd.plugins.items) || []
+    const needsUpd = pItems.filter(p => p.needs_update)
+    const missingForDetected = pItems.filter(p => p.runtime_detected && !p.installed)
+    if (doneCnt >= list.length && !needsUpd.length && !missingForDetected.length) return
+
+    const autoBtn = h('button', {
+      class: 'btn btn-primary btn-sm',
+      onclick: async () => {
+        autoBtn.disabled = true
+        autoBtn.textContent = '正在检测并安装…'
+        const r = await api('/api/help/plugins/auto-setup' + accQuery(), { method: 'POST', body: {} })
+          .catch(e => ({ ok: false, error: e.message }))
+        autoBtn.disabled = false
+        autoBtn.textContent = '⚡ 一键检测并安装/更新插件'
+        const errs = (r && r.errors) || {}
+        const errKeys = Object.keys(errs)
+        if (!r || (!r.ok && errKeys.length)) {
+          const detail = errKeys.map(k => `[${k}] ${errs[k]}`).join('\n\n') || (r && r.error) || '自动安装失败'
+          showNoticeModal('部分插件自动安装失败 / Plugin Auto-Setup Error', detail, 'err', {
+            aiPrompt: `请帮我排查并完成 Novabot 插件自动安装与连接。\n报错详情：\n${detail}`,
+          })
+          return
+        }
+        toast((r && r.summary) || '插件已自动安装并连接', 'ok')
+        invalidateApiCache()
+        renderOverview()
+      },
+    }, '⚡ 一键检测并安装/更新插件')
+
+    const subText = needsUpd.length
+      ? `检测到 ${needsUpd.map(p => p.id.toUpperCase()).join(' / ')} 插件有新版本可用，可一键覆盖更新。`
+      : (missingForDetected.length
+        ? `检测到本机已安装 ${missingForDetected.map(p => p.id.toUpperCase()).join(' / ')}，可一键自动装好插件并连通。`
+        : `新设备上手进度 ${doneCnt}/${list.length}，点击一键安装插件或打开安装向导快速完成配置。`)
+
+    onboardingSlot.innerHTML = ''
+    onboardingSlot.append(h('div', { class: 'onboarding-banner' },
+      h('div', {},
+        h('div', { class: 'onboarding-banner-title' },
+          needsUpd.length ? '🔄 检测到底座插件新版本' : '🚀 首次使用与插件快速就绪',
+          h('span', { class: 'badge' }, `${doneCnt}/${list.length}`)),
+        h('div', { class: 'onboarding-banner-sub' }, subText)),
+      h('div', { class: 'onboarding-actions' },
+        autoBtn,
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openHelpModal('install') }, '打开安装索引'),
+        h('button', { class: 'btn btn-ghost btn-sm', onclick: () => openHelpModal('agent') }, 'AI 一键安装'))))
+  }).catch(() => {})
+
+  // 四节点实时架构链路态势条（根据当前主底座动态适配，纯反重力模式下不再误报“等待 DSH 插件”）
+  const engineNode3 = isPureAgy
+    ? h('div', { class: 'arch-node is-primary', style: 'cursor:pointer', onclick: () => go('platform') },
+        h('div', { class: 'arch-node-head' }, '③ 反重力独立主底座',
+          h('span', { class: 'tag ' + (agyInstalled ? 'ok' : 'warn') }, agyInstalled ? '已就绪' : '未检测到 CLI')),
+        h('div', { class: 'arch-node-desc' }, `模型：${agyModel} (${agyEffort}) · 独立对话、MCP 与原生多模态`))
+    : h('div', { class: 'arch-node is-primary', style: 'cursor:pointer', onclick: () => go('platform') },
+        h('div', { class: 'arch-node-head' }, '③ DSH 默认主底座',
+          h('span', { class: 'tag ' + (dshHealthy ? 'ok' : 'warn') }, dshHealthy ? '在线连接' : '等待插件')),
+        h('div', { class: 'arch-node-desc' }, '常规会话、工作区、视觉理解与兜底执行'))
+
+  const engineNode4 = isPureAgy
+    ? h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('voice') },
+        h('div', { class: 'arch-node-head' }, '④ 多模态与备用底座',
+          h('span', { class: 'tag ok' }, '平台原生')),
+        h('div', { class: 'arch-node-desc' }, `看图 / 听语音 / 唤醒看视频 · DSH 备用：${dshHealthy ? '在线' : '未启用'}`))
+    : h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('platform') },
+        h('div', { class: 'arch-node-head' }, '④ 反重力衍生层',
+          h('span', { class: 'tag ' + (collabOn ? 'accent' : '') }, collabOn ? '按勾选启用' : '未启用（走 DSH）')),
+        h('div', { class: 'arch-node-desc' }, collabOn ? `模型：${agyModel}` : '可选按功能替代思考/回复/受控读写'))
+
   wrap.append(h('div', { class: 'arch-topology' },
     h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('gateway') },
       h('div', { class: 'arch-node-head' }, '① QQ 接入网关',
@@ -61,14 +140,8 @@ async function renderOverview() {
       h('div', { class: 'arch-node-head' }, '② 权限与审批核',
         h('span', { class: 'tag ' + (col?.pending_count ? 'warn' : 'ok') }, col?.pending_count ? `${col.pending_count} 待批` : apprLabel)),
       h('div', { class: 'arch-node-desc' }, 'PermissionService 唯一权限来源 · 每轮重算 caps')),
-    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('platform') },
-      h('div', { class: 'arch-node-head' }, '③ DSH 默认主底座',
-        h('span', { class: 'tag ' + (dshHealthy ? 'ok' : 'warn') }, dshHealthy ? '在线连接' : '等待插件')),
-      h('div', { class: 'arch-node-desc' }, '常规会话、工作区、视觉理解与兜底执行')),
-    h('div', { class: 'arch-node', style: 'cursor:pointer', onclick: () => go('platform') },
-      h('div', { class: 'arch-node-head' }, '④ 反重力衍生层',
-        h('span', { class: 'tag ' + (collabOn ? 'accent' : '') }, collabOn ? '按勾选启用' : '未启用（走 DSH）')),
-      h('div', { class: 'arch-node-desc' }, collabOn ? `模型：${col?.antigravity?.model || 'gemini-4-neon'}` : '可选按功能替代思考/回复/受控读写')),
+    engineNode3,
+    engineNode4,
   ))
 
   // 第二阶段分段槽位：先放占位，统计与生活状态异步到达后无感填入
@@ -82,6 +155,10 @@ async function renderOverview() {
   )
   wrap.append(statGrid)
 
+  const runModeTag = isPureAgy
+    ? h('span', { class: 'tag ok' }, '纯反重力独立主底座')
+    : (collabOn ? h('span', { class: 'tag ok' }, 'DSH × 反重力协同') : h('span', { class: 'tag' }, '常规 DSH / API'))
+
   const cfgCard = h('div', { class: 'card', style: 'margin:0' },
     h('div', { class: 'card-title' }, '当前生效配置'),
     h('dl', { class: 'kv-grid' },
@@ -89,7 +166,7 @@ async function renderOverview() {
       h('dt', {}, '主模型底座'), h('dd', {}, info.llm_default || h('span', { class: 'tag' }, '未配置')),
       h('dt', {}, '当前人格'), h('dd', {}, info.persona_default || h('span', { class: 'tag' }, '未配置')),
       h('dt', {}, '语音合成'), h('dd', {}, tagOf(info.voice_enabled, '开', '关')),
-      h('dt', {}, '反重力衍生联动'), h('dd', {}, tagOf(collabOn, '已开启', '常规纯 DSH')),
+      h('dt', {}, '运行模式'), h('dd', {}, runModeTag),
     ))
 
   const proSlot = h('div', { class: 'card', style: 'margin:0' },
@@ -339,7 +416,7 @@ function gotoModule(m) {
   if (!target) return toast('这个模块没有可调参数', '')
   if (target.page) return go(target.page)
   try { localStorage.setItem('novabot-settings-group', target.group) } catch {}
-  go('settings')
+  go('settings', 'expert')
 }
 
 async function renderWorkbench() {
@@ -1263,10 +1340,10 @@ async function renderMemory() {
       h('div', { class: 'card-title' }, '海马体记忆与蒸馏策略'),
       settingSwitchRow('memory.enabled', '启用记忆系统', '关闭后不再写入或检索长期记忆', v, { def: true, onAfter: renderMemory }),
       settingSwitchRow('memory.distill_enabled', '启用后台自动蒸馏', '定时从原始对话提炼长期事实与摘要', v, { def: true, onAfter: renderMemory }),
-      settingNumberRow('memory.recall_chars', '单轮检索注入上限', '拼进 prompt 的记忆字数预算', v, { min: 100, max: 4000, def: 300, unit: '字', onAfter: renderMemory }),
+      settingNumberRow('memory.recall_chars', '单轮检索注入上限', '拼进 prompt 的记忆字数预算', v, { min: 100, max: 3000, def: 300, unit: '字', onAfter: renderMemory }),
       settingNumberRow('memory.tier1_half_life_days', '短期记忆半衰期 (T1)', '', v, { min: 1, max: 365, def: 7, unit: '天', onAfter: renderMemory }),
       settingNumberRow('memory.tier2_half_life_days', '中期记忆半衰期 (T2)', '', v, { min: 1, max: 730, def: 30, unit: '天', onAfter: renderMemory }),
-      settingNumberRow('memory.tier3_half_life_days', '长期记忆半衰期 (T3)', '', v, { min: 1, max: 3650, def: 180, unit: '天', onAfter: renderMemory }),
+      settingNumberRow('memory.tier3_half_life_days', '长期记忆半衰期 (T3)', '', v, { min: 1, max: 3650, def: 90, unit: '天', onAfter: renderMemory }),
       settingSwitchRow('memory.emotion_enabled', '启用情绪判定', '', v, { def: true, onAfter: renderMemory }),
       settingSwitchRow('memory.graph_enabled', '启用关系联想图', '', v, { def: true, onAfter: renderMemory }),
       settingSwitchRow('memory.vector_enabled', '启用语义向量检索', '', v, { def: true, onAfter: renderMemory })))
@@ -1453,9 +1530,9 @@ async function renderMemory() {
   const tierTag = (tier) => {
     const n = Number(tier)
     if (n === 0) return h('span', { class: 'tag ok' }, '永久')
-    if (n === 1) return h('span', { class: 'tag' }, '长期')
+    if (n === 1) return h('span', { class: 'tag' }, '短期')
     if (n === 2) return h('span', { class: 'tag' }, '中期')
-    return h('span', { class: 'tag' }, '短期')
+    return h('span', { class: 'tag ok' }, '长期')
   }
 
   const item = (who, text, at, extra) => h('div', { class: 'memory-item' },
@@ -1488,7 +1565,7 @@ async function renderMemory() {
     content.append(h('div', { class: 'card memory-tip' },
       h('div', { class: 'card-title' }, '分区说明'),
       h('div', { class: 'memory-tip-row' }, h('b', {}, '对话'), '原始消息，按时间倒序；蒸馏后仍保留。'),
-      h('div', { class: 'memory-tip-row' }, h('b', {}, '事实'), '从对话提炼的长期事实，T0 永久、T1 长期、T2 中期、T3 短期。'),
+      h('div', { class: 'memory-tip-row' }, h('b', {}, '事实'), '从对话提炼的长期事实，T0 永久、T1 短期（7天）、T2 中期（30天）、T3 长期（90天）。'),
       h('div', { class: 'memory-tip-row' }, h('b', {}, '摘要'), '按时间段压缩的 gist，层级越高越概括。'),
       h('div', { class: 'memory-tip-row' }, h('b', {}, '人物'), '每个人的画像、别名、消息数和最后出现时间。'),
       h('div', { class: 'memory-tip-row' }, h('b', {}, '知识'), '导入的 md/txt/pdf/docx 文档知识库。'),
@@ -2045,16 +2122,23 @@ async function renderGateway() {
   ])
   if (mySeq !== _navSeq) return
   const v = valsResp.values || {}
-  wrap.append(h('div', { class: 'card' },
+  const gwCard = h('div', { class: 'card' },
     h('div', { class: 'card-title' }, '全局协议接入与自启配置'),
     settingSwitchRow('gateway.enabled', '启用 QQ / 平台接入总开关', '关闭后不连接任何 OneBot 端口（重启生效）', v, { restart: true, onAfter: renderGateway }),
-    settingSwitchRow('gateway.backend_autostart', '自动拉起连接插件（SnowLuma 等）', '启动时若检测端口未监听则自动启动下方命令', v, { onAfter: renderGateway })))
+    settingSwitchRow('gateway.backend_autostart', '自动拉起连接插件（SnowLuma 等）', '启动时若检测端口未监听则自动启动下方命令', v, { onAfter: renderGateway }))
+  if (v['gateway.backend_autostart']) {
+    gwCard.append(
+      settingTextRow('gateway.backend_command', '自启命令', '例如 SnowLuma / NapCat 启动脚本路径', v, { placeholder: '如 start.bat 或可执行文件路径', onAfter: renderGateway }),
+      settingTextRow('gateway.backend_workdir', '自启工作目录', '留空则默认在命令所在目录运行', v, { placeholder: '留空自动推断', onAfter: renderGateway }),
+      settingNumberRow('gateway.backend_check_port', '端口监听检测', '启动前检查该端口，已在监听则跳过重复拉起', v, { min: 0, max: 65535, def: 6700, onAfter: renderGateway }))
+  }
+  wrap.append(gwCard)
   wrap.append(await pluginDownloaderCard())
 
   if (!st.enabled) {
     wrap.append(h('div', { class: 'notice' },
       icon('info'),
-      h('div', {}, '接入总开关关着。到「设置 - 接入」把「启用接入」打开，再回来这里加账号。')))
+      h('div', {}, '接入总开关关着。打开上方「启用 QQ / 平台接入总开关」并重启服务后即可添加账号。')))
     return
   }
 
@@ -2225,6 +2309,14 @@ async function renderGateway() {
 let settingsCache = null
 
 async function renderProactive(container = null) {
+  const reloadSelf = () => {
+    if (container && container.isConnected) {
+      container.innerHTML = ''
+      renderProactive(container)
+    } else {
+      renderProactive()
+    }
+  }
   const wrap = container || (() => {
     const main = $('#main')
     main.innerHTML = ''
@@ -2249,7 +2341,7 @@ async function renderProactive(container = null) {
     const r = await api('/api/settings/set', { method: 'POST', body: { key, value, account_id: acc } }).catch(e => ({ ok: false, error: e.message }))
     if (!r.ok) return toast(r.error || '保存失败', 'err')
     toast('已保存', 'ok')
-    if (reload) renderProactive()
+    if (reload) reloadSelf()
   }
   const toggle = (key, label, desc, checked) => {
     const cb = h('input', { type: 'checkbox' }); cb.checked = Boolean(checked)
@@ -2366,14 +2458,14 @@ async function renderProactive(container = null) {
           .catch(e => ({ ok: false, error: e.message }))
         save.disabled = false
         if (!r.ok) return toast(r.error || '保存失败', 'err')
-        toast('作息已保存', 'ok'); renderProactive()
+        toast('作息已保存', 'ok'); reloadSelf()
       } }, '保存这一天')
       const reset = h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => {
         if (!confirm(`把${day.name}恢复成默认模板？`)) return
         const r = await api('/api/life/schedule', { method: 'POST', body: { account_id: acc, weekday: selected, reset: true } })
           .catch(e => ({ ok: false, error: e.message }))
         if (!r.ok) return toast(r.error || '重置失败', 'err')
-        toast('已恢复模板', 'ok'); renderProactive()
+        toast('已恢复模板', 'ok'); reloadSelf()
       } }, '恢复模板')
       editor.append(rows, h('div', { class: 'life-schedule-actions' }, add, save, reset))
     }
@@ -2466,10 +2558,13 @@ async function renderProactive(container = null) {
     number('proactive.min_days', '认识至少', '新联系人先观察', 1, '天'),
     number('proactive.score_threshold', '候选分阈值', '越高越挑人', 0.05, '分'),
     number('proactive.max_chars', '单条长度', '主动消息最多多长', 1, '字'),
+    number('proactive.backoff_base_days', '被忽略退避基数', '对方没回时自动加长间隔的天数基数', 0.5, '天'),
+    number('proactive.habit_days', '习惯统计天数', '用最近多少天的聊天记录学习对方作息', 1, '天'),
+    number('proactive.tick_sec', '后台扫描周期', '每隔多少秒检查一次主动候选', 30, '秒'),
     h('div', { class: 'hint' }, '主动时段按账号时区：08–11、11–14、14–18、18–23；每个时段单独限额，23–08 安静。')))
 
   const logs = await api('/api/proactive/logs?limit=40').catch(() => ({ logs: [] }))
-  const mineLogs = (logs.logs || []).filter(x => (x.account_id || '') === acc).slice(0, 15)
+  const mineLogs = (logs.logs || []).filter(x => !acc || (x.account_id || '') === acc).slice(0, 15)
   const logCard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, '最近主动记录', h('span', { class: 'badge' }, String(mineLogs.length))))
   if (!mineLogs.length) logCard.append(h('div', { class: 'muted' }, '还没有主动记录。'))
   for (const r of mineLogs) {
@@ -3082,7 +3177,7 @@ function modelSettingsCard(values, refresh) {
         ['', '跟随全局'], ['low', 'Low'], ['high', 'High'], ['max', 'Max'],
       ]),
       select('llm.antigravity_model', '最终回复模型', [
-        ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+        ['gemini-4-neon', 'Gemini 4 Neon'], ['gemini-helium', 'Gemini Helium（轻量推荐）'],
         ['gemini-4-carbon', 'Gemini 4 Carbon'], ['gemini-4-argon', 'Gemini 4 Argon'],
         ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
       ]),
@@ -3100,6 +3195,7 @@ function modelSettingsCard(values, refresh) {
   const antigravityCard = () => {
     const families = {
       'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
+      'gemini-helium': ['low', 'medium', 'high', 'xhigh'],
       'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
       'gemini-4-carbon': ['low', 'medium', 'high'],
       'gemini-4-argon': ['low', 'medium', 'high'],
@@ -3298,7 +3394,7 @@ async function renderSettings() {
       settingSwitchRow('security.panel_remote', '允许远程访问管理面板', '关闭时仅限 127.0.0.1 本机访问', values, { restart: true, onAfter: renderSettings }),
       settingTextRow('security.panel_password', '面板访问密码', '开启远程访问时必填', values, { secret: true, restart: true, onAfter: renderSettings }),
       settingTextRow('platform.token', '外部平台接入令牌', '给 /api/platform/* 用的长期令牌，留空则复用面板密码', values, { secret: true, onAfter: renderSettings }),
-      settingNumberRow('security.rate_limit', 'API 请求限流', '面板接口每分钟上限', values, { min: 1, max: 1000, unit: '次/分', def: 60, onAfter: renderSettings })))
+      settingNumberRow('security.rate_limit', '远程 API 请求限流', '非本机远端 IP 每分钟上限（0 = 不限）', values, { min: 0, max: 5000, unit: '次/分', def: 120, onAfter: renderSettings })))
 
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'card-title' }, '服务监听与日志维护'),
@@ -3566,12 +3662,15 @@ function renderField(p, values) {
       summary, body)
   } else {
     const inp = h('input', {
-      type: 'text',
+      type: p.secret ? 'password' : 'text',
       class: 'wide',
-      value: val ?? '',
-      placeholder: p.default != null ? String(p.default) : '',
+      value: p.secret ? '' : (val ?? ''),
+      placeholder: p.secret ? (val ? '已设置（留空保持不变）' : '未设置') : (p.default != null ? String(p.default) : ''),
     })
-    inp.addEventListener('change', () => save(p.key, inp.value))
+    inp.addEventListener('change', () => {
+      if (p.secret && !inp.value) return
+      save(p.key, inp.value)
+    })
     ctl = inp
   }
 
@@ -4155,7 +4254,7 @@ function openPersonaModal(card) {
   }
   const syncPreview = () => {
     previewAvatarImage()
-    previewName.textContent = name.value.trim() || '新人格式卡'
+    previewName.textContent = name.value.trim() || '新人格卡'
     previewSub.textContent = (id.value.trim() || '未命名 id') + (isNew ? ' · 新建' : '')
     previewDesc.textContent = cleanPersonaText(identity.value || background.value || '还没有填写身份和背景').slice(0, 180)
   }
@@ -5173,12 +5272,14 @@ async function renderPlatform() {
   } else if (platformActiveTab === 'scenes') {
     wrap.append(buildSceneStrategyMatrixTab(v, renderPlatform))
   } else {
-    const mcp = `{"mcpServers":{"novabot":{"command":"D:\\\\Novabot\\\\.venv\\\\Scripts\\\\python.exe","args":["-m","app.mcp_server"],"env":{"NOVABOT_DATABASE__PATH":"D:\\\\Novabot\\\\data\\\\novabot.db"}}}}`
+    const mcp = `{"mcpServers":{"novabot":{"command":"<NOVABOT_ROOT>\\\\.venv\\\\Scripts\\\\python.exe","args":["-m","app.mcp_server"],"env":{"NOVABOT_DATABASE__PATH":"<NOVABOT_ROOT>\\\\data\\\\novabot.db"}}}}`
     wrap.append(bridgeSettingsCard(v, renderPlatform))
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'wb-card-head' },
         h('div', { class: 'card-title', style: 'margin:0' }, 'TRAE / CodeBuddy（MCP 记忆接入）'),
-        h('span', { class: 'tag' }, `活动会话 ${(detected?.trae?.sessions || 0) + (detected?.codebuddy?.sessions || 0)}`)),
+        h('div', { style: 'display:flex;align-items:center;gap:6px' },
+          h('span', { class: 'tag' }, `活动会话 ${(detected?.trae?.sessions || 0) + (detected?.codebuddy?.sessions || 0)}`),
+          h('button', { class: 'btn btn-ghost btn-sm', onclick: async () => { const ok = await copyText(mcp); toast(ok ? '已复制 MCP 配置' : '复制失败', ok ? 'ok' : 'err') } }, '复制配置'))),
       h('div', { class: 'page-desc', style: 'margin:4px 0 8px' }, '供支持 MCP 的外部 IDE 直连查询 Novabot 记忆与人格设定。'),
       h('pre', { class: 'mcp-code' }, mcp)))
 

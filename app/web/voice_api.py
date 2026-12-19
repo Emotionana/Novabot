@@ -248,6 +248,7 @@ async def engines_health(request: Request, account_id: str = ""):
 
 @router.post("/preview")
 async def preview(req: PreviewIn, request: Request):
+    voice = None
     try:
         from .. import config as _config
         from ..settings import Settings
@@ -271,6 +272,12 @@ async def preview(req: PreviewIn, request: Request):
     except Exception as e:  # noqa: BLE001
         log.exception("试听失败")
         return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=500)
+    finally:
+        if voice is not None:
+            import contextlib
+
+            with contextlib.suppress(Exception):
+                await voice.close()
 
     # header 只能是 latin-1，中文名字要 percent-encode
     headers = {

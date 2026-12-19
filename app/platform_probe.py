@@ -182,15 +182,12 @@ async def probe(db, settings) -> dict:
                     break
                 last_error = f"HTTP {r.status_code}"
                 if r.status_code in (401, 403):
-                    dsh.update(status="auth", error=last_error, url=candidate,
-                               chat_endpoint=candidate + DSH_CHAT)
+                    dsh.update(status="auth", error=last_error)
                 else:
-                    dsh.update(status="offline", error=last_error, url=candidate,
-                               chat_endpoint=candidate + DSH_CHAT)
+                    dsh.update(status="offline", error=last_error)
             except Exception as e:  # noqa: BLE001
                 last_error = str(e)[:160]
-                dsh.update(status="offline", error=last_error, url=candidate,
-                           chat_endpoint=candidate + DSH_CHAT)
+                dsh.update(status="offline", error=last_error)
     if not dsh["healthy"] and last_error:
         dsh["error"] = last_error
     # 找到新端口就记下来，下次先查它
@@ -225,8 +222,8 @@ async def probe(db, settings) -> dict:
     if dsh["healthy"]:
         try:
             if bool(settings.get("platform.auto_connect")):
-                # 始终刷新 DSH 桥接端点，但绝不把用户选的 antigravity / trae 主底座强行改回 dsh
-                if settings.get("llm.agent_endpoint") != dsh["chat_endpoint"]:
+                # 刷新 DSH 桥接端点，绝不误改用户已选的 trae / custom 自定义地址，也不改写反重力主底座类型
+                if cur_type in ("", "dsh", "antigravity") and settings.get("llm.agent_endpoint") != dsh["chat_endpoint"]:
                     settings.set("llm.agent_endpoint", dsh["chat_endpoint"])
                 if not cur_bridge and cur_type in ("", "dsh"):
                     if settings.get("llm.agent_enabled") is not True:

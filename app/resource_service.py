@@ -696,9 +696,19 @@ class ResourceService:
                         job.finished_at = time.time()
                         return
 
-                # 3) 大文件 / 超阈值视频与图片 / 压缩包与文档 -> 走 FileService 文件传输模块，不占会话！
+                # 3) 大文件 / 超阈值视频与图片 / 压缩包与文档 -> 走 FileService 安全校验与文件传输模块，不占会话！
                 fs = FileService(self.db, self.settings, job.account_id)
                 out_name = safe_name(job.file_name or local_path.name, fallback=f"file_{job.id}")
+                try:
+                    if str(self._setting("files.send_to", "all") or "").strip().lower() == "off":
+                        raise ValueError("文件传输发送未开启")
+                    fs._check_name(out_name)
+                    if fs._get("files.scan_secrets", True):
+                        fs._scan_secrets(out_name, local_path.read_bytes()[:2 * 1024 * 1024])
+                except Exception as sec_err:  # noqa: BLE001
+                    job.error = str(sec_err)[:160]
+                    await self._send_link_fallback(job, f"文件未通过安全校验（{job.error}），原链接发给你：")
+                    return
                 dest = fs.outbox / out_name
                 if dest.exists():
                     dest = fs.outbox / f"{dest.stem}_{job.id[:4]}{dest.suffix}"

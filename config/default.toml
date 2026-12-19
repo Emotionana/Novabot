@@ -81,7 +81,7 @@ fallback = []
 #
 # 参考音可以写在配置里，启动时自动同步进库（persona_id 留空 = 全局参考音）：
 # [[voice.refs]]
-# id = "mybot-short"
+# id = "ronova-short"
 # name = "短句"
 # engine = "gptsovits"
 # audio_path = "C:\\path\\to\\ref.wav"
@@ -91,7 +91,7 @@ fallback = []
 # params = { seed = -1, top_k = 5, speed = 1.05 }
 #
 # [[voice.refs]]
-# id = "mybot-calm"
+# id = "ronova-calm"
 # name = "平静"
 # audio_path = "C:\\path\\to\\long.wav"
 # prompt_text = "另一段参考音频的文本"
@@ -107,7 +107,7 @@ fallback = []
 enabled = false
 
 # 示例：QQ（SnowLuma / OneBot v11）
-# [gateway.accounts.demo]
+# [gateway.accounts.ronova]
 # platform = "qq"
 # bot_qq = ""
 # onebot_url = "ws://127.0.0.1:3001"

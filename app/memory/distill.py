@@ -142,7 +142,7 @@ class Distiller:
             acc_st = self._settings_for(account_id)
             try:
                 if not bool(acc_st.get("memory.distill_enabled")):
-                    self.hippocampus.mark_distilled([e.id for e in rows])
+                    # 未开启蒸馏的账号仅跳过，不永久标为已蒸馏，后续开启时仍可补提炼
                     stats.skipped += len(rows)
                     continue
                 min_chars = int(acc_st.get("memory.distill_min_chars") or default_min_chars)
@@ -182,7 +182,13 @@ class Distiller:
                     if fixed_interval is not None
                     else max(5.0, float(self.settings.get("memory.distill_interval_sec") or 180))
                 )
-                if not self.settings.get("memory.distill_enabled"):
+                any_enabled = bool(self.settings.get("memory.distill_enabled"))
+                if not any_enabled and self.db.table_exists("accounts"):
+                    for r in self.db.query("SELECT id FROM accounts WHERE enabled = 1"):
+                        if bool(self._settings_for(str(r["id"])).get("memory.distill_enabled")):
+                            any_enabled = True
+                            break
+                if not any_enabled:
                     self._maybe_prune()
                     next_wait = cur_interval
                     continue

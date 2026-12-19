@@ -36,16 +36,14 @@
 
 ## Novabot 侧
 
-设置 → 模型：
-- 开启「用外部 Agent 平台」
-- Agent 平台选 DSH
-- Agent 地址：`http://127.0.0.1:<DSH端口>/novabot/api/chat`
+模型与联动 → ① 底座与默认模型：
+- 选择「DSH 主底座」（或在「帮助 → 新设备安装索引」点击「⚡ 一键检测并安装/更新插件」）
+- 自动探测并填充 Agent 地址：`http://127.0.0.1:<DSH端口>/novabot/api/chat`
 - Agent 令牌：和插件里的 `token` 一致（没填就不用）
 
 ## 说明
 
 - 旧的两个插件 `novabot-memory` / `novabot-agent` 已合并到这里，装这一个即可
-- 只调 DSH `llm.stream`，不碰文件/工具/QQ
 - 入站 token 不对返回 401；出错返回 JSON，不会让 QQ 卡住
 
 
@@ -63,9 +61,16 @@
 
 - 不再只镜像消息：通过 `agent.followup` 在 DSH 会话里跑真实回合
 - 使用 DSH 自带工具（文件读写/删除等），DSH 界面能看到真实对话和工具调用
-- workspaceRoot 默认 D:/Novabot/workspaces、sharedWorkspace=false，每个 bot 独立工作区
+- workspaceRoot 留空时默认自动指向 `<Novabot目录>/workspaces`、sharedWorkspace=false，每个 bot 独立工作区
 - agentTimeoutMs 默认 300000，给工具审批留时间
 - 失败才回退到直连 llm.stream
+
+
+## 0.4.3
+
+- 修复群聊网络资源提示词注入的 JS 运算符优先级问题
+- 新增 `/api/resources/watch` 按需视频直看提示
+- 非 Windows 平台自动回退 `agy` 命令名；安装器在更换目录时自动更新 `workspaceRoot`
 
 
 ## 0.4.1

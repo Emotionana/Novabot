@@ -66,6 +66,7 @@ TOOLS = [
                 "session_id": {"type": "string", "description": "会话 ID", "default": ""},
                 "sender": {"type": "string", "description": "发送者 QQ 号", "default": ""},
                 "text": {"type": "string", "description": "当前消息文本", "default": ""},
+                "account_id": {"type": "string", "description": "Bot 账号 ID（留空读取默认账号）", "default": ""},
             },
         },
     },
@@ -187,6 +188,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "session_id": str(args.get("session_id") or ""),
             "sender": str(args.get("sender") or ""),
             "text": str(args.get("text") or ""),
+            "account_id": str(args.get("account_id") or ""),
         })
     if name == "novabot_people":
         return _http_json("GET", "/api/data/people", query={
@@ -254,7 +256,7 @@ def main() -> None:
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "novabot", "version": "1.0.0"},
+                    "serverInfo": {"name": "novabot", "version": "1.1.0"},
                 },
             })
         elif method == "notifications/initialized":

@@ -169,7 +169,7 @@ class Attention:
         if is_owner:
             return True
         try:
-            from .permissions import PermissionService
+            from ..permissions import PermissionService
             db = getattr(self.settings, "db", None)
             if db is None:
                 return False

@@ -1,6 +1,8 @@
-# DSH 主底座 × 反重力衍生联动设计（已落地规范）
+# 反重力独立主底座与 DSH × 反重力协同架构（v0.2.1）
 
-> 定位：**常规运行 100% 依赖 DSH**；反重力（Antigravity `agy`）联动是建立在 DSH + Novabot 权限底座之上的**可选衍生运行方式**。通过前端「功能替代勾选矩阵」与「分场景路由」按需启用，任何异常均自动无感回退至常规 DSH。
+> 定位：Novabot 同时支持 **「纯反重力独立主底座（免 DSH）」** 与 **「DSH 主底座 × 反重力衍生联动」** 两种运行形态。
+> - 纯反重力模式下（`llm.agent_type = "antigravity"`），所有私聊、群聊、工作区、7 个 MCP 工具及原生图片/语音/视频理解均由 Antigravity（`agy`）直接完成，轻量群聊与多模态默认采用 **Gemini Helium**，无需启动 DSH。
+> - 混合联动模式下，通过前端「功能替代勾选矩阵」与「分场景路由」按需启用反重力接管，任何异常均自动无感回退至常规 DSH。
 
 ## 1. 角色与边界
 
@@ -45,7 +47,7 @@ PermissionService.profile_for(msg, owner_qq)
 | 替代工作区文件修改/新建 | `collab.takeover_write` | 仅当 `caps.write == true` 时写入 `.novabot-staging/<turn_id>`，校验越界、敏感文件与 `caps.delete` 后合并 |
 | 替代联网搜索 | `collab.takeover_web` | 仅当 `caps.web == true` 时允许检索；否则由 `PreToolUse` Hook 拦截 |
 
-固定保留在 DSH / Novabot 侧的能力：图片/视频视觉识别、受控终端命令执行（`shell`）、QQ 群管/头像/白名单/表情包/文件收发、长期记忆。
+多模态与权限说明：反重力原生支持图片识图、语音转写、QQ 短视频直看（仅被唤醒确认回复后触发）以及网页视频按需直看（`novabot_watch_video`）；QQ 群管/头像/白名单/表情包/文件收发、长期记忆与统一权限/审批核由 Novabot 主控统一管理。
 
 ## 4. 分场景路由
 

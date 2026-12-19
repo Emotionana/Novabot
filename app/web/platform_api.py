@@ -52,6 +52,7 @@ class PersonaReq(BaseModel):
     session_id: str = ""
     sender: str = ""
     text: str = ""
+    account_id: str = ""
 
 
 class MapReq(BaseModel):
@@ -154,6 +155,7 @@ async def persona(req: PersonaReq, request: Request):
         chat_id=req.session_id,
         sender_qq=req.sender,
         text=req.text,
+        account_id=req.account_id,
     )
     return {"ok": True, "prompt": text, "chars": len(text)}
 

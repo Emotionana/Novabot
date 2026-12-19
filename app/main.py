@@ -91,6 +91,7 @@ async def lifespan(app: FastAPI):
     log.info("数据库就绪：%s", {k: v for k, v in table_counts(d).items() if v})
 
     app.state.db = d
+    app.state.auth_settings = settings
     # 全进程共用一个记账器：网关里每个 Pipeline 都用它，网页才能看到用量
     app.state.meter = get_meter()
     # 用量落过库就读回来，重启不丢"今日"
@@ -133,6 +134,7 @@ async def lifespan(app: FastAPI):
         pass
 
     persona = _persona_or_none()
+    app.state.persona = persona
 
     # 语音：参考音从配置同步进库，预览接口用 app.state.voice
     try:
@@ -238,7 +240,8 @@ async def lifespan(app: FastAPI):
                                 await gw_now._ensure_llm(rt)
                 except Exception as e:  # noqa: BLE001
                     log.debug("平台探测失败：%s", e)
-                interval = int(settings.get("platform.probe_interval_sec") or 30)
+                raw_iv = settings.get("platform.probe_interval_sec")
+                interval = 30 if raw_iv is None else int(raw_iv)
                 if interval <= 0:
                     break
                 await asyncio.sleep(interval)
@@ -478,8 +481,10 @@ async def lifespan(app: FastAPI):
             try:
                 from .env_check import sync_installed_plugins
 
-                ep = f"http://127.0.0.1:{int(cfg.server.port or 19100)}"
-                res = await asyncio.to_thread(sync_installed_plugins, endpoint=ep)
+                port_val = int(_os.environ.get("NOVABOT_PORT") or cfg.server.port or 19100)
+                ep = f"http://127.0.0.1:{port_val}"
+                ptoken = str(settings.get("platform.token") or "").strip()
+                res = await asyncio.to_thread(sync_installed_plugins, endpoint=ep, platform_token=ptoken)
                 upd = res.get("updated") or {}
                 if upd:
                     summary = ", ".join(f"{k}:{'ok' if v.get('ok') else v.get('error', 'err')}" for k, v in upd.items())
@@ -556,6 +561,16 @@ async def lifespan(app: FastAPI):
                 if asyncio.iscoroutine(result):
                     await result
 
+    # 清理协同脑与视觉常驻 agy 进程
+    with contextlib.suppress(Exception):
+        from .collab_service import close_collab_workers
+
+        await close_collab_workers()
+    with contextlib.suppress(Exception):
+        from .adapters.llm.antigravity import close_vision_workers
+
+        await close_vision_workers()
+
     # 用量落库，下次启动接着算
     try:
         meter = getattr(app.state, "meter", None)
@@ -597,8 +612,15 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.cfg = cfg
-    auth_settings = Settings(db.get_db())
+    app.state.auth_settings = None
     rate_buckets: dict[str, list[float]] = {}
+
+    def _get_auth_settings() -> Settings:
+        st = getattr(app.state, "auth_settings", None)
+        if st is None:
+            st = Settings(getattr(app.state, "db", None) or db.get_db())
+            app.state.auth_settings = st
+        return st
 
     @app.middleware("http")
     async def _auth_middleware(request, call_next):
@@ -612,6 +634,7 @@ def create_app() -> FastAPI:
         # DSH 工具进度回调没有浏览器 Origin/CSRF，用一次性 token 在接口内校验
         if path == "/api/internal/progress":
             return await call_next(request)
+        auth_settings = _get_auth_settings()
         try:
             from .web.panel_guard import LOOPBACK
 
@@ -695,10 +718,11 @@ def create_app() -> FastAPI:
             voice_on = bool(st.get("voice.enabled")) or bool(c.voice.enabled)
         except Exception:  # noqa: BLE001
             agent_on, agent_endpoint, agent_type, persona_id, voice_on = False, "", "DSH", c.persona.default or None, bool(c.voice.enabled)
-        if agent_on and agent_endpoint:
+        if agent_on and agent_type == "ANTIGRAVITY":
+            agy_m = str(st.get("llm.antigravity_model") or "gemini-4-neon").strip()
+            model_label = f"Antigravity · {agy_m}"
+        elif agent_on and agent_endpoint:
             model_label = f"{agent_type} Agent · {agent_endpoint.split('//')[-1]}"
-        elif agent_on and agent_type == "ANTIGRAVITY":
-            model_label = "Antigravity CLI"
         elif agent_on:
             model_label = f"{agent_type} Agent · 未填地址"
         else:
@@ -710,6 +734,8 @@ def create_app() -> FastAPI:
             "db": db_display,
             "llm_default": model_label,
             "model_kind": "agent" if agent_on and (agent_endpoint or agent_type == "ANTIGRAVITY") else ("api" if c.llm.default else ""),
+            "agent_type": agent_type.lower() if agent_on else "api",
+            "is_pure_antigravity": bool(agent_on and agent_type == "ANTIGRAVITY"),
             "persona_default": persona_id,
             "voice_enabled": voice_on,
             "gateway_enabled": gateway_on,

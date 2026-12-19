@@ -155,11 +155,11 @@ async function renderBiliPage(accountId) {
   if (!st.has_llm) {
     wrap.append(h('div', { class: 'song-warning' }, icon('info'),
       h('div', {}, h('b', {}, '自动评论还差一个模型。'),
-        ' 在「进阶」里选 DSH 模型（现在默认 DeepSeek-V4.1-Flash / Low），',
+        ' 可在「模型与联动」接通主底座（Antigravity / DSH / API），',
         ' 或配 llm.cheap / 本模块的「写评论用模型」。选好之前不会自动评论；看视频和点赞不受影响。')))
   }
   wrap.append(biliPreviewCard(accountId))
-  wrap.append(biliStatsCard(accountId))
+  wrap.append(await biliStatsCard(accountId))
   wrap.append(biliActivityCard(st, accountId))
 }
 

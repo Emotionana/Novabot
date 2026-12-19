@@ -338,10 +338,18 @@ class ActionRouter:
         elif add:
             m = re.search(r"https?://\S+", text)
             if m:
+                from .resource_service import validate_public_url
+
+                ok_url, err_url = validate_public_url(m.group(0))
+                if not ok_url:
+                    return ActionReply(f"图片链接被拦截：{err_url}")
                 try:
                     async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
                         r = await c.get(m.group(0), headers={"User-Agent": "Novabot/0.1"})
                         r.raise_for_status()
+                        ok_final, err_final = validate_public_url(str(r.url))
+                        if not ok_final:
+                            return ActionReply(f"图片跳转链接被拦截：{err_final}")
                         data = r.content
                 except Exception as e:  # noqa: BLE001
                     return ActionReply(f"图片下载失败：{str(e)[:100]}")
@@ -420,10 +428,18 @@ class ActionRouter:
         client = self._client()
         if client is None:
             return ActionReply("当前账号没连上，换不了头像。")
+        from .resource_service import validate_public_url
+
+        ok_url, err_url = validate_public_url(url)
+        if not ok_url:
+            return ActionReply(f"头像链接被拦截：{err_url}")
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
                 r = await c.get(url)
                 r.raise_for_status()
+                ok_final, err_final = validate_public_url(str(r.url))
+                if not ok_final:
+                    return ActionReply(f"头像跳转链接被拦截：{err_final}")
                 if len(r.content) > 8 * 1024 * 1024:
                     return ActionReply("图片太大了，换一张 8MB 以内的。")
                 b64 = base64.b64encode(r.content).decode()

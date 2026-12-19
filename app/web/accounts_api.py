@@ -242,7 +242,7 @@ class AccountStore:
 
     # 新账号只继承「主人身份」和人格，不继承密码/令牌/模型/语音。
     # 其它参数靠 Settings.get 回落到全局，全局改了以后新账号也能跟着变。
-    INHERIT_KEYS = ("security.owner_qq", "security.owner_name", "persona.current")
+    INHERIT_KEYS = ("security.owner_qq", "chat.owner_title", "persona.current")
 
     def _inherit_settings(self, acc_id: str) -> None:
         """只把主人身份/人格钉到新账号，绝不复制 secret。"""

@@ -5,6 +5,10 @@
 
 from __future__ import annotations
 
+import contextlib
+from pathlib import Path
+from typing import Any
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
@@ -183,8 +187,8 @@ FAQS: list[dict] = [
         "a": "请依次检查三项：①「运行概览」里的「总开关」已开且「试运行 (Dry-run)」已关闭；②「模型与联动」点击连通性测试返回成功；③ 群聊需 @ 机器人、叫人格卡里的名字/唤醒词，或检查群/私聊白名单与权限配置。",
     },
     {
-        "q": "干净版 0.2.0 安装后能直接用吗？需要手动建数据库或改代码吗？",
-        "a": "可以直接使用。首次启动会自动创建空数据库并加载原始默认预设，保留内置情绪词典，不携带任何他人账号或隐私数据。按「新设备安装索引」选择 DSH 或反重力底座并填入主人 QQ、账号即可。",
+        "q": "干净版 0.2.1 安装后能直接用吗？需要手动建数据库或改代码吗？",
+        "a": "可以直接使用。首次启动会自动创建空数据库并加载默认预设，保留内置情绪词典，不携带任何他人账号或隐私数据。点击「一键自动安装并连接插件」或按「新设备安装索引」选好反重力 / DSH / API 底座并填入主人 QQ 即可直接聊天。",
     },
     {
         "q": "DSH 插件、反重力插件和 TRAE 插件怎么安装？支持自定义网关协议吗？",
@@ -216,10 +220,11 @@ def build_agent_prompt(
     root_dir = (workdir or "").strip() or str(ROOT)
     model_desc = {
         "openai": "OpenAI 兼容 API（如 DeepSeek / 硅基流动 / OpenRouter，请在写入前向我确认或读取我提供的 base_url、api_key、model）",
-        "antigravity": "Antigravity CLI（agy）底座，开启 llm.agent_enabled=true 且 llm.agent_type='antigravity'",
+        "antigravity": "Antigravity CLI（agy）独立主底座，开启 llm.agent_enabled=true 且 llm.agent_type='antigravity'",
         "dsh": "DSH Agent 底座，自动调用 /api/system/model/detect 探测并绑定本机 DSH",
+        "trae": "TRAE 桥接底座，初始化 trae-plugin 并连接到 http://127.0.0.1:9230/novabot/api/chat",
         "ollama": "本机 Ollama（http://127.0.0.1:11434/v1），先探测 /api/tags 已安装模型并设为默认",
-        "auto": "自动探测本机可用底座（优先探测 DSH / Antigravity / Ollama；若都未安装则引导我填写 OpenAI 兼容 API）",
+        "auto": "自动探测本机可用底座（优先探测 Antigravity / DSH / TRAE / Ollama；若都未安装则引导我填写 OpenAI 兼容 API）",
     }.get(model_mode, "自动探测本机可用模型底座")
 
     extras = []
@@ -348,9 +353,17 @@ def help_select_base(req: SelectBaseIn, request: Request):
             if not str(st.get("llm.agent_endpoint") or "").strip():
                 st.set("llm.agent_endpoint", "http://127.0.0.1:55784/novabot/api/chat")
         elif base == "antigravity":
+            from ..env_check import _find_agy_exe
+
             st.set("llm.agent_enabled", True)
             st.set("llm.agent_type", "antigravity")
             st.set("llm.agent_auto", False)
+            st.set("collab.enabled", False)
+            st.set("llm.antigravity_reply_enabled", False)
+            st.set("collab.isolated_data_dir", False)
+            agy_exe = _find_agy_exe(Path.home())
+            if agy_exe and not str(st.get("llm.antigravity_command") or "").strip():
+                st.set("llm.antigravity_command", agy_exe)
         elif base == "trae":
             st.set("llm.agent_enabled", True)
             st.set("llm.agent_type", "trae")
@@ -365,6 +378,8 @@ def help_select_base(req: SelectBaseIn, request: Request):
                 st.set("llm.agent_token", "novabot-trae-local")
         else:
             st.set("llm.agent_enabled", False)
+            if str(st.get("llm.agent_type") or "").strip().lower() == "antigravity":
+                st.set("llm.agent_type", "dsh")
 
     plugins = inspect_base_plugins()
     pinfo = (plugins.get("by_id") or {}).get(base)
@@ -384,8 +399,14 @@ def help_install_plugin(req: PluginInstallIn, request: Request):
     ep = (req.endpoint or "").strip()
     if not ep:
         ep = str(request.base_url).rstrip("/")
+    db = getattr(request.app.state, "db", None)
+    ptoken = ""
+    if db is not None:
+        from ..settings import Settings
+
+        ptoken = str(Settings(db).get("platform.token") or "").strip()
     try:
-        res = install_base_plugin(req.plugin, endpoint=ep)
+        res = install_base_plugin(req.plugin, endpoint=ep, platform_token=ptoken)
     except Exception as e:  # noqa: BLE001
         res = {"ok": False, "error": f"插件安装异常：{e}"}
     try:
@@ -393,6 +414,77 @@ def help_install_plugin(req: PluginInstallIn, request: Request):
     except Exception:  # noqa: BLE001
         plugins = {"items": [], "by_id": {}}
     return {**res, "plugins": plugins}
+
+
+@router.post("/plugins/auto-setup")
+async def help_auto_setup_plugins(request: Request, account_id: str = ""):
+    """一键检测本机已装底座客户端，自动安装并对接全部可用插件，再立即探活并自动连上最优主底座。"""
+    from ..env_check import auto_setup_plugins
+    from ..platform_probe import probe
+    from ..settings import Settings
+
+    ep = str(request.base_url).rstrip("/")
+    db = getattr(request.app.state, "db", None)
+    ptoken = str(Settings(db).get("platform.token") or "").strip() if db is not None else ""
+
+    res = auto_setup_plugins(endpoint=ep, platform_token=ptoken)
+    auto_selected_base = ""
+    probe_result: dict[str, Any] = {}
+
+    if db is not None:
+        st = Settings(db, account_id=account_id or "")
+        agy_cmd = str(res.get("agy_command") or "").strip()
+        if agy_cmd and not str(st.get("llm.antigravity_command") or "").strip():
+            st.set("llm.antigravity_command", agy_cmd)
+        try:
+            probe_result = await probe(db, Settings(db))
+            request.app.state.platform_probe = probe_result
+        except Exception:  # noqa: BLE001
+            probe_result = {}
+
+        # 若尚未选定有效底座，自动择优绑定（优先已安装反重力，其次在线 DSH）
+        cur_base = _detect_current_base(db, account_id)
+        dsh_healthy = bool((probe_result.get("dsh") or {}).get("healthy"))
+        installed_list = res.get("installed") or []
+        if not cur_base or (cur_base == "dsh" and not dsh_healthy and "antigravity" in installed_list):
+            if "antigravity" in installed_list:
+                st.set("llm.agent_enabled", True)
+                st.set("llm.agent_type", "antigravity")
+                st.set("llm.agent_auto", False)
+                st.set("collab.enabled", False)
+                st.set("llm.antigravity_reply_enabled", False)
+                st.set("collab.isolated_data_dir", False)
+                auto_selected_base = "antigravity"
+            elif dsh_healthy or "dsh" in installed_list:
+                st.set("llm.agent_enabled", True)
+                st.set("llm.agent_type", "dsh")
+                st.set("llm.agent_auto", True)
+                auto_selected_base = "dsh"
+
+        # 顺手热更新在线网关账号模型
+        gw = getattr(request.app.state, "gateway", None)
+        if gw is not None:
+            for rt in list(getattr(gw, "accounts", {}).values()):
+                with contextlib.suppress(Exception):
+                    await gw._ensure_llm(rt)
+
+    env = inspect_environment(db=db, account_id=account_id)
+    installed_names = res.get("installed") or []
+    summary = (
+        f"已自动安装并连接：{', '.join(installed_names)}"
+        + (f"；已自动切换主底座为 {auto_selected_base}" if auto_selected_base else "")
+        if installed_names
+        else "未检测到本机已安装的 Antigravity / DSH / TRAE 客户端；可直接使用 OpenAI 兼容 API 底座"
+    )
+    return {
+        **res,
+        "summary": summary,
+        "auto_selected_base": auto_selected_base,
+        "current_base": _detect_current_base(db, account_id),
+        "probe": probe_result,
+        "env": env,
+        "checklist": env.get("checklist") or [],
+    }
 
 
 @router.post("/env/install")

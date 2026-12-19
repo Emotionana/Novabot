@@ -24,14 +24,26 @@ config/local.toml
 .venv-desktop/
 workspaces/
 backups/
+files/
+modules/
+plugins/
 tmp_*
 tmp-*
 *.bak-*
+make_cred.cjs
 
-# 设计稿归档包
+# 设计稿与个人/团队归档报告
 design/*.zip
+docs/team_v0.2.0/
+docs/*.docx
+docs/*.pdf
 
-# TRAE 网关本地凭证与日志（勿提交）
+# DSH 插件本地会话缓存（勿提交）
+dsh-plugin/novabot/sessions.json
+dsh-plugin/novabot/antigravity_reply_sessions.json
+
+# TRAE 网关本地凭证、启动器路径与日志（勿提交）
+trae-plugin/dsh-launcher/config.json
 trae-plugin/trae-gateway/auth.json
 trae-plugin/trae-gateway/auth.*.json
 trae-plugin/trae-gateway/trae-credential.json*

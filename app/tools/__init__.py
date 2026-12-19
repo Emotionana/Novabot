@@ -18,6 +18,7 @@ __all__ = [
     "ReminderService",
     "tool_specs",
     "execute_tool",
+    "execute_tool_async",
     "resolve_tz",
 ]
 
@@ -33,8 +34,8 @@ def resolve_tz(settings):
 _LAZY_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("笔记", "记一下", "备忘", "记录", "写下", "查笔记"), ("add_note", "search_notes", "list_notes", "delete_note")),
     (("提醒", "闹钟", "几点", "叫我", "日程", "倒计时"), ("add_reminder", "list_reminders", "cancel_reminder", "current_time")),
-    (("文件", "发我", "发给", "目录", "沙箱", "上传", "附件"), ("list_files", "read_file", "send_file")),
-    (("搜", "查", "下载", "找图", "视频", "链接", "网页", "图片"), ("web_search", "send_resource")),
+    (("文件", "发我", "发给", "目录", "沙箱", "上传", "附件"), ("request_file_send",)),
+    (("搜", "查", "下载", "找图", "视频", "链接", "网页", "图片"), ("web_search_resource", "fetch_and_send_resource")),
     (("时间", "几点", "星期", "日期", "今天几号"), ("current_time",)),
 )
 
@@ -60,3 +61,8 @@ def tool_specs(ctx: ToolContext, settings, *, query: str = "") -> list[dict]:
 def execute_tool(name: str, args: dict | None, ctx: ToolContext, settings) -> str:
     timeout = float(settings.get("tools.timeout_sec") or 10)
     return REGISTRY.execute(name, args, ctx, timeout=timeout)
+
+
+async def execute_tool_async(name: str, args: dict | None, ctx: ToolContext, settings) -> str:
+    timeout = float(settings.get("tools.timeout_sec") or 10)
+    return await REGISTRY.execute_async(name, args, ctx, timeout=timeout)

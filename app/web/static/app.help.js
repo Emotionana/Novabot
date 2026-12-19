@@ -42,7 +42,7 @@ function closeHelpModal() {
   }
 }
 
-async function openHelpModal(initialTab = 'install') {
+async function openHelpModal(initialTab = 'install', initialPrompt = '') {
   if (_helpModalEl) {
     closeHelpModal()
   }
@@ -70,7 +70,7 @@ async function openHelpModal(initialTab = 'install') {
     use_mirror: true,
     owner_qq: '',
   }
-  let generatedPrompt = ''
+  let generatedPrompt = String(initialPrompt || '')
 
   const tabs = [
     { id: 'install', label: '新设备安装索引' },
@@ -100,7 +100,7 @@ async function openHelpModal(initialTab = 'install') {
   requestAnimationFrame(() => mask.classList.add('show'))
 
   async function loadGuide() {
-    data = await api('/api/help/guide' + accountQuery()).catch(e => ({ ok: false, error: e.message }))
+    data = await api('/api/help/guide' + accountQuery(), { noCache: true }).catch(e => ({ ok: false, error: e.message }))
     if (data && data.ok && !generatedPrompt) {
       generatedPrompt = data.default_prompt || ''
     }
@@ -166,11 +166,28 @@ async function openHelpModal(initialTab = 'install') {
         if (data.env) data.env.plugins = r.plugins
       }
       if (!r || !r.ok) {
-        const errMsg = (r && r.error) || `${label || pluginId} 插件安装失败`
+        const errMsg = (r && r.error) || `${label || pluginId} 插件安装失败 / Plugin installation failed`
         pluginNotice = { kind: 'err', text: errMsg }
-        toast(errMsg, 'err')
+        toast(`${label || pluginId} 安装失败`, 'err')
         if (typeof showNoticeModal === 'function') {
-          showNoticeModal(`无法安装 ${label || pluginId}`, errMsg, 'err')
+          showNoticeModal(
+            `无法安装 ${label || pluginId} / Install Failed`,
+            errMsg,
+            'err',
+            {
+              error_zh: r && r.error_zh,
+              error_en: r && r.error_en,
+              hint_zh: r && r.hint_zh,
+              hint_en: r && r.hint_en,
+              aiPrompt: (r && r.ai_fallback_prompt) || `请帮我排查并安装 Novabot 插件 ${pluginId}。\n报错信息：\n${errMsg}`,
+              onAiFallback: (pText) => {
+                if (pText) generatedPrompt = pText
+                activeTab = 'agent'
+                renderTabs()
+                renderActive()
+              },
+            },
+          )
         }
       } else {
         const okMsg = r.message || `${label || pluginId} 插件安装完成`
@@ -178,6 +195,51 @@ async function openHelpModal(initialTab = 'install') {
         toast(okMsg, 'ok')
       }
       return r
+    } finally {
+      installingPlugin = ''
+      renderActive()
+    }
+  }
+
+  async function triggerAutoSetupAll() {
+    if (installingPlugin) return
+    installingPlugin = '__all__'
+    pendingPluginPrompt = null
+    renderActive()
+    try {
+      const r = await api('/api/help/plugins/auto-setup' + accountQuery(), {
+        method: 'POST',
+        body: {},
+      }).catch(e => ({ ok: false, error: e.message }))
+      if (data && r) {
+        if (r.plugins) data.plugins = r.plugins
+        if (r.env) data.env = r.env
+        if (r.checklist) data.checklist = r.checklist
+        if (r.current_base) data.current_base = r.current_base
+      }
+      const errs = (r && r.errors) || {}
+      const errKeys = Object.keys(errs)
+      if (!r || (!r.ok && errKeys.length)) {
+        const errDetail = errKeys.map(k => `[${k}] ${errs[k]}`).join('\n\n') || (r && r.error) || '自动安装插件失败'
+        pluginNotice = { kind: 'err', text: errDetail }
+        if (typeof showNoticeModal === 'function') {
+          showNoticeModal('部分插件自动安装失败 / Plugin Auto-Setup Error', errDetail, 'err', {
+            aiPrompt: `请帮我排查并完成 Novabot 插件自动安装与连接。\n报错详情：\n${errDetail}`,
+            onAiFallback: (pText) => {
+              if (pText) generatedPrompt = pText
+              activeTab = 'agent'
+              renderTabs()
+              renderActive()
+            },
+          })
+        }
+      } else {
+        const okTxt = (r && r.summary) || '已自动检测并安装/更新全部可用插件'
+        pluginNotice = { kind: 'ok', text: okTxt }
+        toast(okTxt, 'ok')
+        if (typeof invalidateApiCache === 'function') invalidateApiCache()
+        if (typeof go === 'function' && typeof current !== 'undefined') go(current)
+      }
     } finally {
       installingPlugin = ''
       renderActive()
@@ -209,6 +271,8 @@ async function openHelpModal(initialTab = 'install') {
       pendingPluginPrompt = null
     }
     renderActive()
+    if (typeof invalidateApiCache === 'function') invalidateApiCache()
+    if (typeof go === 'function' && typeof current !== 'undefined') go(current)
     toast(`主底座已设为：${label}`, 'ok')
   }
 
@@ -269,27 +333,29 @@ async function openHelpModal(initialTab = 'install') {
     for (const b of baseOpts) {
       const active = curBase === b.id
       baseBar.append(h('button', {
-        class: 'btn ' + (active ? 'btn-primary' : 'btn-ghost'),
-        style: 'height:auto;padding:8px 10px;text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:2px',
+        class: 'base-pick-btn' + (active ? ' active' : ''),
         onclick: () => selectBaseMode(b.id, b.label),
       },
-      h('span', { style: 'font-weight:600' }, (active ? '✓ ' : '') + b.label),
-      h('span', { style: 'font-size:11px;opacity:.8;font-weight:400' }, b.desc)))
+      h('span', { style: 'font-weight:600;font-size:13px' }, (active ? '✓ ' : '') + b.label),
+      h('span', { style: 'font-size:11.5px;color:var(--text-secondary)' }, b.desc)))
     }
 
     const pluginRows = h('div', { class: 'help-env-list' })
     for (const p of plugins) {
-      const busy = installingPlugin === p.id
+      const busy = installingPlugin === p.id || installingPlugin === '__all__'
+      const tagCls = p.needs_update ? 'warn' : (p.installed ? 'ok' : 'warn')
+      const tagTxt = p.needs_update ? '有更新' : (p.installed ? '已安装' : '未安装')
+      const verStr = p.bundled_version ? ` v${p.bundled_version}` : ''
       pluginRows.append(h('div', { class: 'help-env-row' },
-        h('span', { class: 'tag ' + (p.installed ? 'ok' : 'warn') }, p.installed ? '已安装' : '未安装'),
+        h('span', { class: 'tag ' + tagCls }, tagTxt),
         h('div', { class: 'help-env-main' },
-          h('div', { class: 'help-env-name' }, p.name),
+          h('div', { class: 'help-env-name' }, p.name, verStr ? h('span', { class: 'badge', style: 'margin-left:6px' }, verStr.trim()) : null),
           h('div', { class: 'hint' }, p.detail)),
         h('button', {
-          class: 'btn btn-sm ' + (p.installed ? 'btn-ghost' : 'btn-primary'),
+          class: 'btn btn-sm ' + (p.needs_update || !p.installed ? 'btn-primary' : 'btn-ghost'),
           disabled: Boolean(installingPlugin) || null,
           onclick: () => triggerPluginInstall(p.id, p.name),
-        }, busy ? '安装中…' : (p.installed ? '重装/修复' : '一键安装插件'))))
+        }, busy ? '处理中…' : (p.needs_update ? '一键更新' : (p.installed ? '重装/修复' : '一键安装插件')))))
     }
 
     const promptEl = pendingPluginPrompt ? h('div', {
@@ -322,9 +388,14 @@ async function openHelpModal(initialTab = 'install') {
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'help-card-head' },
         h('div', {},
-          h('div', { class: 'card-title', style: 'margin:0' }, '选择主对话底座 & 底座插件一键安装'),
+          h('div', { class: 'card-title', style: 'margin:0' }, '选择主对话底座 & 底座插件自动安装/更新'),
           h('div', { class: 'hint', style: 'margin-top:3px' },
-            '先选择用 DSH 还是反重力（或 TRAE / 普通 API）做底座；若所选底座插件未安装，会自动询问并支持一键安装。'))),
+            '点击右侧按钮可一键检测本机已装客户端并自动安装/更新全部对应插件；若自动安装失败，会弹出中英文详细报错并支持一键转交 AI 自动处理。')),
+        h('button', {
+          class: 'btn btn-primary btn-sm',
+          disabled: Boolean(installingPlugin) || null,
+          onclick: triggerAutoSetupAll,
+        }, installingPlugin === '__all__' ? '正在检测并安装…' : '⚡ 一键检测并安装/更新插件')),
       baseBar,
       promptEl,
       noticeEl,

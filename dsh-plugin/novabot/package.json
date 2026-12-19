@@ -1,6 +1,6 @@
 {
   "name": "dsh-novabot",
-  "version": "0.4.1",
+  "version": "0.4.3",
   "description": "Novabot 单插件：记忆/人格工具 + DSH 模型 Agent 桥",
   "private": true,
   "type": "module",

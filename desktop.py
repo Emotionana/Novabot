@@ -455,7 +455,7 @@ class Desktop:
         url = f"http://127.0.0.1:{self.port}/?desktop=1&v={int(time.time())}"
         if webview is None:
             try:
-                return _open_fallback_ui(f"http://127.0.0.1:{self.port}/", self.proc, smoke=self.smoke)
+                return _open_fallback_ui(f"http://127.0.0.1:{self.port}/?desktop=1", self.proc, smoke=self.smoke)
             finally:
                 self.stop_server()
         title = "Novabot" if self.port == default_port else f"Novabot ({self.port})"
@@ -465,7 +465,8 @@ class Desktop:
             width=1280,
             height=860,
             min_size=(900, 600),
-            background_color="#F6F7F9",
+            background_color="#F6F4EF",
+            text_select=True,
         )
         self.window.events.closing += self.on_closing
         if ICON.is_file():
@@ -495,7 +496,7 @@ class Desktop:
                 import traceback
                 traceback.print_exc(file=f)
             # 新设备或 Python 3.14+/3.15 下 pywebview/pythonnet 不兼容时，自动启用 Edge 独立应用窗口
-            return _open_fallback_ui(f"http://127.0.0.1:{self.port}/", self.proc, smoke=self.smoke)
+            return _open_fallback_ui(f"http://127.0.0.1:{self.port}/?desktop=1", self.proc, smoke=self.smoke)
         finally:
             self.stop_server()
         return 0

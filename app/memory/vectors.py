@@ -240,6 +240,15 @@ class VectorIndex:
             f"AND kind IN ({placeholders})",
             [account_id, model, *kinds],
         )
+        q_norm = math.sqrt(sum(a * a for a in vec)) or 1.0
+        min_sim = 0.05
+        try:
+            cfg_sim = float(self._get("memory.vector_sim_threshold", 0.05) or 0.05)
+            # 本地字符哈希模式得分普遍偏低，仅对外部向量应用较高阈值
+            if model != LOCAL_MODEL:
+                min_sim = max(0.05, min(0.95, cfg_sim))
+        except Exception:  # noqa: BLE001
+            min_sim = 0.05
         scored: list[tuple[float, dict]] = []
         for row in rows:
             try:
@@ -249,10 +258,11 @@ class VectorIndex:
                 continue
             if len(stored) != len(vec):
                 continue
-            score = sum(a * b for a, b in zip(vec, stored, strict=False))
+            s_norm = math.sqrt(sum(b * b for b in stored)) or 1.0
+            score = sum(a * b for a, b in zip(vec, stored, strict=False)) / (q_norm * s_norm)
             scored.append((score, {"kind": row["kind"], "ref_id": str(row["ref_id"]), "score": score}))
         scored.sort(key=lambda x: -x[0])
-        return [item for score, item in scored[:limit] if score > 0.05]
+        return [item for score, item in scored[:limit] if score > min_sim]
 
     def search(
         self, account_id: str, query: str, *, kinds: tuple[str, ...] = ("fact", "gist"),

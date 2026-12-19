@@ -695,14 +695,14 @@ async def _evict_collab_workers(keep_key: str = "") -> None:
     now = time.monotonic()
     stale = [
         k for k, w in _COLLAB_WORKERS.items()
-        if k != keep_key and (not w.alive or (now - w.last_used) > STREAM_IDLE_TTL_SEC)
+        if k != keep_key and not w.dirty and (not w.alive or (now - w.last_used) > STREAM_IDLE_TTL_SEC)
     ]
     for k in stale:
         w = _COLLAB_WORKERS.pop(k, None)
         if w is not None:
             await w.close()
     while len(_COLLAB_WORKERS) >= STREAM_MAX_WORKERS:
-        candidates = [(w.last_used, k) for k, w in _COLLAB_WORKERS.items() if k != keep_key]
+        candidates = [(w.last_used, k) for k, w in _COLLAB_WORKERS.items() if k != keep_key and not w.dirty]
         if not candidates:
             break
         _, oldest_key = min(candidates)
@@ -1019,13 +1019,25 @@ async def _run_collab_brain_turn_locked(
         allow_web=bool(tk["web"]),
         session_key=s_key,
     )
+    owner_qq = str((settings.get("security.owner_qq") if settings else "") or "").strip()
+    is_owner_private = bool(owner_qq and str(session_id or "") == f"private:{owner_qq}")
+    try:
+        privacy_on = bool(settings.get("privacy.enabled")) if settings else True
+    except Exception:  # noqa: BLE001
+        privacy_on = True
     policy_env = {
         "allow_read": bool(tk["read"] or tk["write"]),
         "allow_write": bool(tk["write"]),
         "allow_delete": bool(caps["delete"]),
+        "allow_shell": bool(caps.get("shell")),
         "allow_web": bool(tk["web"]),
+        "allow_outside_workspace": bool(is_owner_private and caps.get("shell")),
         "read_root": str(real_ws),
         "write_root": str(cwd_path) if tk["write"] else "",
+        "chat_id": str(session_id or ""),
+        "account_id": str(account_id or ""),
+        "is_owner_private": is_owner_private,
+        "privacy_enabled": privacy_on,
     }
     policy_json = json.dumps(policy_env, ensure_ascii=False, sort_keys=True)
 
@@ -1058,7 +1070,13 @@ async def _run_collab_brain_turn_locked(
             await old_w.close()
         sess_map.pop(s_key, None)
         with contextlib.suppress(Exception):
-            sessions_file.write_text(json.dumps(sess_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            latest_map = json.loads(sessions_file.read_text(encoding="utf-8")) if sessions_file.is_file() else {}
+            if not isinstance(latest_map, dict):
+                latest_map = {}
+            latest_map[s_key] = sess_map[s_key]
+            tmp_f = sessions_file.with_name(f"{sessions_file.name}.{uuid.uuid4().hex[:8]}.tmp")
+            tmp_f.write_text(json.dumps(latest_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_f.replace(sessions_file)
         entry = {}
     conv_id = str(entry.get("id") or "").strip()
 
@@ -1085,9 +1103,25 @@ async def _run_collab_brain_turn_locked(
     else:
         prompt = full_prompt
 
+    from .adapters.llm.antigravity import FAMILIES
+
     family = str(plan.get("antigravity_model") or "gemini-4-neon")
     effort = str(plan.get("antigravity_effort") or "low")
-    full_model = family if any(family.endswith(f"-{x}") for x in ("low", "medium", "high", "xhigh")) else f"{family}-{effort}"
+    fam_clean = family
+    for fam in sorted(FAMILIES, key=len, reverse=True):
+        if fam_clean == fam:
+            break
+        if fam_clean.startswith(fam + "-"):
+            effort = fam_clean[len(fam) + 1:]
+            fam_clean = fam
+            break
+    allowed_eff = FAMILIES.get(fam_clean)
+    if allowed_eff:
+        if effort not in allowed_eff:
+            effort = "low" if "low" in allowed_eff else allowed_eff[0]
+        full_model = f"{fam_clean}-{effort}"
+    else:
+        full_model = family if any(family.endswith(f"-{x}") for x in ("low", "medium", "high", "xhigh")) else f"{family}-{effort}"
     app_data_dir = str(plan.get("app_data_dir") or "novabot-agy")
 
     env = os.environ.copy()
@@ -1126,7 +1160,13 @@ async def _run_collab_brain_turn_locked(
         # 旧会话可能过期，清掉映射后用完整上下文新开一个常驻流会话。
         sess_map.pop(s_key, None)
         with contextlib.suppress(Exception):
-            sessions_file.write_text(json.dumps(sess_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            latest_map = json.loads(sessions_file.read_text(encoding="utf-8")) if sessions_file.is_file() else {}
+            if not isinstance(latest_map, dict):
+                latest_map = {}
+            latest_map[s_key] = sess_map[s_key]
+            tmp_f = sessions_file.with_name(f"{sessions_file.name}.{uuid.uuid4().hex[:8]}.tmp")
+            tmp_f.write_text(json.dumps(latest_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_f.replace(sessions_file)
         data, err_msg, fallback_oneshot = await _collab_run_stream(
             command=command,
             prompt=full_prompt,
@@ -1209,7 +1249,13 @@ async def _run_collab_brain_turn_locked(
             "updated_at": time.time(),
         }
         with contextlib.suppress(Exception):
-            sessions_file.write_text(json.dumps(sess_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            latest_map = json.loads(sessions_file.read_text(encoding="utf-8")) if sessions_file.is_file() else {}
+            if not isinstance(latest_map, dict):
+                latest_map = {}
+            latest_map[s_key] = sess_map[s_key]
+            tmp_f = sessions_file.with_name(f"{sessions_file.name}.{uuid.uuid4().hex[:8]}.tmp")
+            tmp_f.write_text(json.dumps(latest_map, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_f.replace(sessions_file)
         if should_compact:
             from .adapters.llm.antigravity import FAMILIES
             fam_clean = family

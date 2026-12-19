@@ -7,6 +7,7 @@ let activeDrawer = null
 const AGY_MODEL_FAMILIES = {
   'gemini-4-neon': ['low', 'medium', 'high', 'xhigh'],
   'gemini-4-carbon': ['low', 'medium', 'high'],
+  'gemini-helium': ['low', 'medium', 'high', 'xhigh'],
   'gemini-4-hydrogen': ['low', 'medium', 'high', 'xhigh'],
   'gemini-4-argon': ['low', 'medium', 'high'],
   'gemini-3.8-flash': ['low', 'medium', 'high'],
@@ -19,7 +20,7 @@ const AGY_MODEL_FAMILIES = {
 const AGY_MODEL_OPTIONS = [
   ['gemini-4-neon', 'Gemini 4 Neon'],
   ['gemini-4-carbon', 'Gemini 4 Carbon'],
-  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+  ['gemini-helium', 'Gemini Helium（轻量推荐）'],
   ['gemini-4-argon', 'Gemini 4 Argon'],
   ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
   ['claude-opus-5-5', 'Claude Opus 5.5'],
@@ -246,7 +247,7 @@ function openSimulatorDrawer(presetQq = '', presetChat = '') {
     )
     const groupInput = h('input', {
       type: 'text',
-      value: presetChat.startsWith('group:') ? presetChat.slice(6) : '123456789',
+      value: presetChat.startsWith('group:') ? presetChat.slice(6) : '10000',
       placeholder: '群号（群聊时用）',
     })
     const msgInput = h('textarea', {
@@ -639,7 +640,9 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
     },
   }, '经 DSH 调用 TRAE')
 
-  setTimeout(() => refreshDshCatalog(false), 40)
+  if (!isPureAgy) {
+    setTimeout(() => refreshDshCatalog(false), 40)
+  }
 
   const dshAdvHead = h('div', { class: 'collapse-head', style: 'margin-top:8px' }, icon('chevron'), h('span', {}, 'DSH 端点、自动探测与令牌设置'))
   const dshAdvBody = h('div', { class: 'collapse-body' },
@@ -651,14 +654,14 @@ function buildBaseEnginesTab(values, dsh, onRefresh) {
   )
   dshAdvHead.addEventListener('click', () => { dshAdvHead.classList.toggle('open'); dshAdvBody.classList.toggle('open') })
 
-  const dshStatusText = dsh.status === 'connected' ? '已自动连接' : (dsh.healthy ? '在线' : '离线')
-  const dshCard = h('div', { class: 'card' },
+  const dshStatusText = isPureAgy ? (dsh.healthy ? '备用在线' : '未启用（纯反重力模式）') : (dsh.status === 'connected' ? '已自动连接' : (dsh.healthy ? '在线' : '离线'))
+  const dshCard = h('div', { class: 'card' + (isPureAgy ? ' is-standby' : '') },
     h('div', { class: 'wb-card-head' },
       h('div', {},
         h('div', { class: 'card-title', style: 'margin:0;font-size:14px;color:var(--text-primary);font-weight:650' },
-          h('span', { class: 'engine-title-text' }, '🛠️ DSH 主底座（默认核心）'),
-          h('span', { class: 'tag ' + (dsh.healthy ? 'ok' : 'warn') }, dshStatusText)),
-        h('div', { class: 'page-desc', style: 'margin-top:3px' }, '常规对话、工作区、视觉看图与兜底执行的唯一核心。')),
+          h('span', { class: 'engine-title-text' }, isPureAgy ? '🛠️ DSH 备用底座' : '🛠️ DSH 主底座（默认核心）'),
+          h('span', { class: 'tag ' + (dsh.healthy ? 'ok' : (isPureAgy ? '' : 'warn')) }, dshStatusText)),
+        h('div', { class: 'page-desc', style: 'margin-top:3px' }, isPureAgy ? '当前运行在纯反重力独立模式，无需启动 DSH；切回 DSH 或混合联动时才会使用。' : '常规对话、工作区、视觉看图与兜底执行的核心底座。')),
       h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
         h('button', {
           class: 'btn btn-ghost btn-sm',

@@ -144,7 +144,7 @@ function buildRelationsSettingsView(v, redraw) {
     settingNumberRow('persona.affection_gain_per_reply', '单次好感变动幅度', '模型判断 up/down 时的单次变化', v, { min: 0, max: 1, step: 0.005, def: 0.01, unit: '点', onAfter: redraw }),
     settingNumberRow('persona.energy_converge_per_min', '精力每分钟回归速率', '无互动时向当前生活阶段精力值靠拢', v, { min: 0, max: 1, step: 0.005, def: 0.01, unit: '点', onAfter: redraw }),
     settingSwitchRow('persona.keyword_enabled', '启用人格关键词触发器', '聊天命中人格卡关键词规则时临时调整性格权重', v, { def: true, onAfter: redraw }),
-    settingNumberRow('persona.raw_budget_chars', '手写区字数预算', '注入 system prompt 的手写补充段上限', v, { min: 100, max: 6000, def: 1200, unit: '字', onAfter: redraw }),
+    settingNumberRow('persona.raw_budget_chars', '手写区字数预算', '注入 system prompt 的手写补充段上限', v, { min: 0, max: 2000, def: 200, unit: '字', onAfter: redraw }),
   )
 }
 
@@ -350,6 +350,45 @@ async function buildMediaSettingsView(v, redraw) {
   }
 
   frag.append(channelCard)
+
+  // 卡片 3：网络资源搜索与后台分发（补齐 resources.* 上限配置与最近任务查看）
+  const jobsBox = h('div', { style: 'margin-top:8px;font-size:12px;color:var(--text-secondary)' }, '点击展开查看最近后台下载任务')
+  const loadJobs = async () => {
+    jobsBox.textContent = '加载中…'
+    try {
+      const r = await api('/api/resources/jobs' + accQuery(), { noCache: true })
+      const list = (r && r.jobs) || []
+      if (!list.length) {
+        jobsBox.textContent = '暂无后台下载记录。'
+        return
+      }
+      jobsBox.innerHTML = ''
+      for (const j of list.slice(0, 10)) {
+        jobsBox.append(h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--border-subtle)' },
+          h('div', { style: 'min-width:0;flex:1' },
+            h('div', { style: 'font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, j.title || j.file_name || j.url),
+            h('div', { class: 'hint' }, `${j.delivery || j.kind} · ${j.size_mb ? j.size_mb + ' MB' : '—'}${j.error ? ' · ' + j.error : ''}`)),
+          h('span', { class: 'tag ' + (j.status === 'done' ? 'ok' : (j.status === 'failed' ? 'err' : 'warn')) }, j.status)))
+      }
+    } catch (e) {
+      jobsBox.textContent = '加载失败：' + e.message
+    }
+  }
+  const jobsDetails = h('details', { class: 'whitelist-details', style: 'margin-top:8px' },
+    h('summary', {}, '最近后台资源下载与分发记录'),
+    h('div', { style: 'padding-top:6px' },
+      h('button', { class: 'btn btn-ghost btn-sm', onclick: loadJobs }, '刷新任务记录'),
+      jobsBox))
+  jobsDetails.addEventListener('toggle', () => { if (jobsDetails.open) loadJobs() })
+
+  frag.append(h('div', { class: 'card' },
+    h('div', { class: 'card-title' }, '网络资源与视频分发上限'),
+    settingNumberRow('resources.image_inline_mb', '图片直发上限', '小于该体积直接发图片段，超出自动转文件发送', v, { min: 0.5, max: 30, step: 0.5, def: 5, unit: 'MB', onAfter: redraw }),
+    settingNumberRow('resources.video_inline_mb', '视频直发上限', '小于该体积直接发视频段，超出自动转文件发送', v, { min: 1, max: 100, def: 20, unit: 'MB', onAfter: redraw }),
+    settingNumberRow('resources.guest_max_mb', '群友/非主人下载上限', '超出上限中止下载并改为发送原链接', v, { min: 1, max: 200, def: 50, unit: 'MB', onAfter: redraw }),
+    settingNumberRow('resources.owner_max_mb', '主人下载上限', '主人拉取大文件或视频的体积上限', v, { min: 10, max: 500, def: 200, unit: 'MB', onAfter: redraw }),
+    jobsDetails))
+
   return frag
 }
 
@@ -412,14 +451,24 @@ async function renderChat() {
         ['off', '不开启'], ['manual', '手动轮次（等你确认继续）'], ['auto', '自动轮次（自动续跑）'],
       ], v, { def: 'manual', onAfter: renderChat }),
       settingNumberRow('reply.long_task_max_rounds', '自动续跑最大轮次', '仅在「自动轮次」模式生效', v, { min: 1, max: 10, def: 3, unit: '轮', onAfter: renderChat }),
-      settingSwitchRow('reply.thinking_progress', '转发 DSH 中间说明', '只转发 DSH 真实生成的阶段说明，不发固定假文案', v, { def: false, onAfter: renderChat }),
+      settingSwitchRow('reply.thinking_progress', '转发阶段进度说明', '在长任务处理期间转发模型真实生成的阶段进度说明', v, { def: false, onAfter: renderChat }),
     ))
 
-    wrap.append(h('div', { class: 'card' },
+    const groupMode = String(v['reply.group_mode'] || 'mention')
+    const groupCard = h('div', { class: 'card' },
       h('div', { class: 'card-title' }, '群聊触发与频率控制'),
       settingSelectRow('reply.group_mode', '群聊回复模式', '默认仅回应 @ 与唤醒词，最不容易刷屏', [
         ['mention', '只回应 @ / 唤醒词'], ['smart', '判相关性决定'], ['random', '按概率随机'], ['always', '每条都回'], ['never', '从不主动回'],
-      ], v, { def: 'mention', onAfter: renderChat }),
+      ], v, { def: 'mention', onAfter: renderChat }))
+    if (groupMode === 'random') {
+      groupCard.append(settingNumberRow('reply.probability', '随机回复概率', '0～1 之间，例如 0.15 表示约 15% 概率接话', v, { min: 0, max: 1, step: 0.05, def: 0.15, onAfter: renderChat }))
+    }
+    if (groupMode === 'smart') {
+      groupCard.append(
+        settingNumberRow('reply.relevance_threshold', '相关性阈值', '高于该分数才会主动接话（0～1）', v, { min: 0, max: 1, step: 0.05, def: 0.65, onAfter: renderChat }),
+        settingSwitchRow('reply.defer_judge', '二次相关性判定', '模糊消息交给轻量模型再确认一次是否需要接话', v, { def: true, onAfter: renderChat }))
+    }
+    groupCard.append(
       settingSwitchRow('reply.ignore_other_bots', '忽略群里其他 Bot', '关闭后多个 Bot 可自然接话，受下方窗口上限约束', v, { def: false, onAfter: renderChat }),
       settingNumberRow('reply.group_rate_window_sec', '每人频率时间窗口', '同一群成员在该窗口内的计数周期', v, { min: 1, max: 3600, def: 60, unit: '秒', onAfter: renderChat }),
       settingNumberRow('reply.group_rate_max_msgs', '窗口内每人最多回', '0 = 不限制；按 Bot + 群 + 发送者独立计数', v, { min: 0, max: 500, def: 5, unit: '条', onAfter: renderChat }),
@@ -428,7 +477,8 @@ async function renderChat() {
       settingSwitchRow('reply.ignore_stickers', '忽略纯表情消息', '只发表情包不触发回复', v, { def: true, onAfter: renderChat }),
       settingSwitchRow('reply.ignore_links_only', '忽略纯链接消息', '只发链接不触发回复', v, { def: true, onAfter: renderChat }),
       settingNumberRow('reply.ignore_min_chars', '过短消息忽略阈值', '少于此字数不主动接话', v, { min: 0, max: 20, def: 2, unit: '字', onAfter: renderChat }),
-    ))
+    )
+    wrap.append(groupCard)
 
     wrap.append(h('div', { class: 'card' },
       h('div', { class: 'card-title' }, '长回复拆条与发送节奏'),

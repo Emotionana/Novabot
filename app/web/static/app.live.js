@@ -526,7 +526,7 @@ function liveEventsCard(st, accountId) {
     h('div', { class: 'card-title', style: 'margin:0' }, '弹幕', counts,
       h('button', {
         class: 'btn btn-ghost btn-sm', style: 'margin-left:auto',
-        onclick: () => { liveStopTimer(); refresh() },
+        onclick: async () => { liveStopTimer(); await refresh(); if (document.body.contains(box)) liveTimer = setTimeout(tick, 3000) },
       }, '刷新')),
     box)
 }

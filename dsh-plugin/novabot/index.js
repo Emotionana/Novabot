@@ -645,7 +645,8 @@ function agyFullModel(payload) {
 function antigravityFinalReply(payload, system, dshOut, workspace, userText, notes) {
   return new Promise((resolve) => {
     if (!payload?.antigravity_reply || !String(dshOut || '').trim()) return resolve(dshOut)
-    const command = String(payload.antigravity_command || join(homedir(), '.gemini', 'bin', 'agy.exe'))
+    const defaultAgy = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const command = String(payload.antigravity_command || join(homedir(), '.gemini', 'bin', defaultAgy))
     const appDataDir = String(payload.antigravity_app_data_dir || 'antigravity')
     const key = agyReplyKey(payload)
     const sessions = loadAgyReplyMap()
@@ -799,7 +800,7 @@ async function askDsh(ctx, cfg, payload) {
     })
     if (r.ok && r.memory) system = `【记忆】\n${r.memory}\n\n${system}`
   }
-  if (!stateless && payload.permissions?.web !== false && String(sessionId).startsWith('private:') || String(sessionId).startsWith('group:')) {
+  if (!stateless && payload.permissions?.web !== false && (String(sessionId).startsWith('private:') || String(sessionId).startsWith('group:'))) {
     const epBase = cfg.endpoint.replace(/\/+$/, '')
     const accForRes = String(payload.account_id || cfg.accountId || '')
     const senderForRes = String(payload.sender || '')
@@ -807,6 +808,7 @@ async function askDsh(ctx, cfg, payload) {
       `当用户需要你搜网上的图片、视频、文件或链接并发送到当前 QQ 时，可调用：\n` +
       `- POST ${epBase}/api/resources/search {"query":"关键词","kind":"web|image|video|file","limit":6}\n` +
       `- POST ${epBase}/api/resources/fetch {"url":"公开URL","chat_id":"${sessionId}","account_id":"${accForRes}","sender_qq":"${senderForRes}","kind":"auto","title":"标题"}\n` +
+      `- POST ${epBase}/api/resources/watch {"url":"视频链接","question":"用户问题","chat_id":"${sessionId}","account_id":"${accForRes}","sender_qq":"${senderForRes}"}（仅在被唤醒且用户明确要求看视频或总结视频时调用）\n` +
       `提交后立刻回复已开始后台下载即可（图片<=5MB/视频<=20MB直发，大文件走文件传输模块不占会话，群友超50MB自动改发链接）。`
   }
 
@@ -1140,7 +1142,7 @@ async function listDshModels(ctx) {
 }
 
   route('/novabot/api/health', async (_req, res) => {
-    json(res, 200, { ok: true, name: 'novabot', version: '0.4.2' })
+    json(res, 200, { ok: true, name: 'novabot', version: '0.4.3' })
   })
   route('/novabot/api/models', async (req, res) => {
     if (!authOk(req, cfg)) return json(res, 401, { ok: false, error: 'token 不对' })

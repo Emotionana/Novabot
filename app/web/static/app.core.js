@@ -178,20 +178,96 @@ function toast(msg, kind = '') {
   toastTimer = setTimeout(() => { t.className = 'toast ' + kind }, ms)
 }
 
-function showNoticeModal(title, message, kind = 'err') {
+async function copyText(text) {
+  const s = String(text || '')
+  if (!s) return false
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(s)
+      return true
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = s
+    ta.style.position = 'fixed'
+    ta.style.left = '-9999px'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    ta.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function showNoticeModal(title, message, kind = 'err', opts = {}) {
   const mask = h('div', { class: 'modal-mask modal-mask-top' })
-  const close = () => { mask.classList.remove('show'); setTimeout(() => mask.remove(), 160) }
+  const onKey = (e) => { if (e.key === 'Escape') close() }
+  const close = () => {
+    document.removeEventListener('keydown', onKey)
+    mask.classList.remove('show')
+    setTimeout(() => mask.remove(), 160)
+  }
+  document.addEventListener('keydown', onKey)
+
   const badge = kind === 'err'
-    ? h('span', { class: 'tag err' }, '提示')
-    : h('span', { class: 'tag ok' }, '完成')
-  const modal = h('div', { class: 'modal', style: 'width:min(480px,92vw)' },
+    ? h('span', { class: 'tag err' }, '错误 / Error')
+    : (kind === 'warn' ? h('span', { class: 'tag warn' }, '注意 / Warning') : h('span', { class: 'tag ok' }, '完成 / Done'))
+
+  const rawText = String(message || '')
+  const errZh = opts.error_zh || ''
+  const errEn = opts.error_en || ''
+  const hintZh = opts.hint_zh || ''
+  const hintEn = opts.hint_en || ''
+  const copyPayload = rawText || [errZh, hintZh, errEn, hintEn].filter(Boolean).join('\n')
+
+  const contentNode = (errZh || errEn)
+    ? h('div', { class: 'bilingual-err-box' },
+        errZh ? h('div', { class: 'bilingual-block' },
+          h('div', { class: 'bilingual-lang' }, '中文说明'),
+          h('div', { class: 'bilingual-text' }, errZh),
+          hintZh ? h('div', { class: 'bilingual-hint' }, `建议：${hintZh}`) : null) : null,
+        errEn ? h('div', { class: 'bilingual-block' },
+          h('div', { class: 'bilingual-lang' }, 'English Details'),
+          h('div', { class: 'bilingual-text' }, errEn),
+          hintEn ? h('div', { class: 'bilingual-hint' }, `Suggestion: ${hintEn}`) : null) : null)
+    : h('div', { class: 'bilingual-err-box' },
+        h('div', { class: 'bilingual-text' }, rawText))
+
+  const footBtns = [
+    h('button', {
+      class: 'btn btn-ghost btn-sm',
+      onclick: async () => {
+        const ok = await copyText(copyPayload)
+        toast(ok ? '已复制详细内容 / Copied' : '复制失败，请手动框选复制', ok ? 'ok' : 'err')
+      },
+    }, '复制详情 / Copy'),
+  ]
+  if (opts.onAiFallback || opts.aiPrompt) {
+    footBtns.push(h('button', {
+      class: 'btn btn-secondary btn-sm',
+      onclick: () => {
+        close()
+        if (typeof opts.onAiFallback === 'function') {
+          opts.onAiFallback(opts.aiPrompt || '')
+        } else if (typeof openHelpModal === 'function') {
+          openHelpModal('agent', opts.aiPrompt || '')
+        }
+      },
+    }, '⚡ 交给 AI 自动安装 / Fix with AI'))
+  }
+  footBtns.push(h('button', { class: 'btn btn-primary btn-sm', onclick: close }, '我知道了 / OK'))
+
+  const modal = h('div', { class: 'modal modal-notice' },
     h('div', { class: 'modal-head' },
-      h('div', { style: 'display:flex;align-items:center;gap:8px' }, badge, h('div', { class: 'modal-title' }, title || '提示')),
+      h('div', { style: 'display:flex;align-items:center;gap:8px;min-width:0' },
+        badge,
+        h('div', { class: 'modal-title', style: 'overflow:hidden;text-overflow:ellipsis' }, title || '提示')),
       h('button', { class: 'btn btn-ghost btn-sm', onclick: close }, '关闭')),
-    h('div', { class: 'modal-body', style: 'line-height:1.65;font-size:13px;white-space:pre-wrap;word-break:break-word' },
-      String(message || ''),
-      h('div', { style: 'display:flex;justify-content:flex-end;margin-top:18px' },
-        h('button', { class: 'btn btn-primary', onclick: close }, '我知道了'))))
+    h('div', { class: 'modal-body' }, contentNode),
+    h('div', { class: 'modal-foot' }, ...footBtns))
   mask.append(modal)
   mask.addEventListener('click', e => { if (e.target === mask) close() })
   document.body.append(mask)
@@ -202,7 +278,17 @@ function showNoticeModal(title, message, kind = 'err') {
 const _apiCache = new Map()
 const _apiInFlight = new Map()
 const _API_IMMUTABLE = ['/api/settings/schema']
-const _API_NOCACHE_PREFIX = ['/api/data/episodes', '/api/collab/approvals', '/api/proactive/preview', '/api/system/logs']
+const _API_NOCACHE_PREFIX = [
+  '/api/data/episodes',
+  '/api/collab/approvals',
+  '/api/proactive/preview',
+  '/api/system/logs',
+  '/api/help/env/job',
+  '/api/modules/bili/login/poll',
+  '/api/modules/live/events',
+  '/api/plugins',
+  '/api/resources/jobs',
+]
 const _API_GET_TTL_MS = 6000
 
 function invalidateApiCache(prefix = '') {

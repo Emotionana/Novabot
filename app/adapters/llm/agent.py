@@ -321,7 +321,7 @@ class AgentAdapter(BaseAdapter):
                 data = r.json()
                 return self._parse(data, session_id, account_id)
             except httpx.TimeoutException:
-                return Reply(text="DSH 回合超时了，但这次没拿到可读进度。你可以让我继续下一段。")
+                return Reply(error=f"{self.platform.upper()} 回合超时（timeout）")
             except Exception as e:  # noqa: BLE001
                 last = str(e)[:200]
             if attempt < self.max_retries:

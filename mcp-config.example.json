@@ -1,13 +1,10 @@
 {
   "mcpServers": {
     "novabot": {
-      "command": "C:/path/to/Novabot/.venv/Scripts/python.exe",
-      "args": [
-        "-m",
-        "app.mcp_server"
-      ],
+      "command": "<NOVABOT_ROOT>\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_server"],
       "env": {
-        "NOVABOT_DATABASE__PATH": "C:/path/to/Novabot/data/novabot.db"
+        "NOVABOT_DATABASE__PATH": "<NOVABOT_ROOT>\\data\\novabot.db"
       }
     }
   }

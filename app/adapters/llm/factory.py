@@ -34,7 +34,7 @@ def _build_bridge_router(settings, cfg):
         endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
         if endpoint and bool(settings.get("llm.agent_enabled")):
             bridges["dsh"] = AgentAdapter(
-                platform=str(settings.get("llm.agent_type") or "dsh"),
+                platform="dsh",
                 endpoint=endpoint,
                 token=str(settings.get("llm.agent_token") or ""),
                 timeout=float(settings.get("llm.agent_timeout_sec") or 180),
@@ -84,44 +84,48 @@ def _build_bridge_router(settings, cfg):
 
 def build_llm(cfg, settings=None, account_id: str = "", *, model_name: str = ""):
     """造一个适配器。没配或配错返回 None（调用方据此降级，不要抛）。"""
-    name = model_name or _setting(settings, "llm.default", "") or getattr(
-        getattr(cfg, "llm", None), "default", ""
-    )
-    if settings is not None:
-        router = _build_bridge_router(settings, cfg)
-        if router is not None:
-            return router
-        try:
-            agent_on = bool(settings.get("llm.agent_enabled"))
-            agent_type = str(settings.get("llm.agent_type") or "dsh")
-            endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
-            token = str(settings.get("llm.agent_token") or "")
-            if agent_type == "trae":
-                endpoint = str(settings.get("llm.trae_bridge_endpoint") or "").strip() or endpoint
-                token = str(settings.get("llm.trae_bridge_token") or "") or token
-            if agent_type == "antigravity":
-                from .antigravity import AntigravityAdapter
-                return AntigravityAdapter(settings=settings, account_id=account_id)
-            if agent_on and endpoint:
-                from .agent import AgentAdapter
+    models = getattr(getattr(cfg, "llm", None), "models", None) or {}
+    # 若调用方显式指定了命名模型（如蒸馏/B站/直播专用模型），且已在 cfg.llm.models 定义，则优先使用它
+    if model_name and model_name in models:
+        name = model_name
+    else:
+        name = model_name or _setting(settings, "llm.default", "") or getattr(
+            getattr(cfg, "llm", None), "default", ""
+        )
+        if settings is not None:
+            router = _build_bridge_router(settings, cfg)
+            if router is not None:
+                return router
+            try:
+                agent_on = bool(settings.get("llm.agent_enabled"))
+                agent_type = str(settings.get("llm.agent_type") or "dsh")
+                endpoint = str(settings.get("llm.agent_endpoint") or "").strip()
+                token = str(settings.get("llm.agent_token") or "")
+                if agent_type == "trae":
+                    endpoint = str(settings.get("llm.trae_bridge_endpoint") or "").strip() or endpoint
+                    token = str(settings.get("llm.trae_bridge_token") or "") or token
+                if agent_on and agent_type == "antigravity":
+                    from .antigravity import AntigravityAdapter
+                    return AntigravityAdapter(settings=settings, account_id=account_id)
+                if agent_on and endpoint:
+                    from .agent import AgentAdapter
 
-                return AgentAdapter(
-                    platform=agent_type,
-                    endpoint=endpoint,
-                    token=token,
-                    timeout=float(settings.get("llm.agent_timeout_sec") or 180),
-                    db=getattr(settings, "db", None),
-                    settings=settings,
-                    name="agent",
-                )
-        except Exception as e:  # noqa: BLE001
-            log.warning("agent 配置读取失败：%s", e)
+                    return AgentAdapter(
+                        platform=agent_type,
+                        endpoint=endpoint,
+                        token=token,
+                        timeout=float(settings.get("llm.agent_timeout_sec") or 180),
+                        db=getattr(settings, "db", None),
+                        settings=settings,
+                        name="agent",
+                    )
+            except Exception as e:  # noqa: BLE001
+                log.warning("agent 配置读取失败：%s", e)
 
     if not name:
         log.info("没有指定模型（llm.default 为空），%s 不启用对话", account_id or "全局")
         return None
 
-    models = getattr(getattr(cfg, "llm", None), "models", None) or {}
     spec = models.get(name)
     if not isinstance(spec, dict):
         log.warning("模型「%s」在 config/local.toml 里没定义，跳过（可选：%s）", name, ", ".join(models) or "无")

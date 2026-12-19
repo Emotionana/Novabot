@@ -216,13 +216,16 @@ class PlatformProvider:
         """把一段对话记进来。返回 episode id。"""
         if self.memory is None or not text:
             return None
-        chat_id = self.lookup(platform, external_id)
+        raw_ext = str(external_id or "").strip()
+        chat_id = raw_ext if raw_ext.startswith(("group:", "private:")) else self.lookup(platform, external_id)
+        is_group = chat_id.startswith("group:")
         try:
             msg = InboundMessage(
                 platform=platform,
                 account_id=account_id,
                 chat_id=chat_id,
-                chat_type=ChatType.PRIVATE,
+                chat_type=ChatType.GROUP if is_group else ChatType.PRIVATE,
+                group_id=chat_id[6:] if is_group else "",
                 sender_qq="self" if is_self else sender_qq,
                 sender_nick=sender_nick or sender_qq,
                 text=text,

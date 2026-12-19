@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import logging
 import time
@@ -28,6 +30,7 @@ class ToolContext:
     now: float = field(default_factory=time.time)
     tz: Any = None
     permissions: dict = field(default_factory=dict)
+    gateway: Any = None
 
     @property
     def is_private(self) -> bool:
@@ -108,6 +111,46 @@ class ToolRegistry:
         if time.time() - started > timeout:
             result = f"工具超时（>{timeout:.0f}s）"
 
+        self._audit(ctx, name, args or {}, result, ok, duration)
+        return result[:800]
+
+    async def execute_async(
+        self,
+        name: str,
+        args: dict | None,
+        ctx: ToolContext,
+        *,
+        timeout: float = 10.0,
+    ) -> str:
+        tool = self.get(name)
+        if tool is None:
+            self._audit(ctx, name, args or {}, "没有这个工具", False, 0)
+            return f"没有这个工具：{name}"
+        if tool.owner_only and (not ctx.is_owner or not ctx.is_private):
+            self._audit(ctx, name, args or {}, "权限不足", False, 0)
+            return "这个工具只能在主人私聊里用"
+        if tool.write and not ctx.is_private:
+            self._audit(ctx, name, args or {}, "写操作被拒绝", False, 0)
+            return "写操作只能在私聊里做"
+
+        started = time.time()
+        ok = True
+        try:
+            if inspect.iscoroutinefunction(tool.handler):
+                raw = await asyncio.wait_for(tool.handler(ctx, args or {}), timeout=timeout)
+            else:
+                raw = await asyncio.wait_for(asyncio.to_thread(tool.handler, ctx, args or {}), timeout=timeout)
+                if inspect.isawaitable(raw):
+                    raw = await asyncio.wait_for(raw, timeout=timeout)
+            result = str(raw)
+        except TimeoutError:
+            ok = False
+            result = f"工具超时（>{timeout:.0f}s）"
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            result = f"工具失败：{e}"
+            log.warning("工具 %s 失败：%s", name, e)
+        duration = int((time.time() - started) * 1000)
         self._audit(ctx, name, args or {}, result, ok, duration)
         return result[:800]
 

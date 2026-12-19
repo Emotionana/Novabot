@@ -943,8 +943,51 @@ def _detect_antigravity_installed(home: Path) -> bool:
     return False
 
 
+def _read_json_version(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return str(data.get("version") or "").strip() if isinstance(data, dict) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _bilingual_plugin_error(
+    kind: str,
+    zh: str,
+    en: str,
+    *,
+    target: str = "",
+    hint_zh: str = "",
+    hint_en: str = "",
+    base: Path | None = None,
+) -> dict[str, Any]:
+    root_s = str(base or ROOT)
+    ai_prompt = (
+        f"请帮我诊断并完成 Novabot 插件「{kind}」的安装与自动连接。\n"
+        f"- Novabot 目录：{root_s}\n"
+        f"- 目标路径：{target or '自动探测'}\n"
+        f"- 自动安装报错（中文）：{zh}\n"
+        f"- Auto-install error (EN): {en}\n"
+        "请先检查对应客户端/运行时目录与文件占用情况，修复问题后运行 Novabot 插件安装并验证连通性。"
+    )
+    full_msg = f"【中文】{zh}" + (f"\n建议：{hint_zh}" if hint_zh else "") + f"\n\n[English] {en}" + (f"\nSuggestion: {hint_en}" if hint_en else "")
+    return {
+        "ok": False,
+        "plugin": kind,
+        "error": full_msg,
+        "error_zh": zh,
+        "error_en": en,
+        "hint_zh": hint_zh,
+        "hint_en": hint_en,
+        "target": target,
+        "ai_fallback_prompt": ai_prompt,
+    }
+
+
 def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) -> dict[str, Any]:
-    """检测 DSH、反重力 (Antigravity)、TRAE 三套底座插件的就绪状态。"""
+    """检测 DSH、反重力 (Antigravity)、TRAE 三套底座插件的就绪状态与版本差异。"""
     base = Path(root or ROOT).resolve()
     user_home = Path(home or Path.home()).resolve()
 
@@ -953,6 +996,9 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
     dsh_profile = _find_dsh_profile(user_home)
     dsh_installed = _dsh_bundle_installed(dsh_profile, "dsh-novabot")
     dsh_runtime_found = dsh_profile is not None or (user_home / ".dsh").is_dir()
+    dsh_src_ver = _read_json_version(dsh_src / "package.json")
+    dsh_inst_ver = _read_json_version(dsh_profile / "node_modules" / "dsh-novabot" / "package.json") if dsh_profile else ""
+    dsh_needs_update = bool(dsh_installed and dsh_src_ver and dsh_inst_ver and dsh_src_ver != dsh_inst_ver)
 
     # 2. 反重力 (Antigravity) 插件
     agy_src = base / "antigravity-plugin" / "novabot"
@@ -963,6 +1009,9 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
         and (agy_dst / "mcp_server.py").is_file()
     )
     agy_cli = _detect_antigravity_installed(user_home)
+    agy_src_ver = _read_json_version(agy_src / "plugin.json")
+    agy_inst_ver = _read_json_version(agy_dst / "plugin.json")
+    agy_needs_update = bool(agy_installed and agy_src_ver and agy_inst_ver and agy_src_ver != agy_inst_ver)
 
     # 3. TRAE 插件（桥接 + 网关 + 可选 DSH 启动器）
     trae_src = base / "trae-plugin"
@@ -975,6 +1024,15 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
     trae_launcher_installed = _dsh_bundle_installed(dsh_profile, "novabot-trae-launcher")
     node_exe = _find_node_exe(user_home)
     trae_installed = bool(trae_bridge_ok and trae_gw_cfg and node_exe and (dsh_profile is None or trae_launcher_installed))
+    trae_src_ver = _read_json_version(trae_src / "dsh-launcher" / "package.json")
+    trae_inst_ver = (
+        _read_json_version(dsh_profile / "node_modules" / "novabot-trae-launcher" / "package.json")
+        if dsh_profile and trae_launcher_installed
+        else _read_json_version(trae_src / "novabot-trae-bridge" / "package.json")
+    )
+    trae_needs_update = bool(
+        trae_installed and dsh_profile and trae_src_ver and trae_inst_ver and trae_src_ver != trae_inst_ver
+    )
 
     items = [
         {
@@ -982,16 +1040,23 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
             "name": "DSH 底座插件 (dsh-novabot)",
             "installed": dsh_installed,
             "bundled": dsh_src.is_dir(),
+            "bundled_version": dsh_src_ver,
+            "installed_version": dsh_inst_ver,
+            "needs_update": dsh_needs_update,
             "runtime_detected": dsh_runtime_found,
             "source": str(dsh_src),
             "target": str(dsh_profile / "node_modules" / "dsh-novabot") if dsh_profile else str(user_home / ".dsh" / "profiles" / "desktop"),
             "detail": (
-                f"已安装至 DSH 配置目录 ({dsh_profile})"
-                if dsh_installed
+                f"已安装 v{dsh_inst_ver or '?'}（有新版 v{dsh_src_ver} 可一键更新）"
+                if dsh_needs_update
                 else (
-                    "已检测到 DSH，但尚未安装 dsh-novabot 插件（可一键安装）"
-                    if dsh_profile
-                    else "未检测到 DSH 目录 (~/.dsh/profiles/desktop)；安装并启动一次 DSH 后即可一键安装"
+                    f"已安装 v{dsh_inst_ver or dsh_src_ver} ({dsh_profile})"
+                    if dsh_installed
+                    else (
+                        "已检测到 DSH，可一键安装 dsh-novabot 插件"
+                        if dsh_profile
+                        else "未检测到 DSH 目录 (~/.dsh/profiles/desktop)；安装并启动一次 DSH 后可一键安装"
+                    )
                 )
             ),
         },
@@ -1000,16 +1065,23 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
             "name": "反重力底座插件 (Antigravity MCP + 规则)",
             "installed": agy_installed,
             "bundled": agy_src.is_dir(),
+            "bundled_version": agy_src_ver,
+            "installed_version": agy_inst_ver,
+            "needs_update": agy_needs_update,
             "runtime_detected": agy_cli,
             "source": str(agy_src),
             "target": str(agy_dst),
             "detail": (
-                f"已安装至 {agy_dst}"
-                if agy_installed
+                f"已安装 v{agy_inst_ver or '?'}（有新版 v{agy_src_ver} 可一键更新）"
+                if agy_needs_update
                 else (
-                    "已检测到反重力环境，尚未安装插件到 ~/.gemini/config/plugins/novabot（可一键安装）"
-                    if agy_cli
-                    else "未检测到反重力客户端（未找到 agy 或 ~/.gemini 目录）；安装并登录一次反重力后可一键安装"
+                    f"已安装 v{agy_inst_ver or agy_src_ver} ({agy_dst})"
+                    if agy_installed
+                    else (
+                        "已检测到反重力环境，可一键安装到 ~/.gemini/config/plugins/novabot"
+                        if agy_cli
+                        else "未检测到反重力客户端（未找到 agy 或 ~/.gemini 目录）；安装并登录一次后可一键安装"
+                    )
                 )
             ),
         },
@@ -1018,15 +1090,22 @@ def inspect_base_plugins(*, root: Path | None = None, home: Path | None = None) 
             "name": "TRAE 桥接与网关插件 (trae-plugin)",
             "installed": trae_installed,
             "bundled": trae_src.is_dir(),
+            "bundled_version": trae_src_ver,
+            "installed_version": trae_inst_ver,
+            "needs_update": trae_needs_update,
             "runtime_detected": bool(node_exe),
             "logged_in": trae_cred,
             "source": str(trae_src),
             "target": str(trae_src / "trae-gateway" / "config.json"),
             "detail": (
-                ("已就绪" + ("（已登录 TRAE）" if trae_cred else "（首次使用需运行 trae-plugin/start-trae.ps1 并完成登录）"))
-                if trae_installed
+                f"已安装 v{trae_inst_ver or '?'}（有新版 v{trae_src_ver} 可一键更新）"
+                if trae_needs_update
                 else (
-                    "尚未初始化 TRAE 插件配置" + ("（缺少 Node.js 20+）" if not node_exe else "（可一键初始化配置并关联 DSH 启动器）")
+                    (f"已就绪 v{trae_inst_ver or trae_src_ver}" + ("（已登录 TRAE）" if trae_cred else "（首次使用需运行 trae-plugin/start-trae.ps1 完成登录）"))
+                    if trae_installed
+                    else (
+                        "尚未初始化 TRAE 插件配置" + ("（缺少 Node.js 20+）" if not node_exe else "（可一键初始化配置并关联 DSH 启动器）")
+                    )
                 )
             ),
         },
@@ -1041,6 +1120,7 @@ def install_base_plugin(
     kind: str,
     *,
     endpoint: str = "http://127.0.0.1:19100",
+    platform_token: str = "",
     root: Path | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
@@ -1054,13 +1134,26 @@ def install_base_plugin(
         if k == "antigravity":
             src = base / "antigravity-plugin" / "novabot"
             if not src.is_dir():
-                return {"ok": False, "error": f"找不到反重力插件源码目录：{src}"}
+                return _bilingual_plugin_error(
+                    "antigravity",
+                    f"找不到反重力插件源码目录：{src}",
+                    f"Antigravity plugin source directory not found: {src}",
+                    target=str(src),
+                    hint_zh="请确认发布的 Novabot 目录完整，或重新解压发布包。",
+                    hint_en="Verify the Novabot package is intact or re-extract the release archive.",
+                    base=base,
+                )
             gemini_root = user_home / ".gemini"
             if not _detect_antigravity_installed(user_home):
-                return {
-                    "ok": False,
-                    "error": f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。请先安装并登录一次反重力客户端后再点一键安装；或者先切换为普通 API / DSH 底座。",
-                }
+                return _bilingual_plugin_error(
+                    "antigravity",
+                    f"未检测到本机已安装反重力（Antigravity）客户端（未找到 agy 命令或 {gemini_root} 目录）。",
+                    f"Antigravity client/CLI not detected (missing 'agy' executable and {gemini_root}).",
+                    target=str(gemini_root),
+                    hint_zh="请先安装并登录一次 Antigravity 客户端后重试；或改用 DSH / OpenAI API 底座，或点击「交给 AI 自动安装」。",
+                    hint_en="Install and sign in to Antigravity once, then retry; or switch to DSH / OpenAI API, or use AI Auto-Install.",
+                    base=base,
+                )
             dst = gemini_root / "config" / "plugins" / "novabot"
             (dst / "rules").mkdir(parents=True, exist_ok=True)
             for fname in ("plugin.json", "README.md", "mcp_server.py"):
@@ -1069,12 +1162,25 @@ def install_base_plugin(
 
             venv_py = base / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
             py_cmd = str(venv_py if venv_py.is_file() else Path(sys.executable))
+            # 保留旧 mcp_config.json 中已填写的 NOVABOT_PLATFORM_TOKEN，避免启动同步覆盖丢令牌
+            mcp_env: dict[str, str] = {"NOVABOT_ENDPOINT": ep}
+            old_mcp = dst / "mcp_config.json"
+            if old_mcp.is_file():
+                with contextlib.suppress(Exception):
+                    old_obj = json.loads(old_mcp.read_text(encoding="utf-8-sig"))
+                    old_env = ((old_obj.get("mcpServers") or {}).get("novabot") or {}).get("env") or {}
+                    if isinstance(old_env, dict):
+                        for ek, ev in old_env.items():
+                            if ek != "NOVABOT_ENDPOINT" and str(ev or "").strip():
+                                mcp_env[str(ek)] = str(ev).strip()
+            if str(platform_token or "").strip():
+                mcp_env["NOVABOT_PLATFORM_TOKEN"] = str(platform_token).strip()
             mcp_cfg = {
                 "mcpServers": {
                     "novabot": {
                         "command": py_cmd,
                         "args": [str(dst / "mcp_server.py")],
-                        "env": {"NOVABOT_ENDPOINT": ep},
+                        "env": mcp_env,
                     }
                 }
             }
@@ -1097,20 +1203,32 @@ def install_base_plugin(
                 "ok": True,
                 "plugin": "antigravity",
                 "target": str(dst),
+                "agy_command": _find_agy_exe(user_home),
                 "restart_required": True,
-                "message": f"反重力插件已安装至 {dst}（重启或重载 Antigravity 插件后即可使用 6 个 Novabot MCP 工具）",
+                "message": f"反重力插件已安装至 {dst}（包含 7 个 Novabot MCP 工具，含视频直看与资源分发）",
             }
 
         if k == "dsh":
             src = base / "dsh-plugin" / "novabot"
             if not src.is_dir():
-                return {"ok": False, "error": f"找不到 DSH 插件源码目录：{src}"}
+                return _bilingual_plugin_error(
+                    "dsh",
+                    f"找不到 DSH 插件源码目录：{src}",
+                    f"DSH plugin source directory not found: {src}",
+                    target=str(src),
+                    base=base,
+                )
             profile = _find_dsh_profile(user_home)
             if profile is None:
-                return {
-                    "ok": False,
-                    "error": f"未检测到本机 DSH 目录（{user_home / '.dsh' / 'profiles' / 'desktop'}）。请先安装并启动一次 DSH，再回来点一键安装；或手动将 {src} 装入 DSH 插件目录。",
-                }
+                return _bilingual_plugin_error(
+                    "dsh",
+                    f"未检测到本机 DSH 目录（{user_home / '.dsh' / 'profiles' / 'desktop'}）。",
+                    f"DSH profile directory not found at {user_home / '.dsh' / 'profiles' / 'desktop'}.",
+                    target=str(user_home / ".dsh" / "profiles" / "desktop"),
+                    hint_zh="请先安装并启动一次 DSH 客户端后再点一键安装；也可使用「交给 AI 自动安装」排查自定义 DSH 目录。",
+                    hint_en="Install and launch DSH once, then retry; or click 'Fix with AI' if DSH is installed in a custom path.",
+                    base=base,
+                )
             cfg_file = src / "config.json"
             cfg_data: dict[str, Any] = {}
             # 覆盖升级时保留旧插件目录里用户已填过的令牌，不丢失鉴权配置
@@ -1130,8 +1248,13 @@ def install_base_plugin(
                             if k2 not in cfg_data or not str(cfg_data.get(k2) or "").strip():
                                 cfg_data[k2] = v2
             changed_cfg = False
-            if not str(cfg_data.get("workspaceRoot") or "").strip():
-                cfg_data["workspaceRoot"] = (base / "workspaces").as_posix()
+            desired_ws = (base / "workspaces").as_posix()
+            cur_ws = str(cfg_data.get("workspaceRoot") or "").strip()
+            if not cur_ws or not Path(cur_ws).parent.exists() or Path(cur_ws).resolve() != (base / "workspaces").resolve():
+                cfg_data["workspaceRoot"] = desired_ws
+                changed_cfg = True
+            if str(platform_token or "").strip() and not str(cfg_data.get("platformToken") or "").strip():
+                cfg_data["platformToken"] = str(platform_token).strip()
                 changed_cfg = True
             if ep and str(cfg_data.get("endpoint") or "").strip().rstrip("/") != ep:
                 cfg_data["endpoint"] = ep
@@ -1152,13 +1275,23 @@ def install_base_plugin(
         if k == "trae":
             src = base / "trae-plugin"
             if not src.is_dir():
-                return {"ok": False, "error": f"找不到 TRAE 插件目录：{src}"}
+                return _bilingual_plugin_error(
+                    "trae",
+                    f"找不到 TRAE 插件目录：{src}",
+                    f"TRAE plugin directory not found: {src}",
+                    target=str(src),
+                    base=base,
+                )
             node_exe = _find_node_exe(user_home)
             if not node_exe:
-                return {
-                    "ok": False,
-                    "error": "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。请先安装 Node.js 20+（https://nodejs.org）后再点一键安装。",
-                }
+                return _bilingual_plugin_error(
+                    "trae",
+                    "未检测到本机 Node.js（TRAE 桥接与网关需要 Node.js 20+，或已安装 DSH 内置 Node）。",
+                    "Node.js 20+ runtime not found (required by trae-gateway and novabot-trae-bridge).",
+                    hint_zh="请先安装 Node.js 20+（https://nodejs.org），或点击「交给 AI 自动安装」协助配置。",
+                    hint_en="Install Node.js 20+ from https://nodejs.org and retry, or use AI Auto-Install.",
+                    base=base,
+                )
 
             # 1. 初始化或自动修复 trae-gateway/config.json（默认走 9231 端口 + traecode / traework）
             gw_dir = src / "trae-gateway"
@@ -1273,12 +1406,23 @@ def install_base_plugin(
 
         return {"ok": False, "error": f"不支持的插件类型：{kind}（仅支持 dsh / antigravity / trae）"}
     except PermissionError as e:
-        return {
-            "ok": False,
-            "error": f"文件被占用或权限不足（请先关闭正在运行的 DSH / 反重力客户端后再点一键安装）：{e}",
-        }
+        return _bilingual_plugin_error(
+            k,
+            f"文件被占用或权限不足：{e}",
+            f"Permission denied or file locked while installing '{k}': {e}",
+            hint_zh="请先关闭正在运行的 DSH / Antigravity 客户端后重试，或点击「交给 AI 自动安装」处理文件占用。",
+            hint_en="Close running DSH / Antigravity processes and retry, or use AI Auto-Install to resolve locks.",
+            base=base,
+        )
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"安装 {k} 插件失败：{e}"}
+        return _bilingual_plugin_error(
+            k,
+            f"安装 {k} 插件失败：{e}",
+            f"Unexpected error installing plugin '{k}': {type(e).__name__}: {e}",
+            hint_zh="可复制上方双语报错信息，或点击「交给 AI 自动安装」让模型自动排查修复。",
+            hint_en="Copy the bilingual error above or click 'Fix with AI' for automated troubleshooting.",
+            base=base,
+        )
 
 
 def _dsh_has_bundle_entry(profile: Path | None, pkg_name: str) -> bool:
@@ -1301,6 +1445,7 @@ def _dsh_has_bundle_entry(profile: Path | None, pkg_name: str) -> bool:
 def sync_installed_plugins(
     *,
     endpoint: str = "http://127.0.0.1:19100",
+    platform_token: str = "",
     root: Path | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
@@ -1312,15 +1457,65 @@ def sync_installed_plugins(
 
     # 1. DSH 插件（曾安装过或存在悬空联接 → 自动覆盖更新到当前版本目录）
     if _dsh_has_bundle_entry(profile, "dsh-novabot") and (base / "dsh-plugin" / "novabot").is_dir():
-        updated["dsh"] = install_base_plugin("dsh", endpoint=endpoint, root=base, home=user_home)
+        updated["dsh"] = install_base_plugin(
+            "dsh", endpoint=endpoint, platform_token=platform_token, root=base, home=user_home
+        )
 
     # 2. 反重力插件（~/.gemini/config/plugins/novabot 已存在 → 自动覆盖更新脚本、路径与规则）
     agy_dst = user_home / ".gemini" / "config" / "plugins" / "novabot"
     if (os.path.lexists(str(agy_dst)) or agy_dst.is_dir()) and (base / "antigravity-plugin" / "novabot").is_dir():
-        updated["antigravity"] = install_base_plugin("antigravity", endpoint=endpoint, root=base, home=user_home)
+        updated["antigravity"] = install_base_plugin(
+            "antigravity", endpoint=endpoint, platform_token=platform_token, root=base, home=user_home
+        )
 
     # 3. TRAE DSH 启动器（曾注册过 novabot-trae-launcher → 自动覆盖更新防 DSH 崩溃）
     if _dsh_has_bundle_entry(profile, "novabot-trae-launcher") and (base / "trae-plugin").is_dir():
-        updated["trae"] = install_base_plugin("trae", endpoint=endpoint, root=base, home=user_home)
+        updated["trae"] = install_base_plugin(
+            "trae", endpoint=endpoint, platform_token=platform_token, root=base, home=user_home
+        )
 
     return {"ok": True, "updated": updated}
+
+
+def auto_setup_plugins(
+    *,
+    endpoint: str = "http://127.0.0.1:19100",
+    platform_token: str = "",
+    root: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """一键扫描本机已安装的底座客户端（Antigravity / DSH / TRAE），自动安装并对接全部可用插件。"""
+    base = Path(root or ROOT).resolve()
+    user_home = Path(home or Path.home()).resolve()
+    status = inspect_base_plugins(root=base, home=user_home)
+    installed: list[str] = []
+    skipped: list[str] = []
+    errors: dict[str, str] = {}
+    results: dict[str, Any] = {}
+
+    for item in status.get("items") or []:
+        pid = str(item.get("id") or "")
+        if not pid or not item.get("bundled"):
+            continue
+        if not item.get("runtime_detected"):
+            skipped.append(pid)
+            continue
+        res = install_base_plugin(
+            pid, endpoint=endpoint, platform_token=platform_token, root=base, home=user_home
+        )
+        results[pid] = res
+        if res.get("ok"):
+            installed.append(pid)
+        else:
+            errors[pid] = str(res.get("error") or "安装失败")
+
+    refreshed = inspect_base_plugins(root=base, home=user_home)
+    return {
+        "ok": bool(installed) or not errors,
+        "installed": installed,
+        "skipped": skipped,
+        "errors": errors,
+        "results": results,
+        "agy_command": _find_agy_exe(user_home),
+        "plugins": refreshed,
+    }

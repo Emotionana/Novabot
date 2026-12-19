@@ -154,8 +154,9 @@ async def detect_and_apply(db, *, refresh=None) -> dict:
         settings.get("llm.agent_auto")
     cur_global_type = str(settings.get("llm.agent_type") or "").strip().lower()
     cur_global_bridge = bool(settings.get("llm.bridge_router_enabled"))
-    # 始终刷新 DSH 桥接地址，但绝不覆盖用户已明确选择的其他主底座（如 antigravity / trae）
-    settings.set("llm.agent_endpoint", found)
+    # 刷新 DSH 桥接地址，绝不覆盖用户已明确选择的 trae / custom 自定义地址，也不改写其他主底座类型
+    if cur_global_type in ("", "dsh", "antigravity"):
+        settings.set("llm.agent_endpoint", found)
     with contextlib.suppress(Exception):
         settings.set("platform.dsh_url", found.split("/novabot/api/", 1)[0])
     if not cur_global_bridge and cur_global_type in ("", "dsh"):
@@ -187,7 +188,7 @@ async def detect_and_apply(db, *, refresh=None) -> dict:
             st.set("llm.agent_endpoint", found)
             updated.append(acc)
             continue
-        if str(st.get("llm.default") or "").strip() and str(st.get("llm.agent_enabled")):
+        if str(st.get("llm.default") or "").strip() and not bool(st.get("llm.agent_enabled")):
             continue
         st.set("llm.agent_enabled", True)
         st.set("llm.agent_type", "dsh")

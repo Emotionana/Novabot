@@ -142,7 +142,7 @@ class Pipeline:
         self.llm = llm
         self.output = output
         self.meter = meter or TokenMeter()
-        self.owner_qq = owner_qq or (settings.get("security.owner_qq") or "")
+        self._fixed_owner_qq = str(owner_qq or "").strip()
         self.bot_name = bot_name or "self"
         self.voice = voice
         self.gateway = gateway
@@ -166,6 +166,19 @@ class Pipeline:
         self.behavior = BehaviorGate(settings)
         self._translations: dict[tuple[str, str], str] = {}
         self._debounce_pending: dict[str, list[str]] = {}
+
+    @property
+    def owner_qq(self) -> str:
+        if self._fixed_owner_qq:
+            return self._fixed_owner_qq
+        try:
+            return str(self.settings.get("security.owner_qq") or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @owner_qq.setter
+    def owner_qq(self, value: str) -> None:
+        self._fixed_owner_qq = str(value or "").strip()
 
     # ==================================================================
     # 主入口
@@ -510,6 +523,7 @@ class Pipeline:
                             now=time.time(),
                             tz=resolve_tz(self.settings),
                             permissions=self.permissions.profile_for(msg, self.owner_qq) if self.permissions else {},
+                            gateway=self.gateway,
                         )
                         tool_defs = tool_specs(tool_ctx, self.settings, query=msg.text or "")
 
@@ -533,7 +547,7 @@ class Pipeline:
 
             # 工具循环：最多 2 轮，每轮最多 max_per_call 个，结果截断
             if reply.ok and reply.tool_calls and tool_ctx is not None and tool_defs:
-                from ..tools import execute_tool
+                from ..tools import execute_tool_async
 
                 max_calls = int(self.settings.get("tools.max_per_call") or 5)
                 rounds = 0
@@ -560,7 +574,7 @@ class Pipeline:
                         }
                     )
                     for c in calls:
-                        output = execute_tool(
+                        output = await execute_tool_async(
                             c.name, c.arguments or {}, tool_ctx, self.settings
                         )
                         tool_stats["calls"] += 1
@@ -578,6 +592,9 @@ class Pipeline:
                         system=system,
                         messages=messages,
                         tools=tool_defs,
+                        permissions=permission,
+                        sender_qq=msg.sender_qq,
+                        profile_id=(permission or {}).get("id") or "tier1",
                         session_id=msg.chat_id,
                         account_id=msg.account_id,
                         max_tokens=self.settings.get("llm.max_tokens"),
@@ -976,7 +993,7 @@ class Pipeline:
                         f"react 只能从这些表情名里选：{'、'.join(allowed) or '无'}。"
                     )
 
-        if self.stickers is not None and permission.get("sticker_send"):
+        if self.stickers is not None and (permission is None or permission.get("sticker_send")):
                 try:
                     n = len(self.stickers.list())
                 except Exception:  # noqa: BLE001
@@ -1673,11 +1690,22 @@ class Pipeline:
         if self.media is None or not getattr(msg, "media", None):
             return ""
         try:
-            extra = await self.media.enrich(
-                msg,
-                include_video=include_video,
-                only_video=only_video,
-            )
+            import inspect
+
+            sig = inspect.signature(self.media.enrich)
+            params = sig.parameters
+            accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if accepts_kw or ("include_video" in params and "only_video" in params):
+                extra = await self.media.enrich(
+                    msg,
+                    include_video=include_video,
+                    only_video=only_video,
+                )
+            else:
+                # 兼容精简/测试 stub 的 enrich(msg) 签名：only_video 阶段跳过避免重复调用
+                if only_video:
+                    return ""
+                extra = await self.media.enrich(msg)
             if extra:
                 msg.text = (msg.text + "\n" + extra).strip()
             return extra or ""
@@ -1746,6 +1774,8 @@ class Pipeline:
                 err = str(getattr(reply, "error", "") or "")
                 if out and not err:
                     out = out.strip().strip('"“”')
+                    if len(self._translations) >= 512:
+                        self._translations.pop(next(iter(self._translations)))
                     self._translations[key] = out
                     return out
                 last_error = err or "返回空文本"

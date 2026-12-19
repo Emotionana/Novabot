@@ -33,10 +33,18 @@ STREAM_MAX_WORKERS = 8
 STREAM_READ_LIMIT = 4 * 1024 * 1024
 VISION_MAX_TURNS = 12
 VISION_IDLE_TTL_SEC = 300.0
-VISION_DEFAULT_MODEL = "gemini-4-hydrogen-low"
+VISION_DEFAULT_MODEL = "gemini-helium-low"
 
 _VISION_LOCKS: dict[int, asyncio.Lock] = {}
 _VISION_WORKERS: dict[int, tuple[_StreamWorker, int]] = {}
+
+
+async def close_vision_workers() -> None:
+    """关闭全部常驻视觉/语音/看视频 agy 进程。"""
+    items = list(_VISION_WORKERS.values())
+    _VISION_WORKERS.clear()
+    for worker, _ in items:
+        await worker.close()
 
 
 @dataclass
@@ -76,6 +84,7 @@ class _StreamWorker:
 
 FAMILIES: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-helium": ("low", "medium", "high", "xhigh"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
     "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-4-argon": ("low", "medium", "high"),
@@ -138,17 +147,18 @@ class AntigravityAdapter(BaseAdapter):
 
     def _app_data_dir(self) -> str:
         isolated = self._get("collab.isolated_data_dir", None)
+        configured = _clean(self._get("llm.antigravity_app_data_dir", ""))
         if isolated is True:
-            return "novabot-agy"
+            return configured if configured and configured != "antigravity" else "novabot-agy"
         if isolated is False:
-            return "antigravity"
-        return _clean(self._get("llm.antigravity_app_data_dir", "antigravity")) or "antigravity"
+            return configured or "antigravity"
+        return configured or "antigravity"
 
     def _family_effort(self, session_id: str) -> tuple[str, str]:
         owner = _clean(self._get("security.owner_qq"))
         sid = str(session_id or "")
         private = sid.startswith("private:")
-        is_owner_private = bool(private and owner and sid.startswith(f"private:{owner}"))
+        is_owner_private = bool(private and owner and sid == f"private:{owner}")
         is_group = sid.startswith("group:")
 
         base_family = _clean(self._get("llm.antigravity_model", "gemini-4-neon")) or "gemini-4-neon"
@@ -187,7 +197,7 @@ class AntigravityAdapter(BaseAdapter):
 
     def _save_sessions(self, data: dict) -> None:
         try:
-            tmp = self._sessions_path.with_suffix(".tmp")
+            tmp = self._sessions_path.with_name(f"{self._sessions_path.name}.{uuid.uuid4().hex[:8]}.tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self._sessions_path)
         except Exception as e:  # noqa: BLE001
@@ -256,7 +266,7 @@ class AntigravityAdapter(BaseAdapter):
                 if old_w is not None:
                     await old_w.close()
             app_data_dir = self._app_data_dir()
-            compact_model = _clean(model) or "gemini-4-hydrogen-low"
+            compact_model = _clean(model) or "gemini-helium-low"
             env, kwargs = self._subprocess_env_kwargs()
             args = [
                 command,
@@ -337,6 +347,9 @@ class AntigravityAdapter(BaseAdapter):
         self._workers.clear()
         for worker in workers:
             await worker.close()
+
+    async def close(self) -> None:
+        await self.aclose()
 
     @staticmethod
     def _flatten(messages) -> str:
@@ -1147,7 +1160,7 @@ class AntigravityAdapter(BaseAdapter):
         for fam in sorted(FAMILIES, key=len, reverse=True):
             if base_family == fam or base_family.startswith(fam + "-"):
                 if fam.startswith(("gemini-", "claude-")):
-                    # gemini-4-hydrogen 最快最稳；其余模型族用 low 档
+                    # gemini-helium 最快最稳；其余模型族用 low 档
                     eff = "low" if "low" in FAMILIES.get(fam, ()) else FAMILIES[fam][0]
                     return f"{fam}-{eff}"
                 break
